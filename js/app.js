@@ -5,7 +5,7 @@
   'use strict';
   var Geo = global.Geo, Ink = global.Ink, Store = global.Store;
   var $ = function (id) { return document.getElementById(id); };
-  var GC = global.GC = { $: $, VERSION: '2026-11-25.3' };
+  var GC = global.GC = { $: $, VERSION: '2026-12-09.1' };
   var TOOWOOMBA = [-27.5598, 151.9507];
   GC.TOOWOOMBA = TOOWOOMBA;
 
@@ -162,32 +162,66 @@
       view: { lat: TOOWOOMBA[0], lon: TOOWOOMBA[1], zoom: 14 }, basemap: GC.settings.basemap || 'qld', activeLayer: l.id, layers: [l] };
   };
 
+  // Layers drawn with lines, areas and points (GIS/KML, drawings, tracks, photo points) share one canvas with their neighbours
+  // in the layer list (a "run"), instead of one full-screen canvas each: on an iPhone each canvas is ~17 MB. A run ends at
+  // a visible layer of another kind (plan, GeoPDF, CAD, online map), so the layer order is kept. Their icons stay in the
+  // layer's own pane; labels are painted on one canvas above the map (js/fastdraw.js).
+  var RUNK = { vector: 1, drawing: 1, track: 1, waypoints: 1 }, runRs = [];
+  var SMALL_SCREEN = Math.min(global.screen ? global.screen.width : 1024, global.screen ? global.screen.height : 1024) < 600;
+  function runRenderer(k) {
+    var r = runRs[k];
+    if (!r) { var pn = 'gcrun' + k; if (!map.getPane(pn)) map.createPane(pn); r = runRs[k] = new GC.VecCanvas({ pane: pn, padding: SMALL_SCREEN ? 0.2 : 0.4, tolerance: 6 }); } // a smaller margin round the screen on phones
+    return r;
+  }
+  /** The runs of the layer list: of[layer id] = run number; list[k] = { z, ids (bottom first) }. */
+  function layerRuns() {
+    var out = { of: {}, list: [] }, open = false;
+    (GC.project ? GC.project.layers : []).forEach(function (l, i) {
+      if (RUNK[l.kind]) {
+        if (!open) { out.list.push({ z: 210 + Math.min(i, 380), ids: [] }); open = true; }
+        var k = out.list.length - 1; out.of[l.id] = k; out.list[k].ids.push(l.id);
+      } else if (l.visible) open = false;
+    });
+    return out;
+  }
   function ensureView(l) {
     var v = GC.views[l.id]; if (v) return v;
     var pn = 'gc' + l.id.replace(/[^a-z0-9]/gi, '');
     var pane = map.getPane(pn) || map.createPane(pn);
-    // the layer's labels get a pane of their own (above the map layers, like Leaflet's tooltipPane), so hiding the layer hides them too
-    var lpn = pn + 'lbl', lpane = map.getPane(lpn) || map.createPane(lpn);
-    lpane.style.zIndex = 650; lpane.style.pointerEvents = 'none';
-    v = GC.views[l.id] = { pn: pn, pane: pane, lpn: lpn, lpane: lpane, group: L.layerGroup().addTo(map), paths: {}, objs: {}, markers: {}, trackLines: {}, renderer: L.canvas({ pane: pn, padding: 0.4, tolerance: 6 }) };
+    v = GC.views[l.id] = { pn: pn, pane: pane, group: L.layerGroup().addTo(map), paths: {}, objs: {}, markers: {}, trackLines: {}, labels: [], live: false, renderer: null };
+    if (RUNK[l.kind]) { v.run = layerRuns().of[l.id] || 0; v.renderer = runRenderer(v.run); }
     return v;
+  }
+  /** Empties a layer's view (a hidden layer costs nothing: it is built again when shown). */
+  function dropView(l, v, keepCad) {
+    v.group.clearLayers(); v.paths = {}; v.objs = {}; v.markers = {}; v.trackLines = {}; v.labels = []; v.live = false;
+    if (keepCad) return;
+    var cad = l.kind === 'cad' ? l.cad : l.kind === 'libmap' && GC.mymaps && GC.mymaps.get(l.ref) ? GC.mymaps.get(l.ref).cad : null;
+    if (cad) cadPreps.delete(cad); // its prepared copy goes too (made again when shown)
   }
   function destroyView(id) {
     var v = GC.views[id]; if (!v) return;
+    if (v.dropT) clearTimeout(v.dropT);
     v.group.clearLayers(); map.removeLayer(v.group);
-    if (map.hasLayer(v.renderer)) map.removeLayer(v.renderer);
     L.DomUtil.remove(v.pane); delete map._panes[v.pn]; if (map._paneRenderers) delete map._paneRenderers[v.pn];
-    if (v.lpane) { L.DomUtil.remove(v.lpane); delete map._panes[v.lpn]; }
     delete GC.views[id];
+    GC.redrawLabels();
   }
   GC.destroyView = destroyView;
+  var DROP_AFTER = 10000; // a layer switched off is emptied this long after (switching it straight back on is instant)
 
   /** Pane order, visibility and opacity from the layer list. */
   GC.applyLayerState = function () {
+    var R = layerRuns();
+    R.list.forEach(function (run, k) { runRenderer(k); map.getPane('gcrun' + k).style.zIndex = String(run.z); });
     GC.project.layers.forEach(function (l, i) {
       var v = ensureView(l);
+      if (RUNK[l.kind] && v.run !== R.of[l.id]) { v.run = R.of[l.id]; v.renderer = runRenderer(v.run); if (v.live) GC.renderLayer(l); } // moved to another run
+      // hidden layers cost nothing: built when shown, emptied a little after being hidden
+      if (l.visible) { if (v.dropT) { clearTimeout(v.dropT); v.dropT = null; } if (!v.live) GC.renderLayer(l); }
+      else if (v.live && !v.dropT) v.dropT = setTimeout(function () { v.dropT = null; if (!l.visible && GC.views[l.id] === v && GC.project && GC.project.layers.indexOf(l) >= 0) { dropView(l, v); GC.applyLayerState(); } }, DROP_AFTER);
       v.pane.style.zIndex = String(210 + Math.min(i, 380));
-      v.pane.style.display = v.lpane.style.display = l.visible ? '' : 'none'; // the layer and its labels
+      v.pane.style.display = l.visible ? '' : 'none';
       v.pane.style.opacity = String(l.opacity == null ? 1 : l.opacity);
       // Over the imagery: "Hide white paper" multiplies (paper disappears, lines print on the photo); "High contrast" shows the
       // map light-for-dark (hue kept) and screens it on, so the paper vanishes and the lines glow over dark bush.
@@ -195,6 +229,13 @@
       v.pane.style.mixBlendMode = look === 'bright' ? 'screen' : look ? 'multiply' : '';
       v.pane.style.webkitFilter = v.pane.style.filter = look === 'bright' ? 'invert(1) hue-rotate(180deg) contrast(1.35) saturate(1.7) brightness(1.15)' : '';
     });
+    R.list.forEach(function (run, k) {
+      var alpha = {}, off = {};
+      run.ids.forEach(function (id) { var l = GC.layerById(id); alpha[id] = l.opacity == null ? 1 : l.opacity; off[id] = !l.visible; });
+      runRenderer(k).setLayers(run.ids, alpha, off);
+    });
+    runRs.forEach(function (r, k) { if ((k >= R.list.length || r.isEmpty()) && map.hasLayer(r)) map.removeLayer(r); }); // canvases nobody draws on
+    GC.redrawLabels();
   };
   var LOOK_KINDS = { raster: 1, geopdf: 1, libmap: 1, service: 1 };
   /** The "Over the imagery" choice in layer options (plans, GeoPDF and online maps). */
@@ -249,7 +290,7 @@
       v.group.addLayer(mk); v.markers[el.id] = mk;
     } else {
       var p = new Ink.InkPath(el, 1);
-      p.options.renderer = v.renderer; p.options.pane = v.pn;
+      p.options.renderer = v.renderer; p.options.pane = v.pn; p.options.gcl = l.id;
       v.group.addLayer(p); v.paths[el.id] = p;
     }
     v.objs[el.id] = el;
@@ -262,6 +303,8 @@
   /** Brings a drawing layer's rendered items in line with layer.items (items are immutable; edits replace objects). */
   GC.syncDrawing = function (l) {
     var v = ensureView(l), seen = {};
+    if (!l.visible) { if (v.live) dropView(l, v); return; } // built when shown
+    v.live = true;
     l.items.forEach(function (el) {
       seen[el.id] = true;
       if (v.objs[el.id] === el) return;
@@ -456,7 +499,9 @@
   function heavy(l) { return /^(cad|geopdf|raster|service|libmap)$/.test(l.kind) || (l.kind === 'vector' && (l.geojson.features || []).length > 3000); }
   GC.renderLayer = function (l) {
     var v = ensureView(l);
-    v.group.clearLayers(); v.paths = {}; v.objs = {}; v.markers = {}; v.trackLines = {};
+    dropView(l, v, l.visible); GC.redrawLabels();
+    if (!l.visible) return; // a hidden layer costs nothing: built when it is shown
+    v.live = true;
     if ((GC.safeMode && heavy(l)) || (GC.paused && GC.paused[l.id])) { GC.paused[l.id] = 1; return; } // until “Show them”
     if (l.kind === 'drawing') { GC.syncDrawing(l); return; }
     if (l.kind === 'libmap') { // a map from My maps: drawn from the library's copy
@@ -468,27 +513,26 @@
     }
     if (l.kind === 'vector') {
       var vis = GC.featVisibility(l), shown = (l.geojson.features || []).filter(function (f, i) { return vis[i]; });
-      var n = shown.length, kml = !!l.tree, labels = l.labelField && n <= 600, npts = 0;
+      var n = shown.length, kml = !!l.tree, labels = l.labelField && n <= 50000, npts = 0; // labels are painted without overlaps, so many are fine
       shown.forEach(function (f) { if (f.geometry && /Point/.test(f.geometry.type)) npts++; });
       var icons = npts <= 1500;
       var gj = L.geoJSON({ type: 'FeatureCollection', features: shown }, {
-        pane: v.pn, renderer: v.renderer,
+        pane: v.pn, renderer: v.renderer, gcl: l.id, gcLod: true,
         interactive: false,
         style: function (f) { return featStyle(l, f, /Point/.test(f.geometry && f.geometry.type)); },
         pointToLayer: function (f, ll) {
           if (icons && (kml || (f.properties && f.properties.icon))) return L.marker(ll, { icon: GC.placemarkIcon(l, f), pane: v.pn, interactive: false, keyboard: false });
-          return L.circleMarker(ll, Object.assign({ radius: 6, pane: v.pn, renderer: v.renderer, interactive: false }, featStyle(l, f, true)));
+          return L.circleMarker(ll, Object.assign({ radius: 6, pane: v.pn, renderer: v.renderer, gcl: l.id, interactive: false }, featStyle(l, f, true)));
         },
         onEachFeature: function (f, lay) {
           var p = f.properties || {}, pt = /Point/.test(f.geometry && f.geometry.type);
           if (kml) { // Google Earth: placemark names next to point icons
             var t = p.name != null && p.name !== '' ? p.name : (l.labelField ? p[l.labelField] : null), ls = p['label-scale'] == null ? 1 : +p['label-scale'];
             if (pt && icons && t != null && t !== '' && ls > 0 && lay.options.icon) {
-              var sz = lay.options.icon.options.iconSize || [0, 0], an = lay.options.icon.options.iconAnchor || [0, 0];
-              lay.bindTooltip('<span style="' + (p['label-color'] ? 'color:' + p['label-color'] + ';' : '') + 'font-size:' + Math.round(12.5 * Math.min(2, ls)) + 'px">' + GC.esc(t) + '</span>',
-                { permanent: true, direction: 'right', offset: [sz[0] - an[0] - 4, sz[1] / 2 - an[1]], className: 'gc-plabel', pane: v.lpn });
+              var sz = lay.options.icon.options.iconSize || [0, 0], an = lay.options.icon.options.iconAnchor || [0, 0], fs = Math.round(12.5 * Math.min(2, ls));
+              v.labels.push({ lay: lay, text: String(t), kind: 'right', dx: sz[0] - an[0] - 2, dy: sz[1] / 2 - an[1], size: fs, color: p['label-color'] || null, font: '600 ' + fs + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif' });
             }
-          } else if (labels && p[l.labelField] != null && p[l.labelField] !== '') lay.bindTooltip(GC.esc(p[l.labelField]), { permanent: true, direction: 'center', className: 'gc-label', pane: v.lpn });
+          } else if (labels && p[l.labelField] != null && p[l.labelField] !== '') v.labels.push({ lay: lay, text: String(p[l.labelField]), kind: 'center', area: /Polygon/.test(f.geometry && f.geometry.type) });
         }
       });
       v.group.addLayer(gj);
@@ -504,11 +548,11 @@
       (l.tracks || []).forEach(function (t) {
         if (!t.points.length) return;
         var lls = t.points.map(function (p) { return [p[1], p[0]]; });
-        v.group.addLayer(L.polyline(lls, { pane: v.pn, renderer: v.renderer, color: '#ffffff', weight: 7, opacity: 0.8, interactive: false }));
-        var pl = L.polyline(lls, { pane: v.pn, renderer: v.renderer, color: l.color || '#ff3d00', weight: 4, interactive: false });
+        v.group.addLayer(L.polyline(lls, { pane: v.pn, renderer: v.renderer, gcl: l.id, gcLod: true, color: '#ffffff', weight: 7, opacity: 0.8, interactive: false }));
+        var pl = L.polyline(lls, { pane: v.pn, renderer: v.renderer, gcl: l.id, gcLod: true, color: l.color || '#ff3d00', weight: 4, interactive: false });
         pl._gcTrack = t;
         v.group.addLayer(pl);
-        v.group.addLayer(L.circleMarker(lls[0], { pane: v.pn, renderer: v.renderer, radius: 5, color: '#fff', weight: 2, fillColor: '#2e9e44', fillOpacity: 1, interactive: false }));
+        v.group.addLayer(L.circleMarker(lls[0], { pane: v.pn, renderer: v.renderer, gcl: l.id, radius: 5, color: '#fff', weight: 2, fillColor: '#2e9e44', fillOpacity: 1, interactive: false }));
         v.trackLines[t.started || 0] = pl;
       });
     } else if (l.kind === 'waypoints') {
@@ -517,24 +561,24 @@
         var pin = cam && cam.isPhotoPt(l, w); if (pin && !cam.shown(l, w)) return;
         if (w.geom && cam) { // a drawn action: its area or line in the importance colour, under its pin
           var col = cam.impOf(w).c, flip = function (q) { return [q[1], q[0]]; };
-          var shp = w.geom.type === 'Polygon' ? L.polygon(w.geom.coordinates[0].map(flip), { pane: v.pn, renderer: v.renderer, color: col, weight: 3, fillColor: col, fillOpacity: w.chk ? 0.08 : 0.2, dashArray: w.chk ? '6 5' : null, interactive: false })
-            : L.polyline(w.geom.coordinates.map(flip), { pane: v.pn, renderer: v.renderer, color: col, weight: 4, dashArray: w.chk ? '6 5' : null, interactive: false });
+          var shp = w.geom.type === 'Polygon' ? L.polygon(w.geom.coordinates[0].map(flip), { pane: v.pn, renderer: v.renderer, gcl: l.id, color: col, weight: 3, fillColor: col, fillOpacity: w.chk ? 0.08 : 0.2, dashArray: w.chk ? '6 5' : null, interactive: false })
+            : L.polyline(w.geom.coordinates.map(flip), { pane: v.pn, renderer: v.renderer, gcl: l.id, color: col, weight: 4, dashArray: w.chk ? '6 5' : null, interactive: false });
           shp._gcWp = w; v.group.addLayer(shp);
         }
         if (w.sketch && cam) { // a drawn action: its ink as drawn, in a dashed frame of the importance colour (tap inside it for the card)
           var sb = cam.sketchBounds(w.sketch), fc = cam.impOf(w).c;
-          if (sb) { var fr = L.rectangle(sb, { pane: v.pn, renderer: v.renderer, color: fc, weight: 2, dashArray: '6 5', opacity: w.chk ? 0.5 : 0.9, fillColor: fc, fillOpacity: w.chk ? 0.02 : 0.06, interactive: false }); fr._gcWp = w; v.group.addLayer(fr); }
+          if (sb) { var fr = L.rectangle(sb, { pane: v.pn, renderer: v.renderer, gcl: l.id, color: fc, weight: 2, dashArray: '6 5', opacity: w.chk ? 0.5 : 0.9, fillColor: fc, fillOpacity: w.chk ? 0.02 : 0.06, interactive: false }); fr._gcWp = w; v.group.addLayer(fr); }
           w.sketch.forEach(function (it) {
             var el = cam.inkEl(it);
             if (el.type === 'marker') { v.group.addLayer(L.marker([el.at[1], el.at[0]], { icon: markerIcon(el), pane: v.pn, interactive: false, keyboard: false })); return; }
-            var ip = new Ink.InkPath(el, 1); ip.options.renderer = v.renderer; ip.options.pane = v.pn; v.group.addLayer(ip);
+            var ip = new Ink.InkPath(el, 1); ip.options.renderer = v.renderer; ip.options.pane = v.pn; ip.options.gcl = l.id; v.group.addLayer(ip);
           });
         }
         // photo points: a pin coloured by importance with the category's symbol; other waypoints: a dot
         var m = pin ? L.marker([w.lat, w.lon], { pane: v.pn, icon: cam.icon(l, w), interactive: false, keyboard: false })
-          : L.circleMarker([w.lat, w.lon], { pane: v.pn, renderer: v.renderer, radius: 7, color: '#fff', weight: 2, fillColor: l.color || '#e8590c', fillOpacity: 1, interactive: false });
+          : L.circleMarker([w.lat, w.lon], { pane: v.pn, renderer: v.renderer, gcl: l.id, radius: 7, color: '#fff', weight: 2, fillColor: l.color || '#e8590c', fillOpacity: 1, interactive: false });
         m._gcWp = w;
-        if (w.name) m.bindTooltip(GC.esc(w.name) + (!pin && w.photos && w.photos.length ? ' 📷' : ''), { permanent: (l.waypoints.length < 150), direction: 'right', offset: pin ? [12, -20] : [8, 0], className: 'gc-label', pane: v.lpn });
+        if (w.name) v.labels.push({ ll: L.latLng(w.lat, w.lon), text: w.name + (!pin && w.photos && w.photos.length ? ' 📷' : ''), kind: 'right', box: true, dx: pin ? 12 : 8, dy: pin ? -20 : 0 });
         v.group.addLayer(m);
       });
     }

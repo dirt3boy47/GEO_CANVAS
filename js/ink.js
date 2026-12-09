@@ -243,7 +243,7 @@
     _update: function () { if (this._map) this._updatePath(); },
     _updatePath: function () {
       var r = this._renderer; if (!r || !r._drawing || this.hidden) return;
-      draw(r._ctx, this.el, this._pt, this._map.getZoom(), this.layerOpacity, this.preview);
+      draw(r._ctx, this.el, this._pt, this._map.getZoom(), this.layerOpacity * (r._gcA == null ? 1 : r._gcA), this.preview); // × the layer's opacity on a shared canvas
     },
     _containsPoint: function () { return false; }
   });
