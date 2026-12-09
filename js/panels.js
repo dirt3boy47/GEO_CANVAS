@@ -194,6 +194,7 @@
     for (var i = 0; i < ls.length; i++) {
       var l = ls[i], v = GC.views[l.id]; if (!l.visible || !v) continue;
       if (l.kind === 'drawing') { var el = GC.hitItem(l, cp); if (el && el.type !== 'marker') { GC.inspectItem(l, el, e.latlng); return; } continue; }
+      if (GC.flushDraw) GC.flushDraw(); // shapes at their places for this zoom
       var hit = null, hitPt = null; // a placemark icon wins over the lines and areas under it
       var walk = function (x) {
         if (x.eachLayer) { x.eachLayer(walk); return; }
@@ -424,7 +425,7 @@
   };
 
   // ======================= GPS =======================
-  var gps = { watch: null, fix: null, marker: null, circle: null, follow: false, rec: null, heading: null, wake: null, started: 0 };
+  var gps = { watch: null, fix: null, marker: null, circle: null, follow: false, mode: 0, rec: null, heading: null, wake: null, started: 0 };
   function gpsLayer(kind, name) {
     var l = GC.project.layers.filter(function (x) { return x.kind === kind; }).pop();
     if (!l) { l = { id: Ink.uid(), name: name, kind: kind, visible: true, opacity: 1, locked: false, color: kind === 'track' ? '#ff3d00' : '#e8590c', created: Date.now() }; l[kind === 'track' ? 'tracks' : 'waypoints'] = []; GC.insertLayer(l, true); }
@@ -444,7 +445,7 @@
     var msg = err.code === 1 ? 'Location permission was denied. On the iPad: Settings › Privacy & Security › Location Services › Safari Websites › “While Using”, then reload.' :
       (err.code === 3 ? 'Still waiting for a GPS fix…' : 'Position unavailable. Check that Location Services are on.');
     showWarn(msg);
-    if (err.code === 1) { navigator.geolocation.clearWatch(gps.watch); gps.watch = null; $('gps-badge').textContent = 'Denied'; $('gps-badge').className = 'badge poor'; }
+    if (err.code === 1) { navigator.geolocation.clearWatch(gps.watch); gps.watch = null; $('gps-badge').textContent = 'Denied'; $('gps-badge').className = 'badge poor'; setMode(0); if ($('gps-panel').hidden) GC.toast(msg, 'err', 9000); }
   }
   function showWarn(m) { $('gps-warn').hidden = !m; $('gps-warn').textContent = m || ''; }
   function onFix(pos) {
@@ -456,10 +457,14 @@
       (c.accuracy > 30 ? 'Accuracy is only ±' + Math.round(c.accuracy) + ' m. Wait in the open for a better fix before recording.' : ''));
     if (!gps.marker) {
       gps.circle = L.circle(ll, { radius: c.accuracy, color: '#1e63d6', weight: 1, fillOpacity: 0.12, interactive: false }).addTo(map);
-      gps.marker = L.marker(ll, { icon: L.divIcon({ className: '', iconSize: [18, 18], iconAnchor: [9, 9], html: '<div class="gps-dot"></div>' }), interactive: false, zIndexOffset: 1000 }).addTo(map);
-      if (!gps.follow) map.setView(ll, Math.max(map.getZoom(), 17));
-    } else { gps.marker.setLatLng(ll); gps.circle.setLatLng(ll); gps.circle.setRadius(c.accuracy); }
-    if (gps.follow) map.panTo(ll, { animate: true });
+      gps.marker = L.marker(ll, { icon: L.divIcon({ className: '', iconSize: [18, 18], iconAnchor: [9, 9], html: '<div class="gps-wrap"><div class="gps-beam"></div><div class="gps-dot"></div></div>' }), interactive: false, zIndexOffset: 1000 }).addTo(map);
+      showBeam();
+      moveMap(ll, Math.max(map.getZoom(), 17));
+    } else {
+      gps.marker.setLatLng(ll); gps.circle.setLatLng(ll); gps.circle.setRadius(c.accuracy);
+      if (gps.follow) { if (gps.wantZoom) moveMap(ll, Math.max(map.getZoom(), 17)); else keepCentred(ll); }
+    }
+    locate.classList.remove('wait');
     if (gps.rec) recordPoint(gps.fix);
     renderGpsData();
     if (GC.nav && GC.nav.isOn()) GC.nav.update();
@@ -480,29 +485,106 @@
     GC.closeInspector(); if (GC.measure && GC.measure.isOn()) GC.measure.close(); p.hidden = false; startGPS(); renderGpsData();
     if (gps.fix) map.setView([gps.fix.lat, gps.fix.lon], Math.max(map.getZoom(), 16));
   };
-  $('gps-follow').onclick = function () {
-    gps.follow = !gps.follow; $('gps-follow').classList.toggle('primary', gps.follow); $('gps-follow').textContent = gps.follow ? 'Following' : 'Follow me';
-    if (gps.follow && gps.fix) map.panTo([gps.fix.lat, gps.fix.lon]);
+  // ---- Follow me, like Apple Maps and Google Earth: the round button on the map (bottom right).
+  // Tap: go to my position and keep it in the middle as I move. Tap again: also show which way I'm facing.
+  // Tap again: back to following. Dragging the map (or jumping somewhere else) stops following; pinching
+  // and double-tapping zoom around my position while following.
+  var locate = document.createElement('button'); locate.id = 'locate'; locate.className = 'panel'; locate.type = 'button';
+  locate.innerHTML = '<svg class="lc-arrow" viewBox="0 0 24 24"><path d="M20.5 3.5 3.5 10.6l7 2.9 2.9 7z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>' +
+    '<svg class="lc-head" viewBox="0 0 24 24"><path d="M12 2.5 19 20.5 12 16.6 5 20.5z" fill="currentColor"/></svg>';
+  document.body.appendChild(locate);
+  var ZOOMS = { touchZoom: map.options.touchZoom, scrollWheelZoom: map.options.scrollWheelZoom, doubleClickZoom: map.options.doubleClickZoom };
+  var own = 0, gesture = 0, touches = 0;
+  function moveMap(ll, z) { // our own move: doesn't count as the user moving away
+    own = Date.now() + 1500; gps.wantZoom = false;
+    var o = { animate: true, pan: { noMoveStart: true, duration: 0.5 }, zoom: { noMoveStart: true } };
+    if (z != null && z !== map.getZoom()) map.setView(ll, z, o); else map.panTo(ll, o.pan);
+  }
+  function keepCentred(ll) {
+    if (touches || map._animatingZoom || (map.dragging && map.dragging.moving())) return; // the user's fingers are on the map
+    var c = map.latLngToContainerPoint(ll), s = map.getSize();
+    if (Math.abs(c.x - s.x / 2) < 1 && Math.abs(c.y - s.y / 2) < 1) return;
+    moveMap(ll);
+  }
+  function showBeam() {
+    var el = gps.marker && gps.marker.getElement(); if (!el) return;
+    var on = gps.compassOn && gps.heading != null && (gps.mode === 2 || gps.compassPinned);
+    el.classList.toggle('gps-facing', !!on);
+    if (on) el.querySelector('.gps-beam').style.transform = 'rotate(' + Math.round(gps.heading) + 'deg)';
+  }
+  function setMode(m) {
+    gps.mode = m; gps.follow = m > 0;
+    Object.keys(ZOOMS).forEach(function (k) { if (ZOOMS[k]) map.options[k] = gps.follow ? 'center' : ZOOMS[k]; }); // zoom around me, not around the fingers
+    locate.classList.toggle('on', m === 1); locate.classList.toggle('facing', m === 2);
+    locate.classList.toggle('wait', m > 0 && !gps.fix);
+    var t = m === 0 ? 'Follow me: go to my position and keep it in view' : m === 1 ? 'Following you. Tap again to show which way you’re facing' : 'Following you and showing which way you’re facing. Tap to stop showing it';
+    locate.title = t; locate.setAttribute('aria-label', t);
+    $('gps-follow').classList.toggle('primary', gps.follow); $('gps-follow').textContent = gps.follow ? 'Following' : 'Follow me';
+    showBeam();
+  }
+  function follow() { // start following: straight to my position (zoomed in), or as soon as there is one
+    startGPS();
+    var f = gps.fix, fresh = f && Date.now() - f.t < 30000;
+    setMode(1);
+    if (f) moveMap([f.lat, f.lon], Math.max(map.getZoom(), 17));
+    if (!fresh) {
+      gps.wantZoom = true; locate.classList.add('wait'); GC.toast('Finding your position…');
+      var t0 = Date.now();
+      setTimeout(function () { if (gps.follow && (!gps.fix || gps.fix.t < t0 - 5000) && gps.watch != null) GC.toast('No GPS position yet. Check that Location is allowed for Safari (Settings › Privacy & Security › Location Services), and go outside.', 'warn', 8000); }, 20000);
+    }
+  }
+  locate.onclick = function () {
+    if (gps.mode === 0) { follow(); return; }
+    if (gps.mode === 1) { // which way am I facing? (the compass needs a tap to be allowed on iPhone and iPad)
+      compassOn(false, function (ok) { if (ok && gps.mode === 1) setMode(2); });
+      return;
+    }
+    setMode(1);
+    if (gps.fix) keepCentred([gps.fix.lat, gps.fix.lon]);
   };
-  map.on('dragstart', function () { if (gps.follow) { gps.follow = false; $('gps-follow').classList.remove('primary'); $('gps-follow').textContent = 'Follow me'; } });
-  $('gps-compass').onclick = function (quiet) {
-    if (gps.compassOn) return;
+  $('gps-follow').onclick = function () { if (gps.follow) setMode(0); else follow(); };
+  var box = map.getContainer();
+  box.addEventListener('touchstart', function (e) { touches = e.touches.length; if (touches > 1) gesture = Date.now(); }, { passive: true });
+  box.addEventListener('touchend', function (e) { touches = e.touches.length; gesture = Date.now(); }, { passive: true });
+  box.addEventListener('touchcancel', function (e) { touches = e.touches.length; }, { passive: true });
+  box.addEventListener('wheel', function () { gesture = Date.now(); }, { passive: true });
+  box.addEventListener('dblclick', function () { gesture = Date.now(); });
+  map.on('resize', function () { own = Date.now() + 1000; }); // turning the phone round
+  map.on('dragstart', function () { if (gps.follow) setMode(0); }); // the user moved the map away
+  map.on('movestart', function () { // something else moved the map (search, zoom to a layer…): stop following
+    var now = Date.now();
+    if (gps.follow && now > own && now - gesture > 700 && touches < 2) setMode(0);
+  });
+  map.on('zoomend', function () { if (gps.follow && gps.fix && !touches) keepCentred([gps.fix.lat, gps.fix.lon]); });
+  function compassOn(quiet, done) {
+    done = done || function () {};
+    if (gps.compassOn) { done(true); return; }
     var warn = function (m) { if (quiet !== true) GC.toast(m, 'warn'); };
     var on = function () {
       gps.compassOn = true;
-      window.addEventListener('deviceorientation', function (e) {
+      var read = function (e) {
         var h = e.webkitCompassHeading != null ? e.webkitCompassHeading : (e.absolute && e.alpha != null ? 360 - e.alpha : null);
-        if (h == null) return;
-        gps.heading = h;
-        if (gps.marker) { var el = gps.marker.getElement(); if (el) el.firstChild.style.boxShadow = '0 0 0 2px rgba(30,99,214,.35), ' + Math.round(Math.sin(h * Math.PI / 180) * 7) + 'px ' + Math.round(-Math.cos(h * Math.PI / 180) * 7) + 'px 0 -2px #1e63d6'; }
-      }, true);
-      $('gps-compass').classList.add('primary'); $('gps-compass').textContent = 'Compass on';
+        if (h == null || isNaN(h)) return;
+        gps.heading = h; showBeam();
+      };
+      window.addEventListener('deviceorientation', read, true); // iPhone, iPad
+      if ('ondeviceorientationabsolute' in window) window.addEventListener('deviceorientationabsolute', read, true); // Android: true north
+      done(true);
     };
-    if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function') DeviceOrientationEvent.requestPermission().then(function (s) { if (s === 'granted') on(); else warn('Compass permission was not granted.'); }, function () { warn('Compass is not available.'); });
-    else if (window.DeviceOrientationEvent) on(); else warn('This device has no compass.');
+    if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function') DeviceOrientationEvent.requestPermission().then(function (s) { if (s !== 'denied') on(); else { warn('Compass permission was not granted.'); done(false); } }, function () { warn('Compass is not available.'); done(false); });
+    else if (window.DeviceOrientationEvent) on(); else { warn('This device has no compass.'); done(false); }
+  }
+  $('gps-compass').onclick = function (quiet) {
+    compassOn(quiet === true, function (ok) {
+      if (!ok || quiet === true) return;
+      gps.compassPinned = true; showBeam();
+      $('gps-compass').classList.add('primary'); $('gps-compass').textContent = 'Compass on';
+    });
   };
+  setMode(0);
   /** GPS for other tools (Go): start it, read the latest fix and compass heading, turn the compass on (needs a tap on iPad). */
-  GC.gps = { start: startGPS, fix: function () { return gps.fix; }, heading: function () { return gps.heading; }, compass: function () { if (!gps.compassOn) $('gps-compass').onclick(true); } }; // quiet: Go still works without it
+  GC.gps = { start: startGPS, fix: function () { return gps.fix; }, heading: function () { return gps.heading; }, compass: function () { if (!gps.compassOn) $('gps-compass').onclick(true); }, // quiet: Go still works without it
+    follow: function (on) { if (on) follow(); else setMode(0); }, mode: function () { return gps.mode; } };
   function recordPoint(f) {
     var t = gps.rec.track, pts = t.points, last = pts[pts.length - 1];
     if (f.acc > 50) return; // filter poor fixes
@@ -859,6 +941,8 @@
       '<label class="opt"><input type="checkbox" id="st-finger"' + (s.fingerDraw ? ' checked' : '') + '> Draw with finger in Draw mode (two fingers pan and zoom). Off: only Apple Pencil draws and fingers move the map.</label>' +
       '<label class="opt"><input type="checkbox" id="st-cross"' + (s.crosshair ? ' checked' : '') + '> Show centre crosshair</label>' +
       '<label class="field" style="margin:8px 0">Screen layout<select id="st-layout"><option value="auto">Automatic (phone layout on phones)</option><option value="phone">Phone: tab bar and big camera button</option><option value="tablet">Tablet / computer: full top bar</option></select></label>' +
+      '<label class="field" style="margin:8px 0">Phone lite mode<select id="st-lite"><option value="auto">Automatic (on for phones)</option><option value="on">On</option><option value="off">Off</option></select></label>' +
+      '<p class="hint" style="margin:-4px 0 8px">Keeps big projects smooth: zoomed out, map pins show as dots and CAD hatching and text are hidden, and fewer background map images are kept in memory. ' + '<b id="st-lite-now">' + (GC.lite() ? 'On for this device now.' : 'Off for this device now.') + '</b></p>' +
       '<label class="field" style="margin:8px 0">Coordinate format<select id="st-fmt"><option value="dd">Decimal degrees</option><option value="dms">Degrees minutes seconds</option><option value="mga">MGA2020 grid (easting/northing)</option></select></label>' +
       '<div class="pop-title small">Team & cloud</div><div id="st-cloud"></div>' +
       '<div class="pop-title small">Offline maps</div><p class="hint" style="margin:0 0 6px">Select areas of the map to save, so imagery and lot boundaries show with no signal.</p>' +
@@ -870,6 +954,13 @@
     GC.modal(html, function (el, close) {
       var q = function (x) { return el.querySelector(x); };
       q('#st-fmt').value = s.coordFmt;
+      q('#st-lite').value = s.lite || 'auto';
+      q('#st-lite').onchange = function () {
+        s.lite = q('#st-lite').value; GC.saveSettings();
+        q('#st-lite-now').textContent = GC.lite() ? 'On for this device now.' : 'Off for this device now.';
+        GC.liteChanged(); if (GC.basemapKey) GC.setBasemap(GC.basemapKey);
+        GC.toast(GC.lite() ? 'Lite mode is on for this device.' : 'Lite mode is off for this device.');
+      };
       if (GC.phone) { q('#st-layout').value = GC.phone.layout(); q('#st-layout').onchange = function () { GC.phone.setLayout(q('#st-layout').value); close(); }; } else q('#st-layout').parentNode.hidden = true;
       q('#st-finger').onchange = function () { s.fingerDraw = q('#st-finger').checked; GC.saveSettings(); };
       q('#st-cross').onchange = function () { s.crosshair = q('#st-cross').checked; $('crosshair').hidden = !s.crosshair; GC.saveSettings(); };

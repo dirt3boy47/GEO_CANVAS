@@ -1,6 +1,6 @@
 /* GeoCanvas web — iPhone layout, photos first.
    On narrow screens (phones, or an iPad app squeezed in Split View) the app switches to body.phone:
-   a slim top bar, a bottom tab bar within thumb reach (Map · Photos · Camera · Layers · More), a "find me" button,
+   a slim top bar, a bottom tab bar within thumb reach (Map · Photos · Camera · Layers · More), a Follow me button,
    and sheets that slide up from the bottom: the Photos list, Layers, More, tap cards, GPS, Measure and the Map panel.
    The Photos tab lists every photo point (biggest thumbnails first) sorted by importance, newest or nearest. */
 (function (global) {
@@ -17,9 +17,6 @@
     '<button data-t="layers"><svg><use xlink:href="#i-layers"/></svg><span>Layers</span></button>' +
     '<button data-t="more"><svg><use xlink:href="#i-more"/></svg><span>More</span></button>';
   document.body.appendChild(bar);
-  var locate = document.createElement('button'); locate.id = 'phone-locate'; locate.className = 'panel'; locate.setAttribute('aria-label', 'Show my position');
-  locate.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="currentColor"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
-  document.body.appendChild(locate);
   var add = document.createElement('button'); add.id = 'phone-add'; add.className = 'panel'; add.setAttribute('aria-label', 'New action: pin, area or line');
   add.innerHTML = '<svg><use xlink:href="#i-plus"/></svg>';
   document.body.appendChild(add);
@@ -121,22 +118,7 @@
     else click({ measure: 'btn-measure', gps: 'btn-gps', search: 'btn-search', export: 'btn-export', projects: 'btn-projects', cloud: 'btn-cloud', help: 'btn-help', settings: 'btn-settings' }[m]);
   });
 
-  // ---------- find me ----------
-  var finding = null;
-  locate.onclick = function () {
-    if (!GC.gps) return;
-    GC.gps.start();
-    var go = function (f) { map.setView([f.lat, f.lon], Math.max(map.getZoom(), 17)); };
-    var f = GC.gps.fix();
-    if (f && Date.now() - f.t < 30000) { go(f); return; }
-    GC.toast('Finding your position…');
-    clearInterval(finding); var t0 = Date.now();
-    finding = setInterval(function () {
-      var g = GC.gps.fix();
-      if (g && g.t > t0 - 5000) { clearInterval(finding); go(g); }
-      else if (Date.now() - t0 > 20000) { clearInterval(finding); GC.toast('No GPS position yet. Check that Location is allowed for Safari, and go outside.', 'warn', 7000); }
-    }, 500);
-  };
+  // ---------- find me: the Follow me button (#locate) is made in js/panels.js, with the GPS ----------
 
   // ---------- Photos tab ----------
   var sort = 'imp', filt = { min: 0, cat: null, todo: false };

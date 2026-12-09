@@ -67,6 +67,7 @@
       if (el.type !== 'shape' || el.kind === 'ellipse') { GC.toast(el.type === 'stroke' ? 'Pen strokes are edited as a whole: use the lasso to move, resize or rotate them.' : el.kind === 'ellipse' ? 'Ellipses can’t be edited point by point: use the lasso to move or resize them.' : 'Only lines and areas have points to edit.', 'warn', 6000); return false; }
       return { kind: 'ink', id: el.id };
     }
+    if (GC.flushDraw) GC.flushDraw(); // shapes at their places for this zoom
     var hit = null, lp = e.layerPoint;
     var walk = function (x) {
       if (x.eachLayer) { x.eachLayer(walk); return; }

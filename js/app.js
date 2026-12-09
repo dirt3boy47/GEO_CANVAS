@@ -5,15 +5,18 @@
   'use strict';
   var Geo = global.Geo, Ink = global.Ink, Store = global.Store;
   var $ = function (id) { return document.getElementById(id); };
-  var GC = global.GC = { $: $, VERSION: '2026-12-09.1' };
+  var GC = global.GC = { $: $, VERSION: '2026-12-09.2' };
   var TOOWOOMBA = [-27.5598, 151.9507];
   GC.TOOWOOMBA = TOOWOOMBA;
 
   // ---------- settings (per device) ----------
   var DEFAULTS = { coordFmt: 'dd', fingerDraw: false, crosshair: true, basemap: 'qld', tools: {}, tool: 'ballpoint', color: '#1e63d6', recent: [],
-    eraserMode: 'object', eraserSize: 24, shapeKind: 'line', fill: false, dashed: false, textSize: 22 };
+    eraserMode: 'object', eraserSize: 24, shapeKind: 'line', fill: false, dashed: false, textSize: 22, lite: 'auto' };
   GC.settings = (function () { try { return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('gc.settings') || '{}')); } catch (e) { return Object.assign({}, DEFAULTS); } })();
   GC.saveSettings = function () { try { localStorage.setItem('gc.settings', JSON.stringify(GC.settings)); } catch (e) { /* private mode */ } };
+  GC.smallScreen = Math.min(global.screen ? global.screen.width : 1024, global.screen ? global.screen.height : 1024) < 600; // a phone
+  /** Phone lite mode (Settings): pins as dots and no CAD hatching or text when zoomed out, fewer map images kept. On by default on phones. */
+  GC.lite = function () { var v = GC.settings.lite; return v === 'on' || (v !== 'off' && GC.smallScreen); };
 
   // ---------- small UI helpers ----------
   GC.esc = function (s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
@@ -117,10 +120,10 @@
     opts = opts || {};
     if (!GC.BASEMAPS[key]) key = 'qld';
     baseLayers.forEach(function (l) { map.removeLayer(l); });
-    baseLayers = []; baseKey = key;
+    baseLayers = []; baseKey = key; GC.basemapKey = key;
     var def = GC.BASEMAPS[key];
     def.layers.forEach(function (d, i) {
-      var o = Object.assign({ maxZoom: 22, keepBuffer: 4, updateWhenIdle: false, updateWhenZooming: false }, d.o); // tablets otherwise wait for the pan to end
+      var o = Object.assign({ maxZoom: 22, keepBuffer: GC.lite() ? 2 : 4, updateWhenIdle: false, updateWhenZooming: false }, d.o); // tablets otherwise wait for the pan to end; lite: fewer images kept
       if (d.qld && opts.noCors) delete o.crossOrigin;
       var tl = L.tileLayer(d.url, o).addTo(map);
       tl.setZIndex(i);
@@ -167,7 +170,7 @@
   // a visible layer of another kind (plan, GeoPDF, CAD, online map), so the layer order is kept. Their icons stay in the
   // layer's own pane; labels are painted on one canvas above the map (js/fastdraw.js).
   var RUNK = { vector: 1, drawing: 1, track: 1, waypoints: 1 }, runRs = [];
-  var SMALL_SCREEN = Math.min(global.screen ? global.screen.width : 1024, global.screen ? global.screen.height : 1024) < 600;
+  var SMALL_SCREEN = GC.smallScreen;
   function runRenderer(k) {
     var r = runRs[k];
     if (!r) { var pn = 'gcrun' + k; if (!map.getPane(pn)) map.createPane(pn); r = runRs[k] = new GC.VecCanvas({ pane: pn, padding: SMALL_SCREEN ? 0.2 : 0.4, tolerance: 6 }); } // a smaller margin round the screen on phones
@@ -212,6 +215,7 @@
 
   /** Pane order, visibility and opacity from the layer list. */
   GC.applyLayerState = function () {
+    if (GC.updateMemory) GC.updateMemory(); // the meter under the layer list (after this, debounced)
     var R = layerRuns();
     R.list.forEach(function (run, k) { runRenderer(k); map.getPane('gcrun' + k).style.zIndex = String(run.z); });
     GC.project.layers.forEach(function (l, i) {
@@ -375,11 +379,11 @@
     var google = !href || /google\.com|gstatic|mapfiles|\/kml\/(shapes|paddle|pushpin|pal\d)/i.test(href);
     if (shape && (google || !(l.icons && l.icons[href]))) {
       var c = tint || named || (shape === 'pin' ? '#f4d03f' : (shape === 'dot' ? '#ffffff' : '#f4d03f'));
-      return L.divIcon({ className: 'gc-pm', iconSize: [size, size], iconAnchor: shape === 'pin' ? [size / 2, size * 0.94] : [size / 2, size / 2], html: shapeSvg(shape, c, size) });
+      return L.divIcon({ className: 'gc-pm', iconSize: [size, size], iconAnchor: shape === 'pin' ? [size / 2, size * 0.94] : [size / 2, size / 2], html: shapeSvg(shape, c, size), gcColor: c });
     }
     var url = (l.icons && l.icons[href]) || (/^(https?:)?\/\//i.test(href) ? href.replace(/^(http:)?\/\//i, 'https://') : null);
-    if (!url) return L.divIcon({ className: 'gc-pm', iconSize: [size, size], iconAnchor: [size / 2, size / 2], html: shapeSvg('dot', tint || '#ffffff', size) });
-    return L.divIcon({ className: 'gc-pm', iconSize: [size, size], iconAnchor: [size / 2, size / 2], html: '<img src="' + GC.esc(url) + '" alt="" style="width:' + size + 'px;height:' + size + 'px;display:block;filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.45))">' });
+    if (!url) return L.divIcon({ className: 'gc-pm', iconSize: [size, size], iconAnchor: [size / 2, size / 2], html: shapeSvg('dot', tint || '#ffffff', size), gcColor: tint || '#ffffff' });
+    return L.divIcon({ className: 'gc-pm', iconSize: [size, size], iconAnchor: [size / 2, size / 2], gcColor: tint || '#f4d03f', html: '<img src="' + GC.esc(url) + '" alt="" style="width:' + size + 'px;height:' + size + 'px;display:block;filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.45))">' });
   };
 
   /** An image placed by three corners (top-left, top-right, bottom-left), so it can be rotated, scaled and skewed:
@@ -430,7 +434,8 @@
       cv.width = w * dpr; cv.height = h * dpr; cv.style.width = w + 'px'; cv.style.height = h + 'px'; cv.style.visibility = '';
       var x = cv.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, w, h);
       var ws = 256 * Math.pow(2, map.getZoom()), o = map.getPixelOrigin(), ox = o.x + tl.x, oy = o.y + tl.y;
-      cadPaint(x, l, this._p, ws, ox, oy, w, h, Geo.metersPerPixel(map.getZoom(), map.getCenter().lat), 1.4);
+      var lite = GC.lite() && map.getZoom() < 16 ? Object.assign({}, l, { hideFills: true, showText: false }) : l; // lite mode: no hatching or text when zoomed out
+      cadPaint(x, lite, this._p, ws, ox, oy, w, h, Geo.metersPerPixel(map.getZoom(), map.getCenter().lat), 1.4);
     }
   });
   var cadPreps = typeof WeakMap === 'function' ? new WeakMap() : { get: function () {}, set: function () {} };
@@ -521,7 +526,10 @@
         interactive: false,
         style: function (f) { return featStyle(l, f, /Point/.test(f.geometry && f.geometry.type)); },
         pointToLayer: function (f, ll) {
-          if (icons && (kml || (f.properties && f.properties.icon))) return L.marker(ll, { icon: GC.placemarkIcon(l, f), pane: v.pn, interactive: false, keyboard: false });
+          if (icons && (kml || (f.properties && f.properties.icon))) { // on the page only near the screen; a dot when zoomed out in lite mode (js/fastdraw.js)
+            var ic = GC.placemarkIcon(l, f);
+            return L.marker(ll, { icon: ic, pane: v.pn, interactive: false, keyboard: false, gcV: true, gcDot: ic.options.iconSize[0] ? ic.options.gcColor || '#f4d03f' : null, gcR: v.renderer, gcl: l.id });
+          }
           return L.circleMarker(ll, Object.assign({ radius: 6, pane: v.pn, renderer: v.renderer, gcl: l.id, interactive: false }, featStyle(l, f, true)));
         },
         onEachFeature: function (f, lay) {
@@ -575,7 +583,7 @@
           });
         }
         // photo points: a pin coloured by importance with the category's symbol; other waypoints: a dot
-        var m = pin ? L.marker([w.lat, w.lon], { pane: v.pn, icon: cam.icon(l, w), interactive: false, keyboard: false })
+        var m = pin ? L.marker([w.lat, w.lon], { pane: v.pn, icon: cam.icon(l, w), interactive: false, keyboard: false, gcV: true, gcDot: cam.impOf(w).c, gcR: v.renderer, gcl: l.id })
           : L.circleMarker([w.lat, w.lon], { pane: v.pn, renderer: v.renderer, gcl: l.id, radius: 7, color: '#fff', weight: 2, fillColor: l.color || '#e8590c', fillOpacity: 1, interactive: false });
         m._gcWp = w;
         if (w.name) v.labels.push({ ll: L.latLng(w.lat, w.lon), text: w.name + (!pin && w.photos && w.photos.length ? ' 📷' : ''), kind: 'right', box: true, dx: pin ? 12 : 8, dy: pin ? -20 : 0 });
@@ -717,6 +725,7 @@
   GC.drawingLayers = function () { return GC.project.layers.filter(function (l) { return l.kind === 'drawing'; }); };
   GC.refreshLayers = function (countsOnly) {
     var p = GC.project; if (!p) return;
+    if (GC.updateMemory) GC.updateMemory();
     var list = $('layer-list');
     if (countsOnly) {
       p.layers.forEach(function (l) { var el = list.querySelector('.layer[data-id="' + l.id + '"] > .lrow .lsub'); if (el) el.textContent = layerSub(l); });
@@ -814,7 +823,8 @@
       };
     });
   }
-  function layerSub(l) { return GC.kindLabel(l) + ' · ' + GC.layerCount(l) + (l.opacity < 1 ? ' · ' + Math.round(l.opacity * 100) + '%' : '') + (GC.paused && GC.paused[l.id] ? ' · paused (safe start)' : '') + (GC.shapeEdit && GC.shapeEdit.isOn(l.id) ? ' · editing shapes' : ''); }
+  function heavyTag(l) { if (!l.visible || !GC.layerCost) return ''; var c = GC.layerCost(l); return c.level === 'heavy' ? ' · heavy, ~' + Math.round(c.shown) + ' MB' : ''; }
+  function layerSub(l) { return GC.kindLabel(l) + ' · ' + GC.layerCount(l) + (l.opacity < 1 ? ' · ' + Math.round(l.opacity * 100) + '%' : '') + (GC.paused && GC.paused[l.id] ? ' · paused (safe start)' : '') + (GC.shapeEdit && GC.shapeEdit.isOn(l.id) ? ' · editing shapes' : '') + heavyTag(l); }
   var shownLimit = {}; // "layer:folder" → rows shown in very large folders
   var GEOM_ICON = { Point: 'gpt', MultiPoint: 'gpt', LineString: 'gline', MultiLineString: 'gline', Polygon: 'gpoly', MultiPolygon: 'gpoly' };
   function treeRows(l, nodes, depth, off, out, key) {
@@ -1011,6 +1021,7 @@
     var fields = [];
     if (isVec && l.geojson.features.length) { var seen = {}; l.geojson.features.slice(0, 200).forEach(function (f) { Object.keys(f.properties || {}).forEach(function (k) { seen[k] = true; }); }); fields = Object.keys(seen); }
     var info = [GC.kindLabel(l), GC.layerCount(l)];
+    if (GC.costText) info.push(GC.costText(l)); // what it costs on this device
     if (l.crs) info.push('Source CRS: ' + Geo.crsLabel(l.crs) + (l.assumed ? ' (assumed)' : ''));
     var html = '<h2>Layer options</h2><p class="sub">' + GC.esc(info.join(' · ')) + '</p>' +
       '<label class="field">Name<input type="text" id="lo-name" value="' + GC.esc(l.name) + '"></label>' +

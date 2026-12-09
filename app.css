@@ -494,6 +494,31 @@ body.draw #hud { bottom: calc(82px + var(--safe-b)); }
 .ll-symbol { display: flex; align-items: center; justify-content: center; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45); }
 .ll-symbol svg { width: 70%; height: 70%; }
 .ll-symbol-label { position: absolute; top: 100%; left: 50%; -webkit-transform: translateX(-50%); transform: translateX(-50%); margin-top: 4px; white-space: nowrap; background: rgba(0,0,0,.6); color: #fff; font-size: 12px; font-weight: 600; padding: 2px 6px; border-radius: 5px; }
+/* Follow me (js/panels.js): outline arrow = not following, filled = following, upright arrow = also showing which way you face */
+#locate { display: grid; place-items: center; position: fixed; z-index: 1000; right: calc(12px + var(--safe-r)); bottom: calc(56px + var(--safe-b)); width: 46px; height: 46px; border-radius: 50%; border: 0; padding: 0; color: #1e63d6; cursor: pointer; }
+#locate svg { width: 24px; height: 24px; }
+#locate .lc-arrow path { fill: none; }
+#locate.on .lc-arrow path { fill: currentColor; }
+#locate .lc-head, #locate.facing .lc-arrow { display: none; }
+#locate.facing .lc-head { display: block; }
+#locate.wait svg { animation: lc-wait 1.1s ease-in-out infinite; }
+@keyframes lc-wait { 50% { opacity: .3; } }
+body.draw #locate { bottom: calc(126px + var(--safe-b)); }
+body.nav-on:not(.phone) #locate { bottom: calc(110px + var(--safe-b)); }
+body.draw.nav-on:not(.phone) #locate { bottom: calc(180px + var(--safe-b)); }
+body.phone.draw #locate { bottom: calc(var(--pbar) + 16px); }
+/* memory meter under the layer list (js/fastdraw.js) */
+.mem-meter { margin: 8px 8px 2px; }
+.mem-meter:empty { display: none; }
+.mm-bar { height: 6px; border-radius: 3px; background: rgba(127,127,127,.25); overflow: hidden; }
+.mm-bar i { display: block; height: 100%; border-radius: 3px; }
+.mm-txt { font-size: 11.5px; color: var(--muted); margin-top: 4px; line-height: 1.35; }
+.gps-wrap { position: relative; width: 18px; height: 18px; }
+.gps-beam { display: none; position: absolute; left: -27px; top: -27px; width: 72px; height: 72px; border-radius: 50%; pointer-events: none;
+  background: conic-gradient(from -32deg, rgba(30,99,214,.55), rgba(30,99,214,0) 64deg, transparent 64deg);
+  -webkit-mask: radial-gradient(circle, #000 20%, transparent 70%); mask: radial-gradient(circle, #000 20%, transparent 70%); }
+.gps-facing .gps-beam { display: block; }
+.gps-wrap .gps-dot { position: relative; }
 .gps-dot { width: 18px; height: 18px; border-radius: 50%; background: #1e63d6; border: 3px solid #fff; box-shadow: 0 0 0 2px rgba(30,99,214,.35), 0 1px 4px rgba(0,0,0,.4); }
 .leaflet-control-attribution { font-size: 10px; }
 .leaflet-control-scale { margin-left: calc(12px + var(--safe-l)) !important; margin-bottom: calc(12px + var(--safe-b)) !important; }
@@ -502,7 +527,7 @@ body.draw #hud { bottom: calc(82px + var(--safe-b)); }
 #print-title { display: none; }
 @media print {
   @page { size: landscape; margin: 8mm; }
-  #topbar, #sidebar, #toolbar, #hud, #nav-bar, .pop, #selbar, #toasts, #busy, #crosshair, #live, #modal-wrap { display: none !important; }
+  #topbar, #sidebar, #toolbar, #hud, #locate, #nav-bar, .pop, #selbar, #toasts, #busy, #crosshair, #live, #modal-wrap { display: none !important; }
   html, body { background: #fff; }
   #print-title { display: block; position: fixed; z-index: 5000; top: 6mm; left: 6mm; background: #fff; color: #000; border: 1px solid #000; padding: 6px 10px; font-size: 10pt; max-width: 60%; }
   #print-title .north { position: absolute; right: -60px; top: 0; font-size: 18pt; font-weight: 700; background: #fff; border: 1px solid #000; padding: 2px 8px; }
@@ -514,6 +539,7 @@ body.draw #hud { bottom: calc(82px + var(--safe-b)); }
   #swatches { padding: 0 2px; }
   .tool { width: 40px; }
   body.draw #hud { bottom: calc(136px + var(--safe-b)); }
+  body.draw:not(.phone) #locate { bottom: calc(180px + var(--safe-b)); }
 }
 @media (max-width: 560px) { #swatches .swatch:nth-child(n+5) { display: none; } }
 body.draw .leaflet-bottom.leaflet-left { bottom: 74px; }
@@ -567,7 +593,7 @@ body.georef #sidebar, body.georef #toolbar, body.georef #nav-bar, body.georef .p
 .tm-tabs button { flex: 1; justify-content: center; }
 
 /* ---------- iPhone layout (body.phone, js/phone.js): photos first, everything in thumb reach ---------- */
-#phone-bar, #phone-locate, .phone-sheet, #card-sheet { display: none; }
+#phone-bar, .phone-sheet, #card-sheet { display: none; }
 body.phone { --pbar: calc(76px + var(--safe-b)); }
 body.phone #phone-bar { display: flex; position: fixed; z-index: 1150; left: calc(8px + var(--safe-l)); right: calc(8px + var(--safe-r)); bottom: calc(8px + var(--safe-b)); height: 62px; align-items: center; justify-content: space-around; padding: 0 4px; border-radius: 22px; }
 #phone-bar button { flex: 1; height: 100%; border: 0; background: none; color: var(--muted); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font: 600 10.5px var(--font); position: relative; cursor: pointer; -webkit-tap-highlight-color: transparent; }
@@ -577,8 +603,7 @@ body.phone #phone-bar { display: flex; position: fixed; z-index: 1150; left: cal
 #phone-bar .pb-cam svg { width: 32px; height: 32px; }
 #phone-bar .pb-cam:active { transform: scale(.94); }
 .pb-n { position: absolute; top: 5px; left: calc(50% + 5px); min-width: 18px; height: 18px; border-radius: 9px; background: var(--signal); color: #fff; font: 700 10.5px/18px var(--font); font-style: normal; padding: 0 5px; }
-body.phone #phone-locate { display: grid; place-items: center; position: fixed; z-index: 1000; right: calc(12px + var(--safe-r)); bottom: calc(var(--pbar) + 16px); width: 50px; height: 50px; border-radius: 50%; border: 0; color: #1e63d6; cursor: pointer; }
-body.phone #phone-locate svg { width: 26px; height: 26px; }
+body.phone #locate { right: calc(12px + var(--safe-r)); bottom: calc(var(--pbar) + 16px); width: 50px; height: 50px; }
 /* slim top bar: projects, project name, search, cloud */
 body.phone #topbar { overflow: visible; min-height: 50px; padding: 3px 6px; }
 body.phone #topbar .seg, body.phone #topbar .tb:not(#btn-search), body.phone #btn-sidebar, body.phone #btn-undo, body.phone #btn-redo, body.phone #btn-help, body.phone #btn-settings, body.phone #topbar .sep, body.phone #topbar .spacer { display: none; }
@@ -586,7 +611,7 @@ body.phone .title-block { display: block; flex: 1; max-width: none; }
 body.phone #hud { display: none; }
 body.phone .leaflet-bottom.leaflet-left, body.phone .leaflet-bottom.leaflet-right { bottom: calc(var(--pbar) + 2px); }
 body.phone #nav-bar { bottom: calc(var(--pbar) + 10px); }
-body.phone.nav-on #phone-locate { bottom: calc(var(--pbar) + 104px); }
+body.phone.nav-on #locate { bottom: calc(var(--pbar) + 104px); }
 /* sheets slide up above the tab bar */
 body.phone .phone-sheet:not([hidden]) { display: block; }
 body.phone #card-sheet:not([hidden]) { display: flex; }
@@ -808,7 +833,7 @@ body.phone.nav-on #phone-add { bottom: calc(var(--pbar) + 164px); }
 body.sketching #active-layer, body.sketching #mode-draw { display: none; }
 body.sketching #selbar { top: calc(126px + var(--safe-t)); }
 body.sketching #toasts { top: calc(126px + var(--safe-t)); }
-body.sketching #phone-bar, body.sketching #phone-add, body.sketching #phone-locate, body.sketching #phone-photos, body.sketching #phone-more { display: none !important; }
+body.sketching #phone-bar, body.sketching #phone-add, body.sketching #locate, body.sketching #phone-photos, body.sketching #phone-more { display: none !important; }
 body.phone.sketching #toolbar { bottom: calc(10px + var(--safe-b)); }
 body.phone #sk-bar { top: calc(58px + var(--safe-t)); left: 8px; right: 8px; -webkit-transform: none; transform: none; max-width: none; }
 body.phone #sk-bar .sk-txt { flex: 1; }
