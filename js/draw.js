@@ -13,7 +13,7 @@
     { id: 'ballpoint', label: 'Ballpoint pen' }, { id: 'fountain', label: 'Fountain pen' }, { id: 'pencil', label: 'Pencil' },
     { id: 'highlighter', label: 'Highlighter' }, { id: 'marker', label: 'Marker' }, { id: 'handwriting', label: 'Handwriting' },
     { id: 'eraser', label: 'Eraser' }, { id: 'lasso', label: 'Lasso select' }, { id: 'shapes', label: 'Shapes' },
-    { id: 'text', label: 'Text label' }, { id: 'pin', label: 'Marker / symbol' }
+    { id: 'text', label: 'Text label' }, { id: 'callout', label: 'Callout (text bubble)' }, { id: 'pin', label: 'Marker / symbol' }
   ];
   var SHAPES = [{ id: 'line', label: 'Line' }, { id: 'arrow', label: 'Arrow' }, { id: 'rectangle', label: 'Rectangle' }, { id: 'ellipse', label: 'Ellipse' }, { id: 'polygon', label: 'Freehand polygon' }];
   var SWATCHES = ['#17201c', '#1e63d6', '#e53935', '#2e9e44', '#fb8c00', '#ffe11a', '#ffffff'];
@@ -21,7 +21,7 @@
     '#c0ca33', '#7cb342', '#2e9e44', '#00897b', '#00acc1', '#29b6f6', '#1e63d6', '#3949ab', '#5e35b1', '#8e24aa', '#d81b60', '#f48fb1'];
 
   GC.mode = 'nav';
-  GC.tool = INK_TOOLS.concat(['eraser', 'lasso', 'shapes', 'text', 'pin']).indexOf(GC.settings.tool) >= 0 ? GC.settings.tool : 'ballpoint';
+  GC.tool = INK_TOOLS.concat(['eraser', 'lasso', 'shapes', 'text', 'callout', 'pin']).indexOf(GC.settings.tool) >= 0 ? GC.settings.tool : 'ballpoint';
 
   function toolCfg(t) {
     var s = GC.settings.tools[t];
@@ -56,7 +56,8 @@
     liveRAF = 0;
     lctx.setTransform(1, 0, 0, 1, 0, 0); lctx.clearRect(0, 0, live.width, live.height);
     lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (g && g.el) { g.el._g = null; try { Ink.draw(lctx, g.el, mercToCP, map.getZoom(), 1); } catch (e) { /* degenerate */ } }
+    if (g && g.el) { g.el._g = null; try { Ink.draw(lctx, g.el, mercToCP, map.getZoom(), 1, g.el.type === 'callout' ? 'placeholder' : null); } catch (e) { /* degenerate */ } }
+    if (cEd) { cEd.el._g = null; try { Ink.draw(lctx, cEd.el, mercToCP, map.getZoom(), 1); } catch (e) { /* degenerate */ } }
     if (g && g.ring && g.ring.length > 1) {
       lctx.save(); lctx.setLineDash([6, 5]); lctx.lineWidth = 1.6; lctx.strokeStyle = '#0f7a5f'; lctx.fillStyle = 'rgba(15,122,95,0.08)';
       lctx.beginPath(); g.ring.forEach(function (m, i) { var p = mercToCP(m); if (i) lctx.lineTo(p[0], p[1]); else lctx.moveTo(p[0], p[1]); });
@@ -329,9 +330,10 @@
       g.layer = l;
       g.el = { id: Ink.uid(), type: 'stroke', ink: tool, color: GC.settings.color, width: cfg.width, opacity: cfg.opacity, z0: z, pts: [], created: Date.now() };
       extend(cp, penData(e), e);
-    } else if (tool === 'shapes') {
+    } else if (tool === 'shapes' || tool === 'callout') {
       var sl = activeLayer(); if (!sl) { g = null; return; }
       g.layer = sl;
+      if (tool === 'callout') { closeCallout(true); g.el = calloutFrom(g); }
     } else if (tool === 'eraser') {
       g.layers = editableLayers(); g.before = {}; g.layers.forEach(function (x) { g.before[x.id] = x.items; });
       eraseTo(m);
@@ -362,6 +364,8 @@
       g.el.pts.push([ll[0], ll[1], pd[0], pd[1], pd[2]]);
     } else if (tool === 'shapes') {
       g.cur = cp; g.el = shapeFrom(g);
+    } else if (tool === 'callout') {
+      g.cur = cp; g.el = calloutFrom(g);
     } else if (tool === 'eraser') {
       eraseTo(m);
     } else if (tool === 'lasso') {
@@ -440,6 +444,8 @@
         setPreview(null);
         if (gs.k && Math.abs(gs.k - 1) > 1e-3) { var ax = gs.anchorM[0], ay = gs.anchorM[1], k = gs.k; transformSelection(function (el) { return Ink.scale(el, ax, ay, k); }); }
       }
+    } else if (tool === 'callout' && gs.layer) {
+      editCallout(gs.layer, calloutFrom(gs), true);
     } else if (tool === 'text' && !gs.moved) {
       placeText(gs.startM);
     } else if (tool === 'pin' && !gs.moved) {
@@ -471,6 +477,7 @@
       var el = items[j], b = Ink.mercBounds(el);
       if (m[0] < b[0] - tol || m[0] > b[2] + tol || m[1] < b[1] - tol || m[1] > b[3] + tol) continue;
       if (el.type === 'text' || el.type === 'marker') return el;
+      if (el.type === 'callout') { if (Ink.calloutHit(el, m, tol)) return el; continue; }
       var pts = Ink.mercPoints(el), w = el.width / (256 * Math.pow(2, el.z0)) / 2;
       if (el.type === 'shape' && Ink.isClosed(el)) { pts = pts.concat([pts[0]]); if (el.fill && Ink.inPoly(pts, m)) return el; }
       if (Ink.distToLine(m, pts) <= tol + w) return el;
@@ -514,6 +521,82 @@
     });
   }
   GC.editText = function (l, el) { placeText(null, { l: l, el: el }); };
+
+  // ---------- callouts: press on the spot, drag to where the bubble goes, type in the bubble ----------
+  /** The callout being dragged out: points at the press, bubble where the pen is (or up and right after a tap). */
+  function calloutFrom(gs) {
+    var a = gs.start, b = gs.moved && gs.cur ? gs.cur : null, sz = GC.settings.textSize;
+    if (!b) { var up = a[1] > 130 ? -1 : 1; b = [a[0] + sz * 4.5, a[1] + up * sz * 4.5]; if (b[0] > map.getSize().x - 60) b[0] = a[0] - sz * 4.5; }
+    var toLL = function (p) { var ll = map.containerPointToLatLng(L.point(p[0], p[1])); return [ll.lng, ll.lat]; };
+    return { id: gs.calloutId || (gs.calloutId = Ink.uid()), type: 'callout', at: toLL(a), box: toLL(b), text: '', size: sz, color: GC.settings.color, opacity: 1, z0: map.getZoom(), created: Date.now() };
+  }
+  var cEd = null; // the callout whose text is being typed: { l, el, isNew, box (the editor), ta }
+  /** Opens a text box right in the bubble; Done (or tapping away) saves, an empty box removes the callout. */
+  function editCallout(l, el, isNew) {
+    closeCallout(true);
+    el = JSON.parse(JSON.stringify(Ink.stripCache(el)));
+    var box = document.createElement('div'); box.id = 'callout-ed';
+    box.innerHTML = '<textarea rows="1" placeholder="Type the callout…" aria-label="Callout text"></textarea><div class="ce-bar"><button type="button" class="btn" data-a="no">Cancel</button><button type="button" class="btn primary" data-a="ok">Done</button></div>';
+    document.body.appendChild(box);
+    var ta = box.querySelector('textarea'), ed = cEd = { l: l, el: el, isNew: isNew, box: box, ta: ta, orig: isNew ? null : el.text };
+    ta.value = el.text || '';
+    var k = function () { return Math.pow(2, map.getZoom() - el.z0); };
+    var place = function () {
+      if (cEd !== ed) return;
+      var r = C.getBoundingClientRect(), c = map.latLngToContainerPoint([el.box[1], el.box[0]]), f = Math.max(13, Math.min(34, el.size * k()));
+      ta.style.fontSize = f + 'px'; ta.style.borderColor = el.color === '#ffffff' ? '#5c6862' : el.color;
+      ta.style.height = 'auto'; ta.style.height = Math.min(window.innerHeight * 0.4, ta.scrollHeight + 2) + 'px';
+      var w = box.offsetWidth, h = ta.offsetHeight;
+      box.style.left = Math.max(6, Math.min(window.innerWidth - w - 6, r.left + c.x - w / 2)) + 'px';
+      box.style.top = Math.max(6, Math.min(window.innerHeight - h - 50, r.top + c.y - h / 2)) + 'px';
+    };
+    var typed = function () { el.text = ta.value; place(); queueLive(); };
+    ed.place = place;
+    // on a phone the keyboard covers the lower half: bring the bubble up first
+    var c0 = map.latLngToContainerPoint([el.box[1], el.box[0]]), sz = map.getSize();
+    if (GC.smallScreen && c0.y > sz.y * 0.4) map.panBy([0, c0.y - sz.y * 0.3], { animate: false });
+    map.on('move zoom resize', place);
+    ed.off = function () { map.off('move zoom resize', place); };
+    ta.addEventListener('input', typed);
+    ta.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); closeCallout(true); }
+      else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); closeCallout(false); }
+    });
+    var cancelling = false;
+    box.querySelector('[data-a=no]').addEventListener('pointerdown', function () { cancelling = true; });
+    box.querySelector('[data-a=no]').onclick = function () { closeCallout(true); };
+    box.querySelector('[data-a=ok]').onclick = function () { closeCallout(false); };
+    var opened = Date.now(), focus = function () { ta.focus(); try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (e) { /* old Safari */ } };
+    ta.addEventListener('blur', function () {
+      setTimeout(function () {
+        if (cEd !== ed || cancelling || document.activeElement === ta || box.contains(document.activeElement)) return;
+        if (Date.now() - opened < 500) { focus(); return; } // the click that follows the lift, not the user leaving
+        closeCallout(false);
+      }, 180);
+    });
+    place(); queueLive();
+    focus(); // now, inside the lift of the pen or finger: iPadOS only raises the keyboard within the gesture
+    setTimeout(function () { if (cEd === ed && document.activeElement !== ta) focus(); }, 60);
+  }
+  /** Ends typing: saves the text (cancel = leave it as it was). */
+  function closeCallout(cancel) {
+    var ed = cEd; if (!ed) return;
+    cEd = null; ed.off(); ed.box.remove(); queueLive();
+    var txt = ed.ta.value.replace(/\s+$/, '').replace(/^\s*\n/, '');
+    if (cancel) return;
+    var el = ed.el, l = GC.layerById(ed.l.id) || ed.l;
+    if (ed.isNew) {
+      if (!txt) return; // nothing typed: nothing placed
+      el.text = txt; delete el._g;
+      GC.editLayer(l.id, function (items) { items.push(el); return items; });
+      return;
+    }
+    if (txt === ed.orig) return;
+    if (!txt) { GC.editLayer(l.id, function (items) { return items.filter(function (x) { return x.id !== el.id; }); }); GC.toast('Callout removed. Undo is available.'); return; }
+    GC.editLayer(l.id, function (items) { return items.map(function (x) { if (x.id !== el.id) return x; var c = JSON.parse(JSON.stringify(Ink.stripCache(x))); c.text = txt; return c; }); });
+  }
+  GC.editCallout = function (l, el) { editCallout(l, el, false); };
+  GC.closeCallout = closeCallout;
 
   function placeMarker(m, existing) {
     var l = existing ? existing.l : activeLayer(); if (!l) return;
@@ -635,18 +718,18 @@
   function openWidth() {
     var t = GC.tool, isInk = INK_TOOLS.indexOf(t) >= 0, isEr = t === 'eraser', key = isInk ? t : 'shapes', cfg = toolCfg(key);
     var range = isInk ? Ink.INKS[t].range : (isEr ? [6, 80] : [0.5, 16]);
-    $('width-title').textContent = isInk ? Ink.INKS[t].label : (isEr ? 'Eraser' : (t === 'text' ? 'Text' : 'Shapes'));
+    $('width-title').textContent = isInk ? Ink.INKS[t].label : (isEr ? 'Eraser' : (t === 'text' ? 'Text' : t === 'callout' ? 'Callout' : 'Shapes'));
     var wr = $('width-range'); wr.min = range[0]; wr.max = range[1]; wr.step = range[1] > 30 ? 1 : 0.5;
     wr.value = isEr ? GC.settings.eraserSize : cfg.width; $('width-val').textContent = wr.value + ' px';
     $('op-range').value = Math.round(cfg.opacity * 100); $('op-val').textContent = $('op-range').value + '%';
-    $('op-range').parentNode.hidden = isEr || t === 'text';
-    wr.parentNode.hidden = t === 'text' || t === 'pin';
-    $('text-size-row').hidden = t !== 'text'; $('ts-range').value = GC.settings.textSize; $('ts-val').textContent = GC.settings.textSize + ' px';
+    $('op-range').parentNode.hidden = isEr || t === 'text' || t === 'callout';
+    wr.parentNode.hidden = t === 'text' || t === 'callout' || t === 'pin';
+    $('text-size-row').hidden = t !== 'text' && t !== 'callout'; $('ts-range').value = GC.settings.textSize; $('ts-val').textContent = GC.settings.textSize + ' px';
     $('eraser-row').hidden = !isEr;
     Array.prototype.forEach.call($('eraser-row').querySelectorAll('button'), function (b) { b.classList.toggle('on', b.getAttribute('data-er') === GC.settings.eraserMode); });
     $('shape-row').hidden = t !== 'shapes'; $('shape-fill').checked = GC.settings.fill; $('shape-dash').checked = GC.settings.dashed;
     $('ink-hint').textContent = isInk ? 'Thickness is in screen pixels at the zoom you draw at — zoom in and ink grows with the map, like ink on a paper map. Pencil pressure and tilt shape the line.' :
-      (isEr ? 'Whole object removes any stroke you touch; Precision cuts strokes where you rub.' : '');
+      (isEr ? 'Whole object removes any stroke you touch; Precision cuts strokes where you rub.' : t === 'callout' ? 'Press on the spot, drag to where the bubble goes, then type. A tap puts the bubble up and to the right. Text grows with the map like ink.' : '');
     closePops('popover-width'); placePop($('popover-width'), $('btn-width'));
   }
   $('btn-width').onclick = function (e) { e.stopPropagation(); if (!$('popover-width').hidden) { closePops(); return; } openWidth(); };

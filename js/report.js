@@ -37,20 +37,24 @@
     });
     return lines;
   }
-  function Doc() { this.pages = []; this.images = []; }
+  function Doc(w, h) { this.pages = []; this.images = []; this.W = w || W; this.H = h || H; } // A4 portrait unless a size is given (points)
   Doc.prototype.page = function () { var p = { ops: [], imgs: {}, links: [] }; this.pages.push(p); this.p = p; return p; };
   /** A clickable area: to a web address (uri) or to a page of this PDF ({ page: index, top: y }). */
-  Doc.prototype.link = function (x, y, w, h, to, page) { (page || this.p).links.push({ r: [x, H - y - h, x + w, H - y], to: to }); };
+  Doc.prototype.link = function (x, y, w, h, to, page) { (page || this.p).links.push({ r: [x, this.H - y - h, x + w, this.H - y], to: to }); };
   /** Blue underlined link text; returns its width. */
   Doc.prototype.linkText = function (x, y, s, size, to) { var w = textWidth(s, size); this.text(x, y, s, size, false, '#1a5fd0'); this.line(x, y + 1.5, x + w, y + 1.5, '#1a5fd0', 0.5); this.link(x, y - size, w, size + 3, to); return w; };
   Doc.prototype.op = function (s) { this.p.ops.push(s); };
-  Doc.prototype.text = function (x, y, s, size, bold, color) { this.op('BT ' + rgb(color || '#202124') + ' rg /' + (bold ? 'F2' : 'F1') + ' ' + size + ' Tf ' + x.toFixed(2) + ' ' + (H - y).toFixed(2) + ' Td ' + pdfStr(s) + ' Tj ET'); };
-  Doc.prototype.rect = function (x, y, w, h, fill, stroke, lw) { this.op('q ' + (fill ? rgb(fill) + ' rg ' : '') + (stroke ? rgb(stroke) + ' RG ' + (lw || 0.5) + ' w ' : '') + x.toFixed(2) + ' ' + (H - y - h).toFixed(2) + ' ' + w.toFixed(2) + ' ' + h.toFixed(2) + ' re ' + (fill && stroke ? 'B' : fill ? 'f' : 'S') + ' Q'); };
-  Doc.prototype.line = function (x1, y1, x2, y2, color, lw) { this.op('q ' + rgb(color || '#dadce0') + ' RG ' + (lw || 0.6) + ' w ' + x1.toFixed(2) + ' ' + (H - y1).toFixed(2) + ' m ' + x2.toFixed(2) + ' ' + (H - y2).toFixed(2) + ' l S Q'); };
-  Doc.prototype.circle = function (cx, cy, r, fill) { var k = 0.5523 * r, y = H - cy; this.op('q ' + rgb(fill) + ' rg ' + (cx + r) + ' ' + y + ' m ' + (cx + r) + ' ' + (y + k) + ' ' + (cx + k) + ' ' + (y + r) + ' ' + cx + ' ' + (y + r) + ' c ' + (cx - k) + ' ' + (y + r) + ' ' + (cx - r) + ' ' + (y + k) + ' ' + (cx - r) + ' ' + y + ' c ' + (cx - r) + ' ' + (y - k) + ' ' + (cx - k) + ' ' + (y - r) + ' ' + cx + ' ' + (y - r) + ' c ' + (cx + k) + ' ' + (y - r) + ' ' + (cx + r) + ' ' + (y - k) + ' ' + (cx + r) + ' ' + y + ' c f Q'); };
+  Doc.prototype.text = function (x, y, s, size, bold, color) { this.op('BT ' + rgb(color || '#202124') + ' rg /' + (bold ? 'F2' : 'F1') + ' ' + size + ' Tf ' + x.toFixed(2) + ' ' + (this.H - y).toFixed(2) + ' Td ' + pdfStr(s) + ' Tj ET'); };
+  Doc.prototype.rect = function (x, y, w, h, fill, stroke, lw) { this.op('q ' + (fill ? rgb(fill) + ' rg ' : '') + (stroke ? rgb(stroke) + ' RG ' + (lw || 0.5) + ' w ' : '') + x.toFixed(2) + ' ' + (this.H - y - h).toFixed(2) + ' ' + w.toFixed(2) + ' ' + h.toFixed(2) + ' re ' + (fill && stroke ? 'B' : fill ? 'f' : 'S') + ' Q'); };
+  Doc.prototype.line = function (x1, y1, x2, y2, color, lw) { this.op('q ' + rgb(color || '#dadce0') + ' RG ' + (lw || 0.6) + ' w ' + x1.toFixed(2) + ' ' + (this.H - y1).toFixed(2) + ' m ' + x2.toFixed(2) + ' ' + (this.H - y2).toFixed(2) + ' l S Q'); };
+  Doc.prototype.circle = function (cx, cy, r, fill) { var k = 0.5523 * r, y = this.H - cy; this.op('q ' + rgb(fill) + ' rg ' + (cx + r) + ' ' + y + ' m ' + (cx + r) + ' ' + (y + k) + ' ' + (cx + k) + ' ' + (y + r) + ' ' + cx + ' ' + (y + r) + ' c ' + (cx - k) + ' ' + (y + r) + ' ' + (cx - r) + ' ' + (y + k) + ' ' + (cx - r) + ' ' + y + ' c ' + (cx - r) + ' ' + (y - k) + ' ' + (cx - k) + ' ' + (y - r) + ' ' + cx + ' ' + (y - r) + ' c ' + (cx + k) + ' ' + (y - r) + ' ' + (cx + r) + ' ' + (y - k) + ' ' + (cx + r) + ' ' + y + ' c f Q'); };
   /** Adds a JPEG (bytes + pixel size) once; returns its name. */
+  /** A closed polygon of [x, y] points (top-left origin). */
+  Doc.prototype.poly = function (pts, fill, stroke, lw) { var H = this.H; this.op('q ' + (fill ? rgb(fill) + ' rg ' : '') + (stroke ? rgb(stroke) + ' RG ' + (lw || 0.5) + ' w 1 j ' : '') + pts.map(function (p, i) { return p[0].toFixed(2) + ' ' + (H - p[1]).toFixed(2) + (i ? ' l' : ' m'); }).join(' ') + ' h ' + (fill && stroke ? 'B' : fill ? 'f' : 'S') + ' Q'); };
+  /** Text turned deg degrees anticlockwise about its start. */
+  Doc.prototype.textRot = function (x, y, s, size, bold, color, deg) { var a = deg * Math.PI / 180, c = Math.cos(a).toFixed(4), sn = Math.sin(a).toFixed(4); this.op('BT ' + rgb(color || '#202124') + ' rg /' + (bold ? 'F2' : 'F1') + ' ' + size + ' Tf ' + c + ' ' + sn + ' ' + (-sn) + ' ' + c + ' ' + x.toFixed(2) + ' ' + (this.H - y).toFixed(2) + ' Tm ' + pdfStr(s) + ' Tj ET'); };
   Doc.prototype.jpeg = function (bytes, w, h) { var name = 'Im' + (this.images.length + 1); this.images.push({ name: name, bytes: bytes, w: w, h: h }); return name; };
-  Doc.prototype.image = function (name, x, y, w, h) { this.p.imgs[name] = 1; this.op('q ' + w.toFixed(2) + ' 0 0 ' + h.toFixed(2) + ' ' + x.toFixed(2) + ' ' + (H - y - h).toFixed(2) + ' cm /' + name + ' Do Q'); };
+  Doc.prototype.image = function (name, x, y, w, h) { this.p.imgs[name] = 1; this.op('q ' + w.toFixed(2) + ' 0 0 ' + h.toFixed(2) + ' ' + x.toFixed(2) + ' ' + (this.H - y - h).toFixed(2) + ' cm /' + name + ' Do Q'); };
   /** The finished PDF as a Blob. */
   Doc.prototype.blob = function (title) {
     var chunks = [], len = 0, offs = [];
@@ -71,9 +75,9 @@
       var xo = Object.keys(p.imgs).map(function (n) { return '/' + n + ' ' + imgObj[n] + ' 0 R'; }).join(' ');
       var an = (p.links || []).map(function (a) {
         return '<< /Type /Annot /Subtype /Link /Rect [' + a.r.map(function (v) { return v.toFixed(2); }).join(' ') + '] /Border [0 0 0] ' +
-          (typeof a.to === 'string' ? '/A << /S /URI /URI ' + pdfStr(a.to) + ' >>' : '/Dest [' + pageObj(a.to.page) + ' 0 R /XYZ 0 ' + (H - (a.to.top || 0)).toFixed(2) + ' null]') + ' >>';
+          (typeof a.to === 'string' ? '/A << /S /URI /URI ' + pdfStr(a.to) + ' >>' : '/Dest [' + pageObj(a.to.page) + ' 0 R /XYZ 0 ' + (self.H - (a.to.top || 0)).toFixed(2) + ' null]') + ' >>';
       });
-      obj(pageObj(i), '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + W + ' ' + H + '] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>' + (xo ? ' /XObject << ' + xo + ' >>' : '') + ' >>' + (an.length ? ' /Annots [' + an.join(' ') + ']' : '') + ' /Contents ' + (pageObj(i) + 1) + ' 0 R >>');
+      obj(pageObj(i), '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + self.W.toFixed(2) + ' ' + self.H.toFixed(2) + '] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>' + (xo ? ' /XObject << ' + xo + ' >>' : '') + ' >>' + (an.length ? ' /Annots [' + an.join(' ') + ']' : '') + ' /Contents ' + (pageObj(i) + 1) + ' 0 R >>');
       var c = new Uint8Array(win(p.ops.join('\n')));
       obj(pageObj(i) + 1, '<< /Length ' + c.length + ' >>', c);
     });
@@ -532,4 +536,6 @@
   }
 
   GC.report = { open: open, build: build, kmz: kmz, openKmz: openKmz, _pdf: { Doc: Doc, wrap: wrap, textWidth: textWidth } };
+  /** The PDF writer for other sheets (the plan sheet): Doc(widthPt, heightPt) and its helpers. */
+  GC.pdf = { Doc: Doc, wrap: wrap, textWidth: textWidth, canvasJpeg: canvasJpeg, loadImg: loadImg, logo: logo };
 })(window);

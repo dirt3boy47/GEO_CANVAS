@@ -27,7 +27,7 @@
   function fourth(c) { return [c[1][0] + c[2][0] - c[0][0], c[1][1] + c[2][1] - c[0][1]]; }
 
   /**
-   * v: { z, ox, oy, w, h, k (line-width factor) }. opt: { skip(layer) → true to leave a layer out }.
+   * v: { z, ox, oy, w, h, k (line-width factor) }. opt: { skip(layer) → true to leave a layer out, inkItem(copy, z) → item to draw }.
    * Resolves to { drawn: [names], missed: [{ name, why }] }.
    */
   function draw(x, v, opt) {
@@ -119,6 +119,7 @@
           return;
         }
         var c = {}; for (var key in el) if (key !== '_g') c[key] = el[key];
+        if (opt.inkItem) c = opt.inkItem(c, v.z); // e.g. the plan sheet: labels and callouts at print size
         try { Ink.draw(x, c, pm, v.z, l.opacity == null ? 1 : l.opacity); } catch (e) { /* degenerate */ }
       });
       x.restore(); drawn.push(l.name);

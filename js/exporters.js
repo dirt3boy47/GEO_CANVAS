@@ -32,6 +32,9 @@
         else { geom = { type: 'LineString', coordinates: o }; p.gc_length_m = Math.round(Geo.pathLength(o) * 100) / 100; }
       } else if (el.type === 'text') {
         p.gc_text = el.text; p.name = el.text; geom = { type: 'Point', coordinates: [r8(el.at[0]), r8(el.at[1])] };
+      } else if (el.type === 'callout') { // the spot it points at, with the whole text
+        p.gc_text = el.text; p.name = el.text.split('\n')[0]; p.description = el.text; p.gc_box = [r8(el.box[0]), r8(el.box[1])].join(',');
+        geom = { type: 'Point', coordinates: [r8(el.at[0]), r8(el.at[1])] };
       } else {
         p.name = el.title || 'Marker'; p.gc_symbol = el.symbol; p.gc_note = el.note || ''; p['marker-color'] = el.color;
         if (el.photos && el.photos.length) p.gc_photos = el.photos.map(function (r) { return r.id; }).join(',');
@@ -150,7 +153,7 @@
         else if (g.type === 'LineString') parts = [g.coordinates]; else if (g.type === 'MultiLineString') parts = g.coordinates;
         if (parts.length) t += '<trk><name>' + nm + '</name>' + parts.map(function (c) { return '<trkseg>' + c.map(function (q) { return '<trkpt lat="' + q[1] + '" lon="' + q[0] + '">' + (q.length > 2 && q[2] != null ? '<ele>' + q[2] + '</ele>' : '') + '</trkpt>'; }).join('') + '</trkseg>'; }).join('') + '</trk>\n';
       });
-      if (l.kind === 'drawing') (l.items || []).forEach(function (el) { if (el.type === 'marker' || el.type === 'text') w += '<wpt lat="' + el.at[1] + '" lon="' + el.at[0] + '"><name>' + esc(el.title || el.text || 'Marker') + '</name>' + (el.note ? '<desc>' + esc(el.note) + '</desc>' : '') + '</wpt>\n'; });
+      if (l.kind === 'drawing') (l.items || []).forEach(function (el) { if (el.type === 'marker' || el.type === 'text' || el.type === 'callout') w += '<wpt lat="' + el.at[1] + '" lon="' + el.at[0] + '"><name>' + esc(el.title || (el.text || '').split('\n')[0] || 'Marker') + '</name>' + (el.note || el.type === 'callout' ? '<desc>' + esc(el.note || el.text) + '</desc>' : '') + '</wpt>\n'; });
     });
     return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="GeoCanvas" xmlns="http://www.topografix.com/GPX/1/1"><metadata><name>' + esc(project.name) + '</name></metadata>\n' + w + t + '</gpx>\n';
   }

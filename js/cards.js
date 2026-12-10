@@ -318,9 +318,9 @@
       });
       }
       else if (l.kind === 'drawing') (l.items || []).forEach(function (el) {
-        if (el.type !== 'marker' && el.type !== 'text') return;
-        var name = el.type === 'text' ? el.text : (el.title || 'Marker'), s = score(name, el.note || ''); if (!s) return;
-        res.push({ name: name, sub: l.name + ' · ' + (el.type === 'text' ? 'text' : 'marker'), score: s, target: { type: 'Point', coordinates: el.at }, open: function () { map.setView([el.at[1], el.at[0]], Math.max(map.getZoom(), 18)); GC.inspectItem(l, el, L.latLng(el.at[1], el.at[0])); } });
+        if (el.type !== 'marker' && el.type !== 'text' && el.type !== 'callout') return;
+        var name = el.type === 'marker' ? (el.title || 'Marker') : el.text.split('\n')[0], s = score(el.type === 'callout' ? el.text : name, el.note || ''); if (!s) return;
+        res.push({ name: name, sub: l.name + ' · ' + (el.type === 'marker' ? 'marker' : el.type), score: s, target: { type: 'Point', coordinates: el.at }, open: function () { map.setView([el.at[1], el.at[0]], Math.max(map.getZoom(), 18)); GC.inspectItem(l, el, L.latLng(el.at[1], el.at[0])); } });
       });
       else if (l.kind === 'waypoints') (l.waypoints || []).forEach(function (w) {
         var s = score(w.name, (w.note || '') + (GC.camera && GC.camera.isPhotoPt(l, w) ? ' ' + GC.camera.label(l, w) + (w.chk ? ' checked' : ' to-check unchecked') : '')); if (!s) return; // no "photo": its "to" would match "to check"

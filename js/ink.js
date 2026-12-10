@@ -163,7 +163,63 @@
       if (el.rot) { var rr = Math.hypot(w, h) / 2; return { anchor: ta, unit: unit, bounds: [-rr, -rr, rr, rr] }; } // turned text: any way round
       return { anchor: ta, unit: unit, bounds: [-w / 2, -h / 2, w / 2, h / 2] };
     }
+    if (el.type === 'callout') {
+      var ca = Geo.merc(el.box[0], el.box[1]), cm = Geo.merc(el.at[0], el.at[1]), sz = el.size || 16;
+      var lines = calloutLines(el.text || '', sz), lw = 0;
+      lines.forEach(function (t) { lw = Math.max(lw, measure(t, sz)); });
+      var pad = sz * 0.6, cw = Math.max(lw + 2 * pad, sz * 3), ch = lines.length * sz * 1.3 + pad * 1.5;
+      var tip = [(cm[0] - ca[0]) / unit, (cm[1] - ca[1]) / unit];
+      return { anchor: ca, unit: unit, lines: lines, w: cw, h: ch, pad: pad, tip: tip,
+        bounds: bbox([[-cw / 2, -ch / 2], [cw / 2, ch / 2], tip], Math.max(3, sz * 0.15)) };
+    }
     return null;
+  }
+  // ---------- callouts: a bubble of text with a pointer to a spot ----------
+  var CFONT = '"SF Pro Text", -apple-system, "Helvetica Neue", Arial, sans-serif', mctx = null;
+  function measure(t, sz) {
+    if (!mctx) { try { mctx = document.createElement('canvas').getContext('2d'); } catch (e) { mctx = null; } }
+    if (!mctx) return t.length * sz * 0.55;
+    mctx.font = '500 ' + sz + 'px ' + CFONT; return mctx.measureText(t).width;
+  }
+  /** The callout's text in lines no wider than about 14 letters × size (its own line breaks kept). */
+  function calloutLines(text, sz) {
+    var max = sz * 13, out = [];
+    String(text).split(/\n/).forEach(function (para) {
+      var line = '';
+      para.split(/ +/).forEach(function (w) {
+        var t = line ? line + ' ' + w : w;
+        if (!line || measure(t, sz) <= max) { line = t; return; }
+        out.push(line); line = w;
+      });
+      while (measure(line, sz) > max * 1.25 && line.length > 4) { var cut = line.length - 1; while (cut > 2 && measure(line.slice(0, cut), sz) > max) cut--; out.push(line.slice(0, cut)); line = line.slice(cut); }
+      out.push(line);
+    });
+    return out.slice(0, 40);
+  }
+  /** True when mercator point m is on the callout's bubble or its pointer (tol in mercator units). */
+  function calloutHit(el, m, tol) {
+    var g = el._g || (el._g = build(el)), u = g.unit, a = g.anchor;
+    if (Math.abs(m[0] - a[0]) <= g.w / 2 * u + tol && Math.abs(m[1] - a[1]) <= g.h / 2 * u + tol) return true;
+    return distToSeg(m, a, [a[0] + g.tip[0] * u, a[1] + g.tip[1] * u]) <= tol + (el.size || 16) * 0.3 * u;
+  }
+  function light(hex) { try { var c = hexRgb(hex); return (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255 > 0.82; } catch (e) { return false; } }
+  function drawCallout(ctx, el, g, preview) {
+    var sz = el.size || 16, hw = g.w / 2, hh = g.h / 2, T = g.tip, L = Math.hypot(T[0], T[1]);
+    var border = light(el.color) ? '#5c6862' : el.color, bw = Math.max(1.2, sz * 0.11), r = Math.min(sz * 0.5, hh);
+    var out = L > 1 && (Math.abs(T[0]) > hw || Math.abs(T[1]) > hh); // the pointer only when the spot is outside the bubble
+    var b = Math.min(hw, hh, sz * 0.9) * 0.55, nx = out ? -T[1] / L * b : 0, ny = out ? T[0] / L * b : 0;
+    var pointer = function () { ctx.beginPath(); ctx.moveTo(nx, ny); ctx.lineTo(T[0], T[1]); ctx.lineTo(-nx, -ny); ctx.closePath(); };
+    ctx.lineJoin = 'round'; ctx.strokeStyle = border; ctx.lineWidth = bw * 2; // stroke both twice as wide, then fill: one outline round the union
+    roundRect(ctx, -hw, -hh, g.w, g.h, r); ctx.stroke();
+    if (out) { pointer(); ctx.stroke(); }
+    ctx.fillStyle = '#ffffff';
+    roundRect(ctx, -hw, -hh, g.w, g.h, r); ctx.fill();
+    if (out) { pointer(); ctx.fill(); }
+    if (out) { ctx.beginPath(); ctx.arc(T[0], T[1], bw * 1.3, 0, 7); ctx.fillStyle = border; ctx.fill(); }
+    ctx.font = '500 ' + sz + 'px ' + CFONT; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    var empty = !el.text;
+    ctx.fillStyle = empty ? '#9aa8a0' : '#17201c';
+    (empty ? [preview === 'placeholder' ? 'Callout' : ''] : g.lines).forEach(function (t, i) { ctx.fillText(t, -hw + g.pad, -hh + g.pad * 0.75 + sz * 1.3 * (i + 0.5)); });
   }
   function bbox(pts, pad) {
     var b = [Infinity, Infinity, -Infinity, -Infinity];
@@ -194,7 +250,7 @@
     var g = el._g || (el._g = build(el)); if (!g) return;
     var s = Math.pow(2, zoom - el.z0);
     var a = g.anchor, rot = 0;
-    if (preview) { var tm = preview(a); a = tm.a; s *= tm.k; rot = tm.r || 0; }
+    if (typeof preview === 'function') { var tm = preview(a); a = tm.a; s *= tm.k; rot = tm.r || 0; }
     var o = pt(a);
     ctx.save();
     ctx.translate(o[0], o[1]); if (rot) ctx.rotate(rot); ctx.scale(s, s);
@@ -220,6 +276,8 @@
       ctx.fillStyle = 'rgba(15,20,18,0.55)';
       roundRect(ctx, -w / 2 - el.size * 0.35, -h / 2, w + el.size * 0.7, h, el.size * 0.3); ctx.fill();
       ctx.fillStyle = el.color; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(el.text, 0, el.size * 0.04);
+    } else if (el.type === 'callout') {
+      drawCallout(ctx, el, g, preview);
     }
     ctx.restore();
   }
@@ -252,7 +310,7 @@
   function mapCoords(el, f) {
     var c = JSON.parse(JSON.stringify(stripCache(el)));
     var g = function (ll) { var m = Geo.merc(ll[0], ll[1]), r = f(m), u = Geo.unmerc(r[0], r[1]); ll[0] = u[0]; ll[1] = u[1]; };
-    if (c.pts) c.pts.forEach(g); if (c.verts) c.verts.forEach(g); if (c.at) g(c.at);
+    if (c.pts) c.pts.forEach(g); if (c.verts) c.verts.forEach(g); if (c.at) g(c.at); if (c.box) g(c.box);
     return c;
   }
   function stripCache(el) { var c = {}; for (var k in el) if (k !== '_g') c[k] = el[k]; return c; }
@@ -274,6 +332,7 @@
   function mercPoints(el) {
     if (el.type === 'stroke') return el.pts.map(function (q) { return Geo.merc(q[0], q[1]); });
     if (el.type === 'shape') return shapeOutline(el);
+    if (el.type === 'callout') return [Geo.merc(el.at[0], el.at[1]), Geo.merc(el.box[0], el.box[1])];
     return [Geo.merc(el.at[0], el.at[1])];
   }
 
@@ -305,6 +364,8 @@
         var o = shapeOutline(el); if (isClosed(el)) o = o.concat([o[0]]);
         var u2 = 1 / (256 * Math.pow(2, el.z0));
         if (path.some(function (p) { return distToLine(p, o) <= radius + el.width * u2 / 2; }) || (el.fill && isClosed(el) && path.some(function (p) { return inPoly(o, p); }))) removed.push(el);
+      } else if (el.type === 'callout') {
+        if (path.some(function (p) { return calloutHit(el, p, radius); })) removed.push(el);
       } else {
         var mb = mercBounds(el);
         if (path.some(function (p) { return p[0] >= mb[0] - radius * 3 && p[0] <= mb[2] + radius * 3 && p[1] >= mb[1] - radius * 3 && p[1] <= mb[3] + radius * 3; })) removed.push(el);
@@ -343,5 +404,5 @@
 
   global.Ink = { INKS: INKS, uid: uid, build: build, draw: draw, InkPath: InkPath, mercBounds: mercBounds, translate: translate, scale: scale, rotate: rotate,
     erase: erase, lasso: lasso, simplify: simplify, shapeOutline: shapeOutline, isClosed: isClosed, outline: outline, samples: samples,
-    stripCache: stripCache, mercPoints: mercPoints, inPoly: inPoly, distToLine: distToLine };
+    stripCache: stripCache, mercPoints: mercPoints, inPoly: inPoly, distToLine: distToLine, calloutHit: calloutHit, calloutLines: calloutLines };
 })(typeof window !== 'undefined' ? window : global);

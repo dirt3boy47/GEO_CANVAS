@@ -373,6 +373,10 @@
     } else if (el.type === 'text') {
       title = '“' + el.text + '”'; at = el.at;
       if (!l.locked) more.push({ label: 'Edit text', fn: function () { GC.closeInspector(); GC.editText(l, el); } });
+    } else if (el.type === 'callout') {
+      var first = el.text.split('\n')[0]; title = '“' + (first.length > 60 ? first.slice(0, 58) + '…' : first) + (el.text.length > first.length ? ' …' : '') + '”'; at = el.at;
+      rows.push(['Text', el.text], ['Points at', Geo.fmt(el.at, GC.settings.coordFmt)]);
+      if (!l.locked) more.push({ label: 'Edit callout text', fn: function () { GC.closeInspector(); GC.editCallout(l, el); } });
     } else {
       title = el.title || (GC.SYMBOLS[el.symbol] || GC.SYMBOLS.pin).label; at = el.at;
       if (!l.locked) more.push({ label: 'Edit marker', fn: function () { GC.closeInspector(); GC.editMarker(l, el); } });
@@ -674,6 +678,7 @@
   // ======================= export =======================
   function slug(s) { return String(s).replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '') || 'GeoCanvas'; }
   var FORMATS = [
+    { id: 'plan', label: 'Plan sheet (PDF)', note: 'Snip this view onto an A3 or A4 plan: scale, north, grid, title block' },
     { id: 'kml', label: 'KML', note: 'Google Earth, QGIS, ArcGIS' },
     { id: 'kmz', label: 'KMZ', note: 'Zipped KML' },
     { id: 'geojson', label: 'GeoJSON', note: 'QGIS, web maps' },
@@ -700,11 +705,12 @@
         if (fmt === 'kml' || fmt === 'kmz' || fmt === 'geojson') o = '<label class="opt"><input type="checkbox" id="ex-outline"> Export pen strokes as exact ink outlines (polygons) instead of centre-lines</label>';
         if (fmt === 'tif' || fmt === 'png') o = '<label class="field" style="margin:8px 0">Ground resolution<select id="ex-res"><option value="0.1">0.1 m per pixel</option><option value="0.25" selected>0.25 m per pixel</option><option value="0.5">0.5 m per pixel</option><option value="1">1 m per pixel</option><option value="2">2 m per pixel</option><option value="5">5 m per pixel</option></select></label><p class="hint" style="margin:0">Only annotation layers are rasterised. Very large areas are capped at 6000 px.</p>';
         if (fmt === 'backup') o = '<p class="hint">The backup contains the whole project including the original imported files. Keep it in Files › iCloud Drive or On My iPad. Restore it from the Project tab.</p>';
+        if (fmt === 'plan') o = '<p class="hint">Shows a frame on the map at the plan’s scale. Pan and zoom to fit what you want, pick A3 or A4 and a scale (or Auto), then Next for the title and notes. Every visible layer goes on the plan, on the current basemap.</p>';
         if (fmt === 'pdf') o = '<p class="hint">Closes this window and opens the print sheet for the current map view. In the print sheet, pinch out on the preview (or tap Share › Save to Files) to save a PDF.</p>';
-        q('#ex-opts').innerHTML = o; q('#ex-layers').style.display = (fmt === 'backup' || fmt === 'pdf') ? 'none' : '';
+        q('#ex-opts').innerHTML = o; q('#ex-layers').style.display = (fmt === 'backup' || fmt === 'pdf' || fmt === 'plan') ? 'none' : '';
         resetMade();
       };
-      var resetMade = function () { made = null; q('[data-a=make]').textContent = fmt === 'pdf' ? 'Print…' : 'Create file'; q('#ex-msg').textContent = ''; };
+      var resetMade = function () { made = null; q('[data-a=make]').textContent = fmt === 'pdf' ? 'Print…' : fmt === 'plan' ? 'Choose the area…' : 'Create file'; q('#ex-msg').textContent = ''; };
       q('#ex-fmts').onclick = function (e) { var b = e.target.closest('[data-f]'); if (b) { fmt = b.getAttribute('data-f'); paintFmt(); } };
       q('#ex-layers').onchange = resetMade;
       paintFmt();
@@ -712,6 +718,7 @@
       q('[data-a=make]').onclick = function () {
         if (made) { GC.saveBlob(made.blob, made.name); return; }
         if (fmt === 'pdf') { close(); printMap(); return; }
+        if (fmt === 'plan') { close(); GC.plan.start(); return; }
         var ids = Array.prototype.filter.call(el.querySelectorAll('[data-l]'), function (c) { return c.checked; }).map(function (c) { return c.getAttribute('data-l'); });
         if (fmt !== 'backup' && !ids.length) { q('#ex-msg').textContent = 'Choose at least one layer.'; return; }
         var outlines = q('#ex-outline') && q('#ex-outline').checked;
