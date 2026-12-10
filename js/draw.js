@@ -58,6 +58,12 @@
     lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (g && g.el) { g.el._g = null; try { Ink.draw(lctx, g.el, mercToCP, map.getZoom(), 1, g.el.type === 'callout' ? 'placeholder' : null); } catch (e) { /* degenerate */ } }
     if (cEd) { cEd.el._g = null; try { Ink.draw(lctx, cEd.el, mercToCP, map.getZoom(), 1); } catch (e) { /* degenerate */ } }
+    if (!g && !cEd) calloutHandles().forEach(function (h) { // what can be dragged: the box (outline) and the arrow tip (ring)
+      lctx.save(); lctx.setLineDash([5, 4]); lctx.lineWidth = 1.5; lctx.strokeStyle = '#0f7a5f';
+      lctx.strokeRect(h.box[0] - 5, h.box[1] - 5, h.box[2] - h.box[0] + 10, h.box[3] - h.box[1] + 10); lctx.setLineDash([]);
+      if (h.arrow) { lctx.beginPath(); lctx.arc(h.tip[0], h.tip[1], 13, 0, 7); lctx.lineWidth = 4; lctx.strokeStyle = 'rgba(255,255,255,0.85)'; lctx.stroke(); lctx.lineWidth = 2; lctx.strokeStyle = '#0f7a5f'; lctx.stroke(); }
+      lctx.restore();
+    });
     if (g && g.ring && g.ring.length > 1) {
       lctx.save(); lctx.setLineDash([6, 5]); lctx.lineWidth = 1.6; lctx.strokeStyle = '#0f7a5f'; lctx.fillStyle = 'rgba(15,122,95,0.08)';
       lctx.beginPath(); g.ring.forEach(function (m, i) { var p = mercToCP(m); if (i) lctx.lineTo(p[0], p[1]); else lctx.moveTo(p[0], p[1]); });
@@ -238,6 +244,10 @@
     return inMap(e);
   }
   function onDown(e) {
+    if (!g && !pinch && (moveTarget || (GC.mode === 'draw' && GC.tool === 'callout')) && inMap(e) && (e.pointerType !== 'mouse' || e.button === 0)) {
+      var part = calloutPart(samplePoint(e));
+      if (part) { e.stopPropagation(); e.preventDefault(); beginMove(e, part); return; }
+    }
     if (GC.mode !== 'draw') {
       if (e.pointerType === 'pen' && penOnly(e)) {
         penAt = Date.now(); penDown = e.pointerId; e.stopPropagation(); // no preventDefault: the tap's click must still come
@@ -285,6 +295,7 @@
     // Stop Safari's compatibility mouse/touch events from reaching Leaflet while the Pencil draws.
     ['touchstart', 'touchmove', 'mousedown'].forEach(function (t) {
       window.addEventListener(t, function (e) {
+        if (g && g.op === 'cbox' || g && g.op === 'ctip') { if (inMap(e)) { e.stopPropagation(); if (e.cancelable) e.preventDefault(); } return; }
         var stylus = e.touches && Array.prototype.some.call(e.touches, function (x) { return x.touchType === 'stylus'; });
         if (GC.mode !== 'draw') { if ((stylus || (e.type === 'mousedown' && penDown != null)) && penOnly(e)) e.stopPropagation(); return; } // the Pencil's own compatibility events
         if (!inMap(e)) return;
@@ -364,6 +375,9 @@
       g.el.pts.push([ll[0], ll[1], pd[0], pd[1], pd[2]]);
     } else if (tool === 'shapes') {
       g.cur = cp; g.el = shapeFrom(g);
+    } else if (g.op === 'cbox' || g.op === 'ctip') {
+      var d0 = g.grabM, mm = [g.fromM[0] + m[0] - d0[0], g.fromM[1] + m[1] - d0[1]], u = Geo.unmerc(mm[0], mm[1]);
+      g.el[g.op === 'cbox' ? 'box' : 'at'] = [u[0], u[1]];
     } else if (tool === 'callout') {
       g.cur = cp; g.el = calloutFrom(g);
     } else if (tool === 'eraser') {
@@ -444,6 +458,11 @@
         setPreview(null);
         if (gs.k && Math.abs(gs.k - 1) > 1e-3) { var ax = gs.anchorM[0], ay = gs.anchorM[1], k = gs.k; transformSelection(function (el) { return Ink.scale(el, ax, ay, k); }); }
       }
+    } else if (gs.op === 'cbox' || gs.op === 'ctip') {
+      hidePath(gs.layer, gs.el.id, false);
+      GC.suppressClickUntil = Date.now() + 450; // the lift is not a tap on the map
+      if (gs.moved) { var moved = gs.el; delete moved._g; GC.editLayer(gs.layer.id, function (items) { return items.map(function (x) { return x.id === moved.id ? moved : x; }); }); }
+      else if (gs.op === 'cbox') editCallout(gs.layer, gs.el, false);
     } else if (tool === 'callout' && gs.layer) {
       editCallout(gs.layer, calloutFrom(gs), true);
     } else if (tool === 'text' && !gs.moved) {
@@ -455,6 +474,7 @@
   }
   function cancelGesture() {
     if (!g) return;
+    if (g.op === 'cbox' || g.op === 'ctip') hidePath(g.layer, g.el.id, false);
     if (g.tool === 'eraser') g.layers.forEach(function (l) { l.items = g.before[l.id]; GC.syncDrawing(l); });
     if (g.tool === 'lasso') setPreview(null);
     g = null; queueLive();
@@ -523,6 +543,53 @@
   GC.editText = function (l, el) { placeText(null, { l: l, el: el }); };
 
   // ---------- callouts: press on the spot, drag to where the bubble goes, type in the bubble ----------
+  /** Callouts that can be dragged now: every one on an editable layer while the callout tool is on, or the one being moved. */
+  function draggable() {
+    var out = [];
+    if (!moveTarget && !(GC.mode === 'draw' && GC.tool === 'callout')) return out;
+    editableLayers().slice().reverse().forEach(function (l) {
+      for (var j = l.items.length - 1; j >= 0; j--) { var el = l.items[j]; if (el.type === 'callout' && (!moveTarget || (moveTarget.lid === l.id && moveTarget.id === el.id))) out.push({ l: l, el: el }); }
+    });
+    return out;
+  }
+  function screenCallout(el) {
+    var gg = el._g || (el._g = Ink.build(el)), s = Math.pow(2, map.getZoom() - el.z0), c = mercToCP(gg.anchor), t = mercToCP(Geo.merc(el.at[0], el.at[1]));
+    var box = [c[0] - gg.w / 2 * s, c[1] - gg.h / 2 * s, c[0] + gg.w / 2 * s, c[1] + gg.h / 2 * s];
+    return { box: box, tip: t, arrow: t[0] < box[0] || t[0] > box[2] || t[1] < box[1] || t[1] > box[3] };
+  }
+  function calloutHandles() {
+    var sz = map.getSize();
+    return draggable().map(function (x) { return screenCallout(x.el); }).filter(function (h) { return h.box[2] > -20 && h.box[0] < sz.x + 20 && h.box[3] > -20 && h.box[1] < sz.y + 20 || (h.tip[0] > 0 && h.tip[0] < sz.x && h.tip[1] > 0 && h.tip[1] < sz.y); });
+  }
+  /** The part of a draggable callout under a screen point: its arrow tip first (it is small), then its box. */
+  function calloutPart(cp) {
+    var list = draggable(), i, h;
+    for (i = 0; i < list.length; i++) { h = screenCallout(list[i].el); if (h.arrow && Math.hypot(cp[0] - h.tip[0], cp[1] - h.tip[1]) < 22) return { l: list[i].l, el: list[i].el, op: 'ctip' }; }
+    for (i = 0; i < list.length; i++) { h = screenCallout(list[i].el); if (cp[0] >= h.box[0] - 8 && cp[0] <= h.box[2] + 8 && cp[1] >= h.box[1] - 8 && cp[1] <= h.box[3] + 8) return { l: list[i].l, el: list[i].el, op: 'cbox' }; }
+    return null;
+  }
+  function hidePath(l, id, hide) { var v = GC.views && GC.views[l.id], p = v && v.paths[id]; if (p) { p.hidden = hide; p.redraw(); } }
+  function beginMove(e, part) {
+    var cp = samplePoint(e), m = cpToMerc(cp), el = JSON.parse(JSON.stringify(Ink.stripCache(part.el))), pt = part.op === 'cbox' ? el.box : el.at;
+    closePops(); closeCallout(false);
+    g = { id: e.pointerId, type: e.pointerType, tool: 'callout', op: part.op, layer: part.l, el: el, start: cp, startM: m, last: m, cps: [cp], moved: false, t0: Date.now(),
+      grabM: m, fromM: Geo.merc(pt[0], pt[1]) };
+    hidePath(part.l, el.id, true); // the copy on the live canvas moves; the layer's own drawing waits
+    queueLive();
+  }
+  // Moving one callout from its card (any mode, phones too): its box and tip drag with a finger until Done.
+  var moveTarget = null, moveBar = null;
+  GC.moveCallout = function (l, el) {
+    GC.endCalloutMove();
+    moveTarget = { lid: l.id, id: el.id };
+    moveBar = document.createElement('div'); moveBar.id = 'callout-move'; moveBar.className = 'panel';
+    moveBar.innerHTML = '<span>Drag the box to move it, or the arrow tip to point somewhere else. Tap the box to edit the text.</span><button class="btn primary" type="button">Done</button>';
+    moveBar.querySelector('button').onclick = function () { GC.endCalloutMove(); };
+    document.body.appendChild(moveBar); queueLive();
+  };
+  GC.endCalloutMove = function () { moveTarget = null; if (moveBar) { moveBar.remove(); moveBar = null; } queueLive(); };
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && moveTarget && !cEd) GC.endCalloutMove(); });
+
   /** The callout being dragged out: points at the press, bubble where the pen is (or up and right after a tap). */
   function calloutFrom(gs) {
     var a = gs.start, b = gs.moved && gs.cur ? gs.cur : null, sz = GC.settings.textSize;
@@ -645,7 +712,7 @@
   }
   function setTool(t) {
     if (t !== 'lasso') GC.clearSelection();
-    GC.tool = t; GC.settings.tool = t; GC.saveSettings(); buildTools(); updateWidthPreview();
+    GC.tool = t; GC.settings.tool = t; GC.saveSettings(); buildTools(); updateWidthPreview(); queueLive();
   }
   $('tools').addEventListener('click', function (e) {
     var b = e.target.closest('.tool'); if (!b) return;
@@ -729,7 +796,7 @@
     Array.prototype.forEach.call($('eraser-row').querySelectorAll('button'), function (b) { b.classList.toggle('on', b.getAttribute('data-er') === GC.settings.eraserMode); });
     $('shape-row').hidden = t !== 'shapes'; $('shape-fill').checked = GC.settings.fill; $('shape-dash').checked = GC.settings.dashed;
     $('ink-hint').textContent = isInk ? 'Thickness is in screen pixels at the zoom you draw at — zoom in and ink grows with the map, like ink on a paper map. Pencil pressure and tilt shape the line.' :
-      (isEr ? 'Whole object removes any stroke you touch; Precision cuts strokes where you rub.' : t === 'callout' ? 'Press on the spot, drag to where the bubble goes, then type. A tap puts the bubble up and to the right. Text grows with the map like ink.' : '');
+      (isEr ? 'Whole object removes any stroke you touch; Precision cuts strokes where you rub.' : t === 'callout' ? 'Press on the spot, drag to where the box goes, then type. A tap puts the box up and to the right. With this tool on, drag a box to move it, drag an arrow tip to repoint it, tap a box to edit its text. Text grows with the map like ink.' : '');
     closePops('popover-width'); placePop($('popover-width'), $('btn-width'));
   }
   $('btn-width').onclick = function (e) { e.stopPropagation(); if (!$('popover-width').hidden) { closePops(); return; } openWidth(); };

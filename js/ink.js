@@ -170,7 +170,7 @@
       var pad = sz * 0.6, cw = Math.max(lw + 2 * pad, sz * 3), ch = lines.length * sz * 1.3 + pad * 1.5;
       var tip = [(cm[0] - ca[0]) / unit, (cm[1] - ca[1]) / unit];
       return { anchor: ca, unit: unit, lines: lines, w: cw, h: ch, pad: pad, tip: tip,
-        bounds: bbox([[-cw / 2, -ch / 2], [cw / 2, ch / 2], tip], Math.max(3, sz * 0.15)) };
+        bounds: bbox([[-cw / 2, -ch / 2], [cw / 2, ch / 2], tip], Math.max(4, sz * 0.5)) }; // the arrowhead's wings and halo
     }
     return null;
   }
@@ -203,19 +203,26 @@
     return distToSeg(m, a, [a[0] + g.tip[0] * u, a[1] + g.tip[1] * u]) <= tol + (el.size || 16) * 0.3 * u;
   }
   function light(hex) { try { var c = hexRgb(hex); return (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255 > 0.82; } catch (e) { return false; } }
+  /** A box of text with an arrow from its edge to the spot (the arrow is left out while the spot is inside the box). */
   function drawCallout(ctx, el, g, preview) {
     var sz = el.size || 16, hw = g.w / 2, hh = g.h / 2, T = g.tip, L = Math.hypot(T[0], T[1]);
-    var border = light(el.color) ? '#5c6862' : el.color, bw = Math.max(1.2, sz * 0.11), r = Math.min(sz * 0.5, hh);
-    var out = L > 1 && (Math.abs(T[0]) > hw || Math.abs(T[1]) > hh); // the pointer only when the spot is outside the bubble
-    var b = Math.min(hw, hh, sz * 0.9) * 0.55, nx = out ? -T[1] / L * b : 0, ny = out ? T[0] / L * b : 0;
-    var pointer = function () { ctx.beginPath(); ctx.moveTo(nx, ny); ctx.lineTo(T[0], T[1]); ctx.lineTo(-nx, -ny); ctx.closePath(); };
-    ctx.lineJoin = 'round'; ctx.strokeStyle = border; ctx.lineWidth = bw * 2; // stroke both twice as wide, then fill: one outline round the union
-    roundRect(ctx, -hw, -hh, g.w, g.h, r); ctx.stroke();
-    if (out) { pointer(); ctx.stroke(); }
-    ctx.fillStyle = '#ffffff';
-    roundRect(ctx, -hw, -hh, g.w, g.h, r); ctx.fill();
-    if (out) { pointer(); ctx.fill(); }
-    if (out) { ctx.beginPath(); ctx.arc(T[0], T[1], bw * 1.3, 0, 7); ctx.fillStyle = border; ctx.fill(); }
+    var col = light(el.color) ? '#5c6862' : el.color, bw = Math.max(1.4, sz * 0.12);
+    if (L > 1 && (Math.abs(T[0]) > hw + bw || Math.abs(T[1]) > hh + bw)) {
+      var ux = T[0] / L, uy = T[1] / L, k = Math.min(hw / Math.max(1e-9, Math.abs(T[0])), hh / Math.max(1e-9, Math.abs(T[1])));
+      var E = [T[0] * k, T[1] * k], head = Math.min(Math.max(sz * 0.8, bw * 4.5), (L - Math.hypot(E[0], E[1])) * 0.6);
+      var B = [T[0] - ux * head, T[1] - uy * head], nx = -uy * head * 0.42, ny = ux * head * 0.42;
+      var arrow = function () { ctx.beginPath(); ctx.moveTo(T[0], T[1]); ctx.lineTo(B[0] + nx, B[1] + ny); ctx.lineTo(B[0] - nx, B[1] - ny); ctx.closePath(); };
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      // a white halo first, so the arrow reads on busy imagery
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = bw + 3;
+      ctx.beginPath(); ctx.moveTo(E[0], E[1]); ctx.lineTo(B[0], B[1]); ctx.stroke(); arrow(); ctx.stroke();
+      ctx.strokeStyle = col; ctx.lineWidth = bw;
+      ctx.beginPath(); ctx.moveTo(E[0], E[1]); ctx.lineTo(B[0] + ux * head * 0.3, B[1] + uy * head * 0.3); ctx.stroke();
+      ctx.fillStyle = col; arrow(); ctx.fill(); ctx.lineWidth = bw * 0.6; ctx.stroke();
+    }
+    ctx.lineJoin = 'round';
+    roundRect(ctx, -hw, -hh, g.w, g.h, sz * 0.18);
+    ctx.fillStyle = '#ffffff'; ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = bw; ctx.stroke();
     ctx.font = '500 ' + sz + 'px ' + CFONT; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
     var empty = !el.text;
     ctx.fillStyle = empty ? '#9aa8a0' : '#17201c';

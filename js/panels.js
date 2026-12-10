@@ -376,7 +376,8 @@
     } else if (el.type === 'callout') {
       var first = el.text.split('\n')[0]; title = '“' + (first.length > 60 ? first.slice(0, 58) + '…' : first) + (el.text.length > first.length ? ' …' : '') + '”'; at = el.at;
       rows.push(['Text', el.text], ['Points at', Geo.fmt(el.at, GC.settings.coordFmt)]);
-      if (!l.locked) more.push({ label: 'Edit callout text', fn: function () { GC.closeInspector(); GC.editCallout(l, el); } });
+      if (!l.locked) more.unshift({ label: 'Move (box or arrow)', fn: function () { GC.closeInspector(); GC.moveCallout(l, el); } }, { label: 'Edit callout text', fn: function () { GC.closeInspector(); GC.editCallout(l, el); } });
+      else rows.push(['Locked', 'Unlock the layer to move or edit it']);
     } else {
       title = el.title || (GC.SYMBOLS[el.symbol] || GC.SYMBOLS.pin).label; at = el.at;
       if (!l.locked) more.push({ label: 'Edit marker', fn: function () { GC.closeInspector(); GC.editMarker(l, el); } });

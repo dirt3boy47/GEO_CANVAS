@@ -91,8 +91,28 @@ function tilePng() {
       await p.evaluate(() => { const l = GC.drawingLayers().find(l => l.items.some(x => x.type === 'callout')), el = l.items.find(x => x.type === 'callout'); const s = {}; s[l.id] = {}; s[l.id][el.id] = true; GC.setSelection(s); });
       await p.evaluate(() => { const l = GC.drawingLayers().find(l => l.items.some(x => x.type === 'callout')); GC.editLayer(l.id, items => items.map(x => x.type === 'callout' ? Ink.translate(x, 1e-7, 0) : x)); });
       const after = (await items())[0];
-      ok(after.at[0] > before.at[0] && after.box[0] > before.box[0] && Math.abs((after.at[0] - before.at[0]) - (after.box[0] - before.box[0])) < 1e-9, dev + ': moving it moves the spot and the bubble together');
+      ok(after.at[0] > before.at[0] && after.box[0] > before.box[0] && Math.abs((after.at[0] - before.at[0]) - (after.box[0] - before.box[0])) < 1e-9, dev + ': moving it with the lasso moves the spot and the box together');
       await p.evaluate(() => GC.clearSelection());
+
+      // after placing: with the callout tool on, drag the box (the arrow stays on its spot), drag the arrow tip, tap the box to edit
+      await p.evaluate(() => { GC.setMode('draw'); }); await p.click('#tools [data-tool=callout]').catch(() => {});
+      await p.evaluate(() => { if (GC.tool !== 'callout') document.querySelector('#tools [data-tool=callout]').click(); });
+      const scr = () => p.evaluate(() => { const l = GC.drawingLayers().find(l => l.items.some(x => x.type === 'callout')), el = l.items.find(x => x.type === 'callout');
+        const q = a => { const r = GC.map.latLngToContainerPoint([a[1], a[0]]); return [r.x, r.y]; }; return { tip: q(el.at), box: q(el.box), n: GC.drawingLayers().reduce((a, l) => a + l.items.filter(x => x.type === 'callout').length, 0), c: GC.map.getCenter() }; });
+      let s0 = await scr();
+      await p.mouse.move(box.x + s0.box[0], box.y + s0.box[1]); await p.mouse.down(); await p.mouse.move(box.x + s0.box[0] + 120, box.y + s0.box[1] + 50, { steps: 8 }); await p.mouse.up();
+      let s1 = await scr();
+      ok(Math.abs(s1.box[0] - s0.box[0] - 120) < 2 && Math.abs(s1.box[1] - s0.box[1] - 50) < 2 && Math.abs(s1.tip[0] - s0.tip[0]) < 1 && Math.abs(s1.tip[1] - s0.tip[1]) < 1 && s1.n === 1, dev + ': dragging the box moves it; the arrow still points at the same spot');
+      await p.mouse.move(box.x + s1.tip[0], box.y + s1.tip[1]); await p.mouse.down(); await p.mouse.move(box.x + s1.tip[0] - 70, box.y + s1.tip[1] + 40, { steps: 8 }); await p.mouse.up();
+      let s2 = await scr();
+      ok(Math.abs(s2.tip[0] - s1.tip[0] + 70) < 2 && Math.abs(s2.tip[1] - s1.tip[1] - 40) < 2 && Math.abs(s2.box[0] - s1.box[0]) < 1 && s2.n === 1, dev + ': dragging the arrow tip points it somewhere else; the box stays');
+      if (out) await p.screenshot({ path: path.join(out, 'callout-moved.png') });
+      await p.evaluate(() => GC.undo()); s1 = await scr();
+      ok(Math.abs(s1.tip[0] - (s2.tip[0] + 70)) < 2, dev + ': undo puts the arrow back');
+      await p.mouse.click(box.x + s1.box[0], box.y + s1.box[1]); await p.waitForTimeout(150);
+      ok(!!(await p.$('#callout-ed')), dev + ': a tap on the box opens its text to edit');
+      await p.click('#callout-ed [data-a=no]');
+      await p.evaluate(() => GC.setMode('nav'));
     } else {
       // phone: the editor opens over the bubble and the bubble is brought above the keyboard
       await p.evaluate(() => { const l = GC.newDrawingLayer('Notes'); GC.insertLayer(l, true); const c = GC.map.getCenter(), s = GC.map.getSize();
@@ -104,6 +124,21 @@ function tilePng() {
       ok(r && r.y + r.height < vh * 0.5, dev + ': on a phone the bubble moves up above where the keyboard comes (' + Math.round(r.y) + 'px of ' + vh + ')');
       if (out) await p.screenshot({ path: path.join(out, 'callout-phone.png') });
       await p.click('#callout-ed [data-a=no]');
+      // card › Move: a finger drags the box (the map does not pan), Done ends it
+      const pos = () => p.evaluate(() => { const el = GC.drawingLayers().find(l => l.name === 'Notes').items[0], q = a => { const r = GC.map.latLngToContainerPoint([a[1], a[0]]); return [r.x, r.y]; }; return { box: q(el.box), tip: q(el.at), c: GC.map.getCenter() }; });
+      await p.evaluate(() => { const l = GC.drawingLayers().find(l => l.name === 'Notes'); GC.moveCallout(l, l.items[0]); });
+      ok(await p.isVisible('#callout-move'), dev + ': card › Move shows how to move it, with Done');
+      const q0 = await pos(), cdp = await ctx.newCDPSession(p), mb = await p.locator('#map').boundingBox();
+      const touch = async (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: mb.x + x, y: mb.y + y }] });
+      await touch('touchStart', q0.box[0], q0.box[1]);
+      for (let i = 1; i <= 8; i++) await touch('touchMove', q0.box[0] - 8 * i, q0.box[1] - 10 * i);
+      await touch('touchEnd'); await p.waitForTimeout(300);
+      const q1 = await pos();
+      ok(Math.abs(q1.box[0] - q0.box[0] + 64) < 3 && Math.abs(q1.box[1] - q0.box[1] + 80) < 3 && Math.abs(q1.c.lat - q0.c.lat) < 1e-9 && Math.abs(q1.tip[1] - q0.tip[1]) < 1, dev + ': a finger drags the box and the map stays put');
+      if (out) await p.screenshot({ path: path.join(out, 'callout-phone-move.png') });
+      await touch('touchStart', 30, 300); for (let i = 1; i <= 6; i++) await touch('touchMove', 30 + 10 * i, 300 + 10 * i); await touch('touchEnd'); await p.waitForTimeout(400);
+      ok(Math.abs((await pos()).c.lat - q0.c.lat) > 1e-7, dev + ': a finger elsewhere still pans the map');
+      await p.click('#callout-move button'); ok(!(await p.$('#callout-move')), dev + ': Done ends moving');
     }
 
     // ---------- plan sheet ----------
