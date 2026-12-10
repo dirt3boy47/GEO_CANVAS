@@ -77,10 +77,13 @@
       ? (GC.settings.fingerDraw ? 'Trace with a finger or the Pencil; two fingers move the map. Taps add straight segments.' : 'Trace with the Apple Pencil; fingers still move the map. Taps add straight segments.')
       : (M.mode === 'area' ? 'Tap the corners of the area. Drag a point to move it.' : 'Tap along the line to add points. Drag a point to move it.');
     if (M.action) $('ms-hint').textContent += ' Then Create action.';
+    if (M.area) $('ms-hint').textContent = M.area.hint || 'Tap the corners of the area, then ' + M.area.button + '.';
     $('ms-undo').disabled = !M.pts.length; $('ms-clear').disabled = !M.pts.length;
     $('ms-save').disabled = $('ms-action').disabled = M.mode === 'area' ? M.pts.length < 3 : M.pts.length < 2;
     $('ms-parcels').hidden = !!M.action || M.mode !== 'line'; $('ms-parcels').disabled = M.pts.length < 2;
-    $('ms-save').hidden = !!M.action; $('ms-title').textContent = M.action ? (M.mode === 'area' ? 'Draw the action area' : 'Draw the action line') : 'Measure';
+    $('ms-save').hidden = !!M.action || !!M.area; $('ms-title').textContent = M.area ? M.area.title : M.action ? (M.mode === 'area' ? 'Draw the action area' : 'Draw the action line') : 'Measure';
+    $('ms-action').textContent = M.area ? M.area.button : 'Create action'; $('ms-mode').hidden = !!M.area;
+    if (M.area) $('ms-parcels').hidden = true;
     Array.prototype.forEach.call($('ms-mode').children, function (b) { b.classList.toggle('on', b.getAttribute('data-m') === M.mode); });
     $('ms-free').checked = M.free;
   }
@@ -157,6 +160,8 @@
     setFree(M.free); render();
   }
   function close() {
+    var area = M.area; M.area = null;
+    if (area && area.cancel) setTimeout(area.cancel, 0); // closed without using the area
     M.on = false; M.trace = null; M.pts = []; M.action = false;
     group.clearLayers(); map.removeLayer(group); map.dragging.enable();
     document.body.classList.remove('measuring');
@@ -199,8 +204,17 @@
     if (c.length < (area ? 3 : 2)) return;
     var r = function (q) { return [Math.round(q[0] * 1e7) / 1e7, Math.round(q[1] * 1e7) / 1e7]; };
     var geom = area ? { type: 'Polygon', coordinates: [c.map(r).concat([r(c[0])])] } : { type: 'LineString', coordinates: c.map(r) };
+    var use = M.area; M.area = null; // a permit area (js/permits.js): handed back, not an action
     close();
-    if (GC.camera) GC.camera.newAction({ geom: geom });
+    if (use) use.done(geom);
+    else if (GC.camera) GC.camera.newAction({ geom: geom });
   };
-  GC.measure = { drawAction: drawAction, click: click, open: open, close: close, isOn: function () { return M.on; }, fmtLen: fmtLen, fmtArea: fmtArea };
+  /** Draw an area for another tool. o: { title, button, hint, coords (to start from), done(geom), cancel() }. */
+  function drawArea(o) {
+    if (M.on) { M.area = null; close(); }
+    M.mode = 'area'; M.action = false; M.area = o;
+    M.pts = (o.coords || []).map(function (c) { return { ll: L.latLng(c[1], c[0]), h: true }; });
+    open(); // the hint is in the panel
+  }
+  GC.measure = { drawAction: drawAction, drawArea: drawArea, click: click, open: open, close: close, isOn: function () { return M.on; }, fmtLen: fmtLen, fmtArea: fmtArea };
 })(window);

@@ -1,0 +1,805 @@
+/* GeoCanvas web — Permits drawn on the map: dig / ground disturbance, permit to work, land access, environmental and
+   heritage clearance, and no-go zones.
+   Life of a permit: raise (draw the area, fill the form) → approve (a team admin or the owner, never your own) → issue on
+   site (checklist, photos, the receiver signs) → crew sign on, daily re-check, suspend / resume → close out (photos,
+   hand-back signature). Every step is an entry in the permit's log; its status comes from the log and the clock, so two
+   devices that change a permit offline merge cleanly (js/cloud.js joins the logs).
+   Clash check: other open permits over the same ground and dates, lines and points of layers tagged "Underground
+   services" (within a buffer), and areas of layers tagged "No-go zone" or no-go permits.
+   Roles are checked in the app, from the team role the server gives this device. */
+(function (global) {
+  'use strict';
+  var GC = global.GC, Geo = global.Geo, Ink = global.Ink, map = GC.map, $ = GC.$, esc = GC.esc;
+  var DAY = 864e5, SOON = 2 * DAY, BUFFER = 5, BYDA_DAYS = 30, R2D = Math.PI / 180;
+
+  // ---------- the kinds of permit ----------
+  var TYPES = {
+    dig: { n: 'Dig / ground disturbance', s: 'Dig', pre: 'DIG', d: 'Excavation, trenching, boring, posts and pegs: anything that breaks the ground.', to: 7,
+      fields: [
+        { k: 'method', n: 'Method', t: 'select', o: ['Hand dig', 'Vacuum / hydro excavation', 'Mechanical (excavator)', 'Trenching', 'Boring / directional drilling', 'Posts / pegs / stakes'] },
+        { k: 'depth', n: 'Maximum depth (m)', t: 'number' },
+        { k: 'byda', n: 'Before You Dig job number', t: 'text', ph: 'e.g. 34567890' },
+        { k: 'bydaDate', n: 'Before You Dig plans dated', t: 'date' },
+        { k: 'located', n: 'Services located by', t: 'select', o: ['Not located yet', 'Plans only', 'Electronic locator', 'Potholed / vacuum (seen)', 'Accredited locator'] },
+        { k: 'spotter', n: 'Spotter / operator', t: 'text' }],
+      check: ['Before You Dig plans on site and less than 30 days old', 'Services marked out on the ground', 'Services exposed by hand or vacuum before any machine digs inside their tolerance zone', 'Excavation barricaded; spoil kept back from the edge', 'SWMS / JSA read and signed by the crew', 'Emergency and asset owner contacts on hand'] },
+    ptw: { n: 'Permit to work', s: 'PTW', pre: 'PTW', d: 'High-risk work: hot work, confined space, work at height, isolations, lifting.', to: 1, reval: true,
+      fields: [
+        { k: 'work', n: 'Work involves', t: 'multi', o: ['Hot work', 'Confined space', 'Work at height', 'Electrical / energy isolation', 'Lifting / cranes', 'Excavation', 'Hazardous chemicals'] },
+        { k: 'isolations', n: 'Isolations and lock-out points', t: 'area' },
+        { k: 'gas', n: 'Gas test (O2, LEL, H2S, CO)', t: 'text', ph: 'Readings, or not needed' },
+        { k: 'standby', n: 'Standby / fire watch person', t: 'text' }],
+      check: ['Isolations applied, locked, tagged and tested for zero energy', 'Gas test done and within limits (or not needed)', 'Area barricaded and signed', 'Extinguisher and fire watch in place for hot work', 'Rescue plan in place for confined space or height', 'SWMS / JSA read and signed by the crew'] },
+    access: { n: 'Land access', s: 'Access', pre: 'LA', d: 'Entering private or leased land: notice, landholder contact, gates and biosecurity.', to: 30,
+      fields: [
+        { k: 'landholder', n: 'Landholder / occupier', t: 'text' },
+        { k: 'phone', n: 'Landholder phone', t: 'text' },
+        { k: 'lotplan', n: 'Lot on plan', t: 'text', ph: 'e.g. 12RP123456' },
+        { k: 'notice', n: 'Entry notice', t: 'select', o: ['Access agreement in place', 'Written notice given (10+ business days)', 'Verbal permission', 'Not given yet'] },
+        { k: 'noticeDate', n: 'Notice / agreement date', t: 'date' },
+        { k: 'gates', n: 'Gates, stock, route and biosecurity', t: 'area' }],
+      check: ['Landholder contacted before entering', 'Agreed route and access track used', 'Vehicles clean: washdown / biosecurity done', 'Gates left as found; stock undisturbed'] },
+    clear: { n: 'Environmental / heritage clearance', s: 'Clearance', pre: 'ENV', d: 'Vegetation, fauna, waterway or cultural heritage clearance, with a monitor when needed.', to: 30,
+      fields: [
+        { k: 'kind', n: 'Clearance for', t: 'select', o: ['Cultural heritage', 'Vegetation clearing', 'Fauna / spotter-catcher', 'Waterway / riparian', 'Erosion and sediment', 'Contaminated land'] },
+        { k: 'ref', n: 'Approval / reference number', t: 'text' },
+        { k: 'monitor', n: 'Monitor / spotter (name, group)', t: 'text', ph: 'Leave empty if not needed' }],
+      check: ['Clearance boundary flagged on the ground', 'Monitor / spotter present (if required)', 'Crew briefed on the conditions and stop-work triggers', 'Chance-find procedure known: stop, protect, report'] },
+    nogo: { n: 'No-go zone', s: 'No-go', pre: 'NOGO', d: 'Ground nobody may enter or disturb. Every other permit is checked against it.', to: 0,
+      fields: [{ k: 'reason', n: 'Reason', t: 'select', o: ['Cultural heritage', 'Environmental / habitat', 'Underground services', 'Contamination', 'Landholder request', 'Safety exclusion', 'Other'] }],
+      check: [] }
+  };
+  var ORDER = ['dig', 'ptw', 'access', 'clear', 'nogo'];
+  var CLOSE = ['Work finished, or stopped and made safe', 'Crew signed off and all accounted for', 'Isolations removed / services handed back', 'Area left tidy: excavations backfilled or barricaded'];
+  var ST = {
+    raised: { n: 'Awaiting approval', c: '#fb8c00' },
+    rejected: { n: 'Rejected', c: '#8d6e63', dash: true },
+    approved: { n: 'Approved, to issue', c: '#1e63d6' },
+    active: { n: 'Active', c: '#2e9e44' },
+    soon: { n: 'Expires soon', c: '#f2a900' },
+    recheck: { n: 'Re-check due', c: '#8e24aa' },
+    suspended: { n: 'Suspended', c: '#d81b60' },
+    expired: { n: 'Expired', c: '#e53935' },
+    closed: { n: 'Closed', c: '#5c6862', dash: true, done: true },
+    cancelled: { n: 'Cancelled', c: '#9e9e9e', dash: true, done: true },
+    nogo: { n: 'No-go zone', c: '#c62828' }
+  };
+  var LIVE = { raised: 1, approved: 1, active: 1, soon: 1, recheck: 1, suspended: 1, nogo: 1 };
+  var LIFE = { raise: 'raised', approve: 'approved', reject: 'rejected', issue: 'active', resume: 'active', suspend: 'suspended', close: 'closed', cancel: 'cancelled' };
+  var ACT = { raise: 'Raised', edit: 'Changed', approve: 'Approved', reject: 'Rejected', issue: 'Issued', signon: 'Signed on', signoff: 'Signed off', revalidate: 'Daily re-check', suspend: 'Suspended', resume: 'Resumed', close: 'Closed out', cancel: 'Cancelled', note: 'Note' };
+
+  // ---------- status ----------
+  function sorted(p) { return (p.log || []).slice().sort(function (a, b) { return (a.t - b.t) || (a.id < b.id ? -1 : 1); }); }
+  function stage(p) {
+    var s = 'raised';
+    sorted(p).forEach(function (e) {
+      if (s === 'closed' || s === 'cancelled') return; // final
+      if (e.act === 'edit' && e.reapprove) s = 'raised';
+      else if (LIFE[e.act] && e.act !== 'raise') s = LIFE[e.act]; // raising is the start: it never undoes a later step
+    });
+    return s;
+  }
+  function dayKey(t) { var d = new Date(t); return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate(); }
+  function needsRecheck(p, now) { var today = dayKey(now); return !(p.log || []).some(function (e) { return (e.act === 'issue' || e.act === 'revalidate' || e.act === 'resume') && dayKey(e.t) === today; }); }
+  function status(p, now) {
+    now = now || Date.now();
+    var s = stage(p), k = s;
+    if (p.type === 'nogo') { if (s === 'approved' || s === 'active') k = p.to && now > p.to ? 'expired' : 'nogo'; }
+    else if (s === 'active' || s === 'approved') {
+      if (p.to && now > p.to) k = 'expired';
+      else if (s === 'active' && p.revalidate && needsRecheck(p, now)) k = 'recheck';
+      else if (s === 'active' && p.to && p.to - now < SOON) k = 'soon';
+    }
+    return { k: k, stage: s, n: ST[k].n, c: ST[k].c, dash: ST[k].dash, done: !!ST[k].done, live: !!LIVE[k] };
+  }
+
+  // ---------- people ----------
+  function me() { var c = GC.settings.cloud || {}, u = c.user || {}; return { uid: u.id || u.email || c.device || 'local', name: u.name || u.email || c.device || 'This device' }; }
+  function team() { return GC.cloud && GC.cloud.team ? GC.cloud.team() : null; }
+  function isAdmin() { var t = team(); return !t || t.role === 'owner' || t.role === 'admin'; }
+  function first(p, act) { return sorted(p).filter(function (e) { return e.act === act; })[0] || null; }
+  function last(p, act) { var a = sorted(p).filter(function (e) { return e.act === act; }); return a[a.length - 1] || null; }
+  function mine(p) { var r = first(p, 'raise'); return !!r && r.uid === me().uid; }
+  /** Approving: a team admin or the owner, never the person who raised it. With no team, you approve your own. */
+  function approveBlock(p) {
+    var t = team();
+    if (!t) return null;
+    if (!isAdmin()) return 'Only a team admin or the owner can approve permits.';
+    if (mine(p)) return 'You raised this permit, so another admin or the owner approves it.';
+    return null;
+  }
+  function canEdit(p) { return mine(p) || isAdmin(); }
+
+  // ---------- where the permits live ----------
+  function layers() { return GC.project ? GC.project.layers.filter(function (l) { return l.kind === 'permits'; }) : []; }
+  function all() { var out = []; layers().forEach(function (l) { (l.permits || []).forEach(function (p) { out.push({ l: l, p: p }); }); }); return out; }
+  function find(id) { return all().filter(function (x) { return x.p.id === id; })[0] || null; }
+  function layer() {
+    var l = layers().filter(function (x) { return !x.locked; })[0];
+    if (!l) {
+      l = { id: Ink.uid(), name: 'Permits', kind: 'permits', visible: true, opacity: 1, locked: false, permits: [], created: Date.now() };
+      GC.insertLayer(l, true); GC.renderLayer(l); GC.applyLayerState(); GC.markDirty(l.id); GC.refreshLayers();
+    }
+    if (!l.visible) { l.visible = true; GC.applyLayerState(); GC.refreshLayers(); }
+    return l;
+  }
+  function ev(act, o) { var u = me(); return Object.assign({ id: Ink.uid(), t: Date.now(), act: act, by: u.name, uid: u.uid }, o || {}); }
+  /** Stores a changed permit (a new object, so the sync sees it) with a log entry. */
+  function commit(l, p, e, changes) {
+    var q = Object.assign({}, p, changes || {});
+    q.log = (p.log || []).concat(e ? [e] : []); q.edited = Date.now();
+    var arr = (l.permits || []).slice(), i = -1;
+    arr.forEach(function (x, k) { if (x.id === p.id) i = k; });
+    if (i >= 0) arr[i] = q; else arr.push(q);
+    l.permits = arr;
+    GC.renderLayer(l); GC.applyLayerState(); GC.markDirty(l.id, true); GC.refreshLayers(true);
+    alerts(true);
+    return q;
+  }
+  function number(type) {
+    var d = new Date(), pad = function (n) { return (n < 10 ? '0' : '') + n; }, A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', r = '';
+    for (var i = 0; i < 3; i++) r += A[Math.floor(Math.random() * A.length)]; // devices offline at once never pick the same number
+    return TYPES[type].pre + '-' + String(d.getFullYear()).slice(2) + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + r;
+  }
+
+  // ---------- geometry (Web Mercator units; metres = units × k) ----------
+  function ring(p) { var r = p.area && p.area.coordinates && p.area.coordinates[0]; if (!r || r.length < 3) return []; return r; }
+  function mring(p) { var r = ring(p).map(function (c) { return Geo.merc(c[0], c[1]); }); if (r.length > 3 && r[0][0] === r[r.length - 1][0] && r[0][1] === r[r.length - 1][1]) r.pop(); return r; }
+  function kOf(p) { var r = ring(p); return 40075016.686 * Math.cos((r.length ? r[0][1] : -27) * R2D); }
+  function bbox(pts) { var b = [Infinity, Infinity, -Infinity, -Infinity]; pts.forEach(function (q) { if (q[0] < b[0]) b[0] = q[0]; if (q[1] < b[1]) b[1] = q[1]; if (q[0] > b[2]) b[2] = q[0]; if (q[1] > b[3]) b[3] = q[1]; }); return b; }
+  function boxHit(a, b) { return a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]; }
+  function inside(q, poly) {
+    var c = false;
+    for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      var a = poly[i], b = poly[j];
+      if ((a[1] > q[1]) !== (b[1] > q[1]) && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0]) c = !c;
+    }
+    return c;
+  }
+  function ptSeg(q, a, b) {
+    var dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy, t = L2 ? ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / L2 : 0;
+    t = Math.max(0, Math.min(1, t)); var x = a[0] + t * dx - q[0], y = a[1] + t * dy - q[1];
+    return Math.sqrt(x * x + y * y);
+  }
+  function cross(a, b, c, d) {
+    var o = function (p, q, r) { return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]); };
+    var d1 = o(c, d, a), d2 = o(c, d, b), d3 = o(a, b, c), d4 = o(a, b, d);
+    return ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0));
+  }
+  function segSeg(a, b, c, d) { return cross(a, b, c, d) ? 0 : Math.min(ptSeg(a, c, d), ptSeg(b, c, d), ptSeg(c, a, b), ptSeg(d, a, b)); }
+  /** Distance from a shape to a polygon ring (0 when it touches or is inside). sh: { kind: 'pt'|'line'|'poly', m: points }. */
+  function distTo(sh, R) {
+    var m = sh.m, best = Infinity, i, j;
+    if (sh.kind === 'poly' && m.length > 2 && R.some(function (q) { return inside(q, m); })) return 0;
+    for (i = 0; i < m.length; i++) if (inside(m[i], R)) return 0;
+    if (sh.kind === 'pt') { m.forEach(function (q) { for (j = 0; j < R.length; j++) best = Math.min(best, ptSeg(q, R[j], R[(j + 1) % R.length])); }); return best; }
+    var n = sh.kind === 'poly' ? m.length : m.length - 1;
+    for (i = 0; i < n; i++) { var a = m[i], b = m[(i + 1) % m.length]; for (j = 0; j < R.length; j++) { best = Math.min(best, segSeg(a, b, R[j], R[(j + 1) % R.length])); if (!best) return 0; } }
+    return best;
+  }
+  function polyPoly(A, B) { return distTo({ kind: 'poly', m: A }, B) === 0; }
+  function areaM2(p) { var r = ring(p); return r.length > 2 ? Geo.ringArea(r) : 0; }
+  function centre(p) { var r = ring(p); if (!r.length) return null; return L.polygon(r.map(function (c) { return [c[1], c[0]]; })).getBounds().getCenter(); }
+
+  // ---------- what the clash check looks at ----------
+  var CLOSED = { rectangle: 1, ellipse: 1, polygon: 1 };
+  function featName(l, f) { var p = f.properties || {}; var v = p.name || p.Name || p.NAME || (l.labelField && p[l.labelField]) || p.label || p.ASSET_TYPE || p.type; return v != null && v !== '' ? String(v) : l.name; }
+  function parts(g, out) {
+    if (!g) return out;
+    var t = g.type, c = g.coordinates;
+    if (t === 'Point') out.push({ kind: 'pt', c: [c] });
+    else if (t === 'MultiPoint') out.push({ kind: 'pt', c: c });
+    else if (t === 'LineString') out.push({ kind: 'line', c: c });
+    else if (t === 'MultiLineString') c.forEach(function (x) { out.push({ kind: 'line', c: x }); });
+    else if (t === 'Polygon') out.push({ kind: 'poly', c: c[0] });
+    else if (t === 'MultiPolygon') c.forEach(function (x) { out.push({ kind: 'poly', c: x[0] }); });
+    else if (t === 'GeometryCollection') (g.geometries || []).forEach(function (x) { parts(x, out); });
+    return out;
+  }
+  /** The points, lines and areas of a layer near a box, in mercator: [{ name, kind, m }]. */
+  function shapesOf(l, near) {
+    var out = [], mc = function (cs) { return cs.map(function (c) { return Geo.merc(c[0], c[1]); }); };
+    var add = function (name, kind, m) { if (m.length && boxHit(bbox(m), near)) out.push({ name: name, kind: kind, m: m }); };
+    if (l.kind === 'vector') {
+      var vis = GC.featVisibility ? GC.featVisibility(l) : null;
+      (l.geojson.features || []).forEach(function (f, i) { if (vis && !vis[i]) return; parts(f.geometry, []).forEach(function (g) { add(featName(l, f), g.kind, mc(g.c)); }); });
+    } else if (l.kind === 'drawing') {
+      (l.items || []).forEach(function (el) {
+        if (el.type === 'text' || el.type === 'callout') return;
+        add(el.title || el.text || (el.type === 'marker' ? 'Marker' : 'Drawn line'), el.type === 'marker' ? 'pt' : el.type === 'shape' && CLOSED[el.kind] ? 'poly' : 'line', Ink.mercPoints(el));
+      });
+    } else if (l.kind === 'track') (l.tracks || []).forEach(function (t) { add(t.name || 'GPS track', 'line', mc(t.points)); });
+    else if (l.kind === 'waypoints') (l.waypoints || []).forEach(function (w) {
+      var g = GC.camera ? GC.camera.shapeOf(w) : w.geom;
+      if (g) parts(g, []).forEach(function (x) { add(w.name || 'Waypoint', x.kind, mc(x.c)); });
+      else add(w.name || 'Waypoint', 'pt', [Geo.merc(w.lon, w.lat)]);
+    });
+    else {
+      var src = l.kind === 'cad' ? l : l.kind === 'libmap' && GC.mymaps ? GC.mymaps.get(l.ref) : null;
+      if (src && src.cad && GC.cadPrep) {
+        var P = GC.cadPrep(src.cad), names = src.cad.layers || [], off = l.cadOff || {};
+        P.lines.forEach(function (ln) {
+          var nm = ln.ly >= 0 ? names[ln.ly] || 'Drawing' : 'Drawing'; if (off[nm] || !boxHit(ln.b, near)) return;
+          var m = []; for (var i = 0; i < ln.m.length; i += 2) m.push([ln.m[i], ln.m[i + 1]]);
+          out.push({ name: nm, kind: 'line', m: m });
+        });
+      }
+    }
+    return out;
+  }
+  function span(p) { return (p.from ? fmtDay(p.from) : 'now') + ' to ' + (p.to ? fmtDay(p.to) : 'open-ended'); }
+  function timesOverlap(a, b) { var af = a.from || 0, at = a.to || Infinity, bf = b.from || 0, bt = b.to || Infinity; return af <= bt && bf <= at; }
+  /** Everything this permit's area runs into: [{ lvl: 'stop'|'warn', kind, t, d, ref }]. */
+  function clashes(p) {
+    var out = [], R = mring(p); if (R.length < 3 || !GC.project) return out;
+    var k = kOf(p), buf = BUFFER / k, bb = bbox(R), near = [bb[0] - buf, bb[1] - buf, bb[2] + buf, bb[3] + buf];
+    all().forEach(function (x) {
+      var q = x.p; if (q.id === p.id) return;
+      var s = status(q); if (!s.live) return;
+      var Q = mring(q); if (Q.length < 3 || !boxHit(bbox(Q), bb) || !polyPoly(R, Q)) return;
+      if (q.type === 'nogo' && p.type !== 'nogo') out.push({ lvl: 'stop', kind: 'nogo', t: 'No-go zone ' + q.no + (q.title ? ': ' + q.title : ''), d: (q.f && q.f.reason) || 'nobody may enter or disturb it', ref: q.id });
+      else if (p.type === 'nogo' && q.type !== 'nogo') out.push({ lvl: 'warn', kind: 'permit', t: TYPES[q.type].s + ' permit ' + q.no + (q.title ? ': ' + q.title : ''), d: s.n + ' · inside this no-go zone', ref: q.id });
+      else if (p.type !== 'nogo' && timesOverlap(p, q)) out.push({ lvl: 'warn', kind: 'permit', t: TYPES[q.type].s + ' permit ' + q.no + (q.title ? ': ' + q.title : ''), d: s.n + ' · ' + span(q) + ' · same ground, same dates', ref: q.id });
+    });
+    GC.project.layers.forEach(function (l) {
+      if (!l.permitTag || (l.permitTag === 'services' && p.type === 'nogo')) return;
+      var hits = {}, lim = l.permitTag === 'services' ? buf : 0;
+      try {
+        shapesOf(l, near).forEach(function (sh) { var d = distTo(sh, R); if (d <= lim && (hits[sh.name] == null || d < hits[sh.name])) hits[sh.name] = d; });
+      } catch (e) { return; }
+      Object.keys(hits).slice(0, 25).forEach(function (nm) {
+        var m = hits[nm] * k;
+        if (l.permitTag === 'services') out.push({ lvl: 'warn', kind: 'service', t: nm + (nm !== l.name ? ' (' + l.name + ')' : ''), d: m < 0.05 ? 'runs through the area' : (Math.round(m * 10) / 10) + ' m from the area' });
+        else out.push({ lvl: 'stop', kind: 'nogo', t: nm + (nm !== l.name ? ' (' + l.name + ')' : ''), d: 'no-go area (layer tagged No-go zone)' });
+      });
+    });
+    if (p.type === 'dig' && p.f && p.f.bydaDate) {
+      var age = (Date.now() - new Date(p.f.bydaDate).getTime()) / DAY;
+      if (age > BYDA_DAYS) out.push({ lvl: 'warn', kind: 'byda', t: 'Before You Dig plans are ' + Math.floor(age) + ' days old', d: 'get new plans: they are valid for about 30 days' });
+    }
+    if (p.type === 'dig' && !(p.f && p.f.byda)) out.push({ lvl: 'warn', kind: 'byda', t: 'No Before You Dig job number', d: 'lodge an enquiry before digging' });
+    return out.sort(function (a, b) { return (a.lvl === 'stop' ? 0 : 1) - (b.lvl === 'stop' ? 0 : 1); });
+  }
+  var KIND_ICON = { nogo: '⛔', permit: '▦', service: '⚡', byda: '📄' };
+  function clashHtml(list, empty) {
+    if (!list.length) return '<div class="pm-ok">✓ ' + esc(empty || 'No clashes with other permits, tagged services or no-go zones.') + '</div>';
+    return '<ul class="pm-clash">' + list.map(function (c) { return '<li class="' + c.lvl + '"' + (c.ref ? ' data-ref="' + esc(c.ref) + '"' : '') + '><span>' + (KIND_ICON[c.kind] || '•') + '</span><div><b>' + esc(c.t) + '</b><small>' + esc(c.d || '') + '</small></div></li>'; }).join('') + '</ul>' +
+      (layersTagged() ? '' : '<p class="hint">Tip: tag your services and no-go layers (layer options › Use in permit checks) so permits are checked against them.</p>');
+  }
+  function layersTagged() { return GC.project.layers.some(function (l) { return !!l.permitTag; }); }
+
+  // ---------- dates ----------
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function toInput(t) { if (!t) return ''; var d = new Date(t); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+  function fromInput(s) { if (!s) return null; var t = new Date(s).getTime(); return isFinite(t) ? t : null; }
+  function fmtDay(t) { var d = new Date(t); return d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' }); }
+  function fmtArea(a) { return GC.measure ? GC.measure.fmtArea(a) : Math.round(a) + ' m²'; }
+  function defaultTo(type, from) {
+    var days = TYPES[type].to; if (!days) return null;
+    var d = new Date(from + days * DAY); d.setHours(17, 0, 0, 0);
+    if (type === 'ptw') { d = new Date(from); d.setHours(17, 0, 0, 0); if (d.getTime() - from < 2 * 3600e3) d = new Date(d.getTime() + DAY); }
+    return d.getTime();
+  }
+
+  // ---------- on the map ----------
+  function render(l, v) {
+    var now = Date.now();
+    (l.permits || []).forEach(function (p) {
+      var s = status(p, now), r = ring(p); if (r.length < 3) return;
+      if ((s.done || s.k === 'rejected') && !l.showClosed) return;
+      var nogo = s.k === 'nogo';
+      var poly = L.polygon(r.map(function (c) { return [c[1], c[0]]; }), { pane: v.pn, renderer: v.renderer, gcl: l.id, color: s.c, weight: nogo ? 3.5 : 3, opacity: s.done ? 0.7 : 1,
+        fillColor: s.c, fillOpacity: s.done ? 0.04 : nogo ? 0.3 : 0.16, dashArray: nogo ? '12 6' : s.dash ? '6 5' : null, interactive: false });
+      poly._gcPermit = p; v.group.addLayer(poly);
+      v.labels.push({ lay: poly, ll: centre(p), text: p.no + ' · ' + (nogo ? 'NO-GO' : s.n), kind: 'center', area: true });
+    });
+  }
+  /** Permit areas on a printed map (js/maprender.js): px(lat, lon) → canvas point, k: line scale. */
+  function paint(x, px, k, l) {
+    var now = Date.now();
+    (l.permits || []).forEach(function (p) {
+      var s = status(p, now), r = ring(p); if (r.length < 3 || ((s.done || s.k === 'rejected') && !l.showClosed)) return;
+      x.save(); x.beginPath(); r.forEach(function (c, i) { var q = px(c[1], c[0]); if (i) x.lineTo(q[0], q[1]); else x.moveTo(q[0], q[1]); }); x.closePath();
+      x.globalAlpha = s.k === 'nogo' ? 0.3 : 0.16; x.fillStyle = s.c; x.fill();
+      x.globalAlpha = 1; x.lineWidth = 3 * k; x.strokeStyle = s.c; if (s.dash || s.k === 'nogo') x.setLineDash([8 * k, 5 * k]); x.stroke(); x.setLineDash([]);
+      var c = centre(p), q2 = px(c.lat, c.lng), t = p.no;
+      x.font = '700 ' + Math.round(11 * k) + 'px Helvetica, Arial, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+      x.lineWidth = 3 * k; x.strokeStyle = 'rgba(255,255,255,.9)'; x.strokeText(t, q2[0], q2[1]); x.fillStyle = '#111'; x.fillText(t, q2[0], q2[1]);
+      x.restore();
+    });
+  }
+  function inspect(l, p0, ll) {
+    var x = find(p0.id) || { l: l, p: p0 }, p = x.p, s = status(p), T = TYPES[p.type] || TYPES.dig;
+    var body = document.createElement('div');
+    body.innerHTML = '<table class="gb-data">' + [['Status', s.n], ['When', span(p)], ['Holder', p.holder || ''], ['Area', fmtArea(areaM2(p))]].filter(function (r) { return r[1]; }).map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>' +
+      '<div class="pm-cardacts"><button class="btn primary" data-a="open">Open permit</button></div>';
+    body.querySelector('[data-a=open]').onclick = function () { GC.closeInspector(); sheet(p.id); };
+    GC.card.open({ ll: ll || centre(p), title: p.no + (p.title ? ' · ' + p.title : ''), sub: T.n + ' · ' + s.n, name: p.no, target: p.area, highlight: p.area, zoom: GC.card.boundsOf(p.area), body: body });
+  }
+  function showOnMap(p) {
+    var r = ring(p); if (!r.length) return;
+    map.fitBounds(L.latLngBounds(r.map(function (c) { return [c[1], c[0]]; })), { padding: [70, 70], maxZoom: 19 });
+  }
+
+  // ---------- forms ----------
+  function fieldHtml(f, v) {
+    var id = 'pf-' + f.k; v = v == null ? '' : v;
+    if (f.t === 'select') return '<label class="field">' + esc(f.n) + '<select id="' + id + '"><option value="">—</option>' + f.o.map(function (o) { return '<option' + (o === v ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') + '</select></label>';
+    if (f.t === 'multi') return '<div class="field">' + esc(f.n) + '<div class="pm-multi" id="' + id + '">' + f.o.map(function (o) { return '<label><input type="checkbox" value="' + esc(o) + '"' + ((v || []).indexOf(o) >= 0 ? ' checked' : '') + '> ' + esc(o) + '</label>'; }).join('') + '</div></div>';
+    if (f.t === 'area') return '<label class="field">' + esc(f.n) + '<textarea id="' + id + '" rows="2">' + esc(v) + '</textarea></label>';
+    var type = f.t === 'number' ? 'number' : f.t === 'date' ? 'date' : f.t === 'when' ? 'datetime-local' : 'text';
+    return '<label class="field">' + esc(f.n) + '<input type="' + type + '" id="' + id + '" value="' + esc(v) + '"' + (f.ph ? ' placeholder="' + esc(f.ph) + '"' : '') + (type === 'number' ? ' step="0.1" min="0" inputmode="decimal"' : '') + '></label>';
+  }
+  function readField(el, f) {
+    var n = el.querySelector('#pf-' + f.k); if (!n) return undefined;
+    if (f.t === 'multi') return [].filter.call(n.querySelectorAll('input'), function (i) { return i.checked; }).map(function (i) { return i.value; });
+    var v = n.value.trim(); if (f.t === 'number') return v === '' ? '' : +v;
+    return v;
+  }
+  var COMMON = [{ k: 'title', n: 'Title', t: 'text', ph: 'e.g. Trench for water main, ch 120–180' }, { k: 'holder', n: 'Permit holder / crew lead', t: 'text' }, { k: 'company', n: 'Company / crew', t: 'text' }];
+
+  /** Pick the kind of permit, then draw its area. */
+  function create(type) {
+    if (!GC.project) return;
+    if (type && TYPES[type]) { drawArea({ type: type }); return; }
+    GC.modal('<h2>New permit</h2><p class="sub">What is it for? Next you draw its area on the map, then fill in the details.</p><div class="pm-types">' +
+      ORDER.map(function (k) { var T = TYPES[k]; return '<button class="pm-type" data-t="' + k + '" style="--c:' + (k === 'nogo' ? ST.nogo.c : '#1e63d6') + '"><b>' + esc(T.n) + '</b><small>' + esc(T.d) + '</small></button>'; }).join('') +
+      '</div><div class="actions"><button class="btn" data-a="no">Cancel</button></div>', function (el, close) {
+      el.querySelector('[data-a=no]').onclick = close;
+      [].forEach.call(el.querySelectorAll('[data-t]'), function (b) { b.onclick = function () { close(); drawArea({ type: b.getAttribute('data-t') }); }; });
+    });
+  }
+  /** draft: { type, id? (editing), values } — the area is drawn with the measure tool. */
+  function drawArea(draft) {
+    if (!GC.measure || !GC.measure.drawArea) return;
+    var T = TYPES[draft.type];
+    GC.measure.drawArea({ title: 'Draw the ' + T.s.toLowerCase() + ' area', button: 'Use this area', coords: draft.area ? draft.area.coordinates[0].slice(0, -1) : null,
+      hint: 'Tap the corners of the ' + (draft.type === 'nogo' ? 'no-go zone' : 'permit area') + ' (or trace it with the Pencil), then Use this area.',
+      done: function (geom) { draft.area = geom; form(draft); },
+      cancel: function () { if (draft.id || draft.values) form(draft); } });
+  }
+  function form(draft) {
+    var T = TYPES[draft.type], v = draft.values || {}, f = v.f || {}, editing = !!draft.id, now = Date.now();
+    var from = v.from || now, to = v.to !== undefined ? v.to : defaultTo(draft.type, from), reval = v.revalidate != null ? v.revalidate : !!T.reval;
+    var html = '<div class="pm pm-form"><h2>' + (editing ? 'Change ' + esc(v.no || 'permit') : 'New ' + esc(T.n.toLowerCase()) + (draft.type === 'nogo' ? '' : ' permit')) + '</h2>' +
+      '<p class="sub">Area ' + fmtArea(areaM2({ area: draft.area })) + ' · <button class="link" data-a="redraw">Redraw the area</button></p>' +
+      '<div class="pm-grid">' + COMMON.filter(function (c) { return draft.type !== 'nogo' || c.k === 'title'; }).map(function (c) { return fieldHtml(c, v[c.k]); }).join('') +
+      fieldHtml({ k: 'from', n: draft.type === 'nogo' ? 'In force from' : 'Valid from', t: 'when' }, toInput(from)) +
+      fieldHtml({ k: 'to', n: draft.type === 'nogo' ? 'Until (empty: until lifted)' : 'Valid until', t: 'when' }, toInput(to)) +
+      T.fields.map(function (x) { return fieldHtml(x, f[x.k]); }).join('') + '</div>' +
+      fieldHtml({ k: 'scope', n: draft.type === 'nogo' ? 'Description' : 'Work to be done', t: 'area' }, v.scope) +
+      fieldHtml({ k: 'conditions', n: 'Conditions / controls', t: 'area' }, v.conditions) +
+      (draft.type === 'nogo' ? '' : '<label class="opt"><input type="checkbox" id="pf-reval"' + (reval ? ' checked' : '') + '> Re-check every day before work starts (checklist and signature)</label>') +
+      '<h3>Clash check</h3><div id="pf-clash"></div>' +
+      '<p class="hint" id="pf-err"></p>' +
+      '<div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn primary" data-a="ok">' + (editing ? 'Save changes' : 'Submit for approval') + '</button></div></div>';
+    GC.modal(html, function (el, close) {
+      var q = function (s) { return el.querySelector(s); };
+      var read = function () {
+        var o = { f: {} };
+        COMMON.forEach(function (c) { var x = readField(el, c); if (x !== undefined) o[c.k] = x; });
+        o.from = fromInput(q('#pf-from').value); o.to = fromInput(q('#pf-to').value);
+        o.scope = q('#pf-scope').value.trim(); o.conditions = q('#pf-conditions').value.trim();
+        o.revalidate = q('#pf-reval') ? q('#pf-reval').checked : false;
+        T.fields.forEach(function (x) { o.f[x.k] = readField(el, x); });
+        return o;
+      };
+      var paintClash = function () { var o = read(); q('#pf-clash').innerHTML = clashHtml(clashes({ id: draft.id, type: draft.type, area: draft.area, from: o.from, to: o.to, f: o.f })); };
+      paintClash();
+      ['#pf-from', '#pf-to', '#pf-bydaDate', '#pf-byda'].forEach(function (s) { if (q(s)) q(s).addEventListener('change', paintClash); });
+      q('[data-a=redraw]').onclick = function () { draft.values = Object.assign({}, v, read(), { no: v.no }); close(); drawArea(draft); };
+      q('[data-a=no]').onclick = close;
+      q('[data-a=ok]').onclick = function () {
+        var o = read(), err = '';
+        if (!o.title) err = 'Give the permit a title.';
+        else if (draft.type !== 'nogo' && !o.to) err = 'Set when the permit ends.';
+        else if (o.to && o.from && o.to <= o.from) err = 'The end must be after the start.';
+        if (err) { q('#pf-err').textContent = err; q('#pf-err').classList.add('fail'); return; }
+        close();
+        var cl = clashes({ id: draft.id, type: draft.type, area: draft.area, from: o.from, to: o.to, f: o.f });
+        if (editing) { saveEdit(draft, o); return; }
+        var l = layer(), p = Object.assign({ id: Ink.uid(), no: number(draft.type), type: draft.type, area: draft.area, created: Date.now(), log: [] }, o);
+        p = commit(l, p, ev('raise', { clashes: cl.length }));
+        GC.toast('Permit ' + p.no + ' raised.' + (team() ? ' A team admin approves it next.' : ' Approve it when ready.'), null, 6000);
+        sheet(p.id);
+      };
+    });
+  }
+  function saveEdit(draft, o) {
+    var x = find(draft.id); if (!x) return;
+    var p = x.p, s = stage(p), re = s === 'approved' || s === 'active' || s === 'suspended' || s === 'rejected';
+    var changed = Object.keys(o).filter(function (k) { return JSON.stringify(o[k]) !== JSON.stringify(p[k]); });
+    if (JSON.stringify(draft.area) !== JSON.stringify(p.area)) changed.push('area');
+    if (!changed.length) { sheet(p.id); return; }
+    var go = function () {
+      commit(x.l, p, ev('edit', { what: changed.join(', '), reapprove: re || undefined }), Object.assign({}, o, { area: draft.area }));
+      if (re) GC.toast(p.no + ' changed: it needs approving again.', null, 5000);
+      sheet(p.id);
+    };
+    if (re && s !== 'rejected') GC.confirm('Send back for approval?', 'Changing a permit that is already approved or issued sends it back for approval. Work stops under it until it is approved again.', 'Change it').then(function (ok) { if (ok) go(); else sheet(p.id); });
+    else go();
+  }
+
+  // ---------- signatures ----------
+  function sigPad(box) {
+    var W = 600, H = 200, cv = document.createElement('canvas'); cv.width = W; cv.height = H; cv.className = 'pm-sig';
+    var x = cv.getContext('2d'), inked = false, down = false, lastP = null;
+    x.lineWidth = 3.2; x.lineCap = 'round'; x.lineJoin = 'round'; x.strokeStyle = '#111'; x.fillStyle = '#111';
+    var pos = function (e) { var r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height]; };
+    cv.addEventListener('pointerdown', function (e) { e.preventDefault(); try { cv.setPointerCapture(e.pointerId); } catch (er) { /* ignore */ } down = true; lastP = pos(e); x.beginPath(); x.arc(lastP[0], lastP[1], 1.6, 0, 7); x.fill(); inked = true; box.classList.add('inked'); });
+    cv.addEventListener('pointermove', function (e) { if (!down) return; e.preventDefault(); var q = pos(e); x.beginPath(); x.moveTo(lastP[0], lastP[1]); x.lineTo(q[0], q[1]); x.stroke(); lastP = q; });
+    var up = function () { down = false; }; cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+    box.appendChild(cv);
+    var clr = document.createElement('button'); clr.className = 'link pm-sigclear'; clr.textContent = 'Clear'; clr.type = 'button';
+    clr.onclick = function () { x.clearRect(0, 0, W, H); inked = false; box.classList.remove('inked'); }; box.appendChild(clr);
+    return {
+      empty: function () { return !inked; },
+      data: function () { var c = document.createElement('canvas'); c.width = 300; c.height = 100; c.getContext('2d').drawImage(cv, 0, 0, 300, 100); return c.toDataURL('image/png'); }
+    };
+  }
+
+  /** One step of the permit's life. o: { title, sub, check, notes (label), need ('note'), photos, sig (label), name (label),
+      nameVal, review (clash list: must be ticked), conditions (approver adds), ok, danger } → Promise of the entry fields. */
+  function step(o) {
+    return new Promise(function (res) {
+      var photos = [], done = false;
+      var html = '<div class="pm pm-step"><h2>' + esc(o.title) + '</h2>' + (o.sub ? '<p class="sub">' + esc(o.sub) + '</p>' : '') +
+        (o.review ? '<h3>Clash check</h3>' + clashHtml(o.review) + (o.review.length ? '<label class="opt pm-must"><input type="checkbox" id="ps-rev"> I have reviewed these clashes and the controls cover them</label>' : '') : '') +
+        (o.check && o.check.length ? '<h3>' + esc(o.checkTitle || 'Checklist') + '</h3><div class="pm-check">' + o.check.map(function (c, i) { return '<label><input type="checkbox" data-c="' + i + '"> ' + esc(c) + '</label>'; }).join('') + '</div>' : '') +
+        (o.name ? '<label class="field">' + esc(o.name) + '<input type="text" id="ps-name" value="' + esc(o.nameVal || '') + '"></label>' : '') +
+        (o.role ? '<label class="field">' + esc(o.role) + '<input type="text" id="ps-role"></label>' : '') +
+        (o.conditions ? '<label class="field">Extra conditions (added to the permit)<textarea id="ps-cond" rows="2"></textarea></label>' : '') +
+        (o.notes ? '<label class="field">' + esc(o.notes) + '<textarea id="ps-note" rows="2"></textarea></label>' : '') +
+        (o.photos ? '<h3>Photos</h3><div class="pm-photos" id="ps-ph"></div>' : '') +
+        (o.sig ? '<h3>' + esc(o.sig) + '</h3><div class="pm-sigbox" id="ps-sig"><span class="pm-sighint">Sign here with a finger or the Pencil</span></div>' : '') +
+        '<p class="hint" id="ps-err"></p><div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn ' + (o.danger ? 'danger' : 'primary') + '" data-a="ok">' + esc(o.ok) + '</button></div></div>';
+      GC.modal(html, function (el, close) {
+        var q = function (s) { return el.querySelector(s); }, pad = o.sig ? sigPad(q('#ps-sig')) : null;
+        var paintPh = function () { GC.photos.strip(q('#ps-ph'), photos, { onAdd: function () { GC.photos.pick().then(function (refs) { photos = photos.concat(refs); paintPh(); }); }, onChange: function (left) { photos = left; paintPh(); } }); };
+        if (o.photos) paintPh();
+        q('[data-a=no]').onclick = close;
+        q('[data-a=ok]').onclick = function () {
+          var err = '', ticks = [].map.call(el.querySelectorAll('[data-c]'), function (c) { return c.checked; });
+          var name = q('#ps-name') ? q('#ps-name').value.trim() : '', note = q('#ps-note') ? q('#ps-note').value.trim() : '';
+          if (q('#ps-rev') && !q('#ps-rev').checked) err = 'Tick that you have reviewed the clashes.';
+          else if (ticks.some(function (t) { return !t; })) err = 'Tick every checklist item (stop and fix anything that is not right).';
+          else if (o.name && !name) err = 'Enter the name.';
+          else if (o.need === 'note' && !note) err = 'Give a reason.';
+          else if (pad && pad.empty()) err = 'A signature is needed.';
+          if (err) { q('#ps-err').textContent = err; q('#ps-err').classList.add('fail'); return; }
+          var out = {}; // read everything before closing (closing empties the dialog)
+          if (ticks.length) out.check = ticks;
+          if (name) out.name = name;
+          if (q('#ps-role') && q('#ps-role').value.trim()) out.role = q('#ps-role').value.trim();
+          if (note) out.note = note;
+          if (q('#ps-cond') && q('#ps-cond').value.trim()) out.cond = q('#ps-cond').value.trim();
+          if (photos.length) out.photos = photos;
+          if (pad) out.sig = pad.data();
+          if (o.review) out.clashes = o.review.length;
+          done = true; close();
+          res(out);
+        };
+      }, function () { if (!done) res(null); });
+    });
+  }
+
+  // ---------- the permit sheet ----------
+  function actionsFor(p) {
+    var s = status(p), st = s.stage, nogo = p.type === 'nogo', out = [], adminOk = isAdmin(), signed = !team() || (GC.cloud && GC.cloud.signedIn && GC.cloud.signedIn());
+    if (st === 'raised' && !approveBlock(p)) { out.push(['approve', nogo ? 'Approve no-go zone' : 'Approve', 'primary']); out.push(['reject', 'Reject', '']); }
+    if (st === 'approved' && !nogo && s.k !== 'expired') out.push(['issue', 'Issue on site', 'primary']);
+    if (st === 'active' && !nogo) {
+      if (s.k === 'recheck') out.push(['revalidate', 'Daily re-check', 'primary']);
+      if (s.k !== 'expired') out.push(['signon', 'Crew sign on', s.k === 'recheck' ? '' : 'primary']);
+      out.push(['suspend', 'Suspend', '']); out.push(['close', 'Close out', '']);
+    }
+    if (st === 'suspended') { out.push(['resume', 'Resume', 'primary']); out.push(['close', 'Close out', '']); }
+    if (nogo && st === 'approved') out.push(['close', 'Lift no-go zone', '']);
+    if (st !== 'closed' && st !== 'cancelled' && canEdit(p)) out.push(['edit', 'Change', '']);
+    if ((st === 'raised' || st === 'rejected' || st === 'approved') && canEdit(p)) out.push(['cancel', 'Cancel permit', '']);
+    out.push(['note', 'Add note / photo', '']);
+    if (!signed) out = out.filter(function (a) { return a[0] === 'note'; });
+    return out.filter(function (a) { return !(a[0] === 'edit' || a[0] === 'cancel') || adminOk || mine(p); });
+  }
+  function rows(p) {
+    var T = TYPES[p.type] || TYPES.dig, r = [['Type', T.n], [p.type === 'nogo' ? 'In force' : 'Valid', span(p)], ['Area', fmtArea(areaM2(p))]];
+    if (p.holder) r.push(['Holder', p.holder]); if (p.company) r.push(['Company / crew', p.company]);
+    T.fields.forEach(function (f) { var v = p.f && p.f[f.k]; if (v == null || v === '' || (v.length === 0)) return; r.push([f.n, Array.isArray(v) ? v.join(', ') : String(v)]); });
+    if (p.revalidate && p.type !== 'nogo') r.push(['Daily re-check', 'Yes']);
+    var c = centre(p); if (c) r.push(['Centre', c.lat.toFixed(6) + ', ' + c.lng.toFixed(6)]);
+    return r;
+  }
+  function sheet(id) {
+    var x = find(id); if (!x) { GC.toast('That permit is not in this project.', 'err'); return; }
+    var l = x.l, p = x.p, s = status(p), T = TYPES[p.type] || TYPES.dig, cl = s.done ? [] : clashes(p), log = sorted(p), acts = actionsFor(p), ro = l.locked;
+    var issue = last(p, 'issue'), ons = log.filter(function (e) { return e.act === 'signon'; }), pics = [];
+    log.forEach(function (e) { (e.photos || []).forEach(function (r) { pics.push(r); }); });
+    var html = '<div class="pm pm-sheet"><div class="pm-head"><span class="pm-badge" style="--c:' + s.c + '">' + esc(s.n) + '</span><h2>' + esc(p.no) + '</h2></div>' +
+      '<p class="pm-title">' + esc(p.title || T.n) + '</p>' +
+      (ro ? '<p class="hint">This permits layer is locked: unlock it in Layers to change permits.</p>' : '<div class="pm-acts">' + acts.map(function (a) { return '<button class="btn ' + a[2] + '" data-act="' + a[0] + '">' + esc(a[1]) + '</button>'; }).join('') + '</div>') +
+      (s.stage === 'raised' && approveBlock(p) ? '<p class="hint">' + esc(approveBlock(p)) + '</p>' : '') +
+      (s.done ? '' : '<h3>Clash check</h3>' + clashHtml(cl)) +
+      '<h3>Details</h3><table class="gb-data pm-rows">' + rows(p).map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>' +
+      (p.scope ? '<h3>' + (p.type === 'nogo' ? 'Description' : 'Work to be done') + '</h3><p class="pm-text">' + esc(p.scope) + '</p>' : '') +
+      (p.conditions ? '<h3>Conditions / controls</h3><p class="pm-text">' + esc(p.conditions) + '</p>' : '') +
+      (issue && issue.check ? '<h3>Checklist at issue</h3><div class="pm-done">' + T.check.map(function (c, i) { return '<div>' + (issue.check[i] ? '☑' : '☐') + ' ' + esc(c) + '</div>'; }).join('') + '</div>' : '') +
+      (ons.length ? '<h3>Crew signed on (' + ons.length + ')</h3><div class="pm-crew">' + ons.map(function (e) { return '<div><img alt="" src="' + esc(e.sig || '') + '"><b>' + esc(e.name || e.by) + '</b><small>' + esc((e.role ? e.role + ' · ' : '') + GC.fmtTime(e.t)) + '</small></div>'; }).join('') + '</div>' : '') +
+      (pics.length ? '<h3>Photos</h3><div id="pm-ph"></div>' : '') +
+      '<h3>History</h3><ol class="pm-log">' + log.slice().reverse().map(function (e) {
+        return '<li><b>' + esc(ACT[e.act] || e.act) + '</b> <span>' + esc((e.name && e.name !== e.by ? e.name + ' · ' : '') + 'by ' + e.by + ' · ' + GC.fmtTime(e.t)) + '</span>' +
+          (e.note ? '<p>' + esc(e.note) + '</p>' : '') + (e.cond ? '<p>Conditions added: ' + esc(e.cond) + '</p>' : '') + (e.what ? '<p>Changed: ' + esc(e.what) + (e.reapprove ? ' (needs approving again)' : '') + '</p>' : '') +
+          (e.clashes ? '<p>' + e.clashes + ' clash' + (e.clashes > 1 ? 'es' : '') + (e.act === 'raise' ? ' found' : ' reviewed') + '</p>' : '') + (e.sig && e.act !== 'signon' ? '<img class="pm-logsig" alt="Signature" src="' + esc(e.sig) + '">' : '') + '</li>';
+      }).join('') + '</ol>' +
+      '<div class="actions"><button class="btn" data-a="map">Show on map</button><button class="btn" data-a="pdf">PDF permit</button><span class="spacer"></span><button class="btn primary" data-a="done">Done</button></div></div>';
+    GC.modal(html, function (el, close) {
+      $('modal').classList.add('wide');
+      var q = function (s2) { return el.querySelector(s2); };
+      if (q('#pm-ph')) GC.photos.strip(q('#pm-ph'), pics, { meta: { name: p.no } });
+      q('[data-a=done]').onclick = close;
+      q('[data-a=map]').onclick = function () { close(); showOnMap(p); };
+      q('[data-a=pdf]').onclick = function () { pdf(p.id); };
+      [].forEach.call(el.querySelectorAll('.pm-clash [data-ref]'), function (li) { li.onclick = function () { sheet(li.getAttribute('data-ref')); }; });
+      [].forEach.call(el.querySelectorAll('[data-act]'), function (b) { b.onclick = function () { act(b.getAttribute('data-act'), p.id); }; });
+    }, function () { $('modal').classList.remove('wide'); });
+  }
+
+  /** Runs one action on a permit (the dialogs then record it in the log). */
+  function act(a, id) {
+    var x = find(id); if (!x) return;
+    var p = x.p, T = TYPES[p.type] || TYPES.dig, back = function () { sheet(id); };
+    var then = function (f) { return function (r) { if (!r) { back(); return; } var cur = find(id); if (!cur) return; f(r, cur.l, cur.p); back(); }; };
+    if (a === 'edit') { form({ type: p.type, id: p.id, area: p.area, values: p }); return; }
+    if (a === 'approve') {
+      var why = approveBlock(p); if (why) { GC.toast(why, 'err', 6000); return; }
+      step({ title: 'Approve ' + p.no, sub: (team() ? '' : 'No team on this device, so you approve your own permits. ') + T.n + ' · ' + span(p), review: clashes(p), conditions: true, notes: 'Note (optional)', ok: 'Approve' })
+        .then(then(function (r, l2, p2) { var c = r.cond; delete r.cond; commit(l2, p2, ev('approve', Object.assign(r, c ? { cond: c } : {})), c ? { conditions: (p2.conditions ? p2.conditions + '\n' : '') + c } : null); GC.toast(p.no + ' approved.' + (p.type === 'nogo' ? ' The no-go zone is in force.' : ' It can be issued on site.')); }));
+      return;
+    }
+    if (a === 'reject') { step({ title: 'Reject ' + p.no, notes: 'Reason (the person who raised it sees this)', need: 'note', ok: 'Reject', danger: true }).then(then(function (r, l2, p2) { commit(l2, p2, ev('reject', r)); })); return; }
+    if (a === 'issue') {
+      step({ title: 'Issue ' + p.no + ' on site', sub: 'Walk the area with the crew, check each item, then the person receiving the permit signs.', check: T.check, name: 'Issued to (permit receiver)', nameVal: p.holder || '', notes: 'Note (optional)', photos: true, sig: 'Receiver signature', ok: 'Issue permit' })
+        .then(then(function (r, l2, p2) { commit(l2, p2, ev('issue', r)); GC.toast(p.no + ' issued. The crew signs on next.'); }));
+      return;
+    }
+    if (a === 'signon') { step({ title: 'Sign on to ' + p.no, sub: 'Each person working under the permit signs on: they have read it and understand the conditions.', name: 'Name', nameVal: '', role: 'Company / role', sig: 'Signature', ok: 'Sign on' }).then(then(function (r, l2, p2) { commit(l2, p2, ev('signon', r)); GC.toast((r.name || 'Crew member') + ' signed on.'); })); return; }
+    if (a === 'revalidate') { step({ title: 'Daily re-check of ' + p.no, sub: 'Before work starts today: check the conditions still hold.', check: T.check, checkTitle: 'Still true today', notes: 'Note (optional)', photos: true, sig: 'Signature', ok: 'Re-check done' }).then(then(function (r, l2, p2) { commit(l2, p2, ev('revalidate', r)); })); return; }
+    if (a === 'suspend') { step({ title: 'Suspend ' + p.no, sub: 'Work stops under the permit until it is resumed.', notes: 'Reason', need: 'note', photos: true, ok: 'Suspend', danger: true }).then(then(function (r, l2, p2) { commit(l2, p2, ev('suspend', r)); })); return; }
+    if (a === 'resume') { step({ title: 'Resume ' + p.no, sub: 'Re-check the area before work restarts.', check: T.check, checkTitle: 'Checked before restarting', notes: 'Note (optional)', sig: 'Signature', ok: 'Resume' }).then(then(function (r, l2, p2) { commit(l2, p2, ev('resume', r)); })); return; }
+    if (a === 'close') {
+      var nogo = p.type === 'nogo';
+      step(nogo ? { title: 'Lift no-go zone ' + p.no, notes: 'Reason', need: 'note', ok: 'Lift it', danger: true }
+        : { title: 'Close out ' + p.no, sub: 'Hand the area back: photos of the finished area, then the person taking it back signs.', check: CLOSE, checkTitle: 'Close-out', name: 'Handed back to', nameVal: '', notes: 'Note (optional)', photos: true, sig: 'Hand-back signature', ok: 'Close permit' })
+        .then(then(function (r, l2, p2) { commit(l2, p2, ev('close', r)); GC.toast(p.no + (nogo ? ' lifted.' : ' closed.')); }));
+      return;
+    }
+    if (a === 'cancel') { step({ title: 'Cancel ' + p.no, notes: 'Reason', need: 'note', ok: 'Cancel permit', danger: true }).then(then(function (r, l2, p2) { commit(l2, p2, ev('cancel', r)); })); return; }
+    if (a === 'note') { step({ title: 'Note on ' + p.no, notes: 'Note', photos: true, ok: 'Add' }).then(then(function (r, l2, p2) { if (!r.note && !r.photos) return; commit(l2, p2, ev('note', r)); })); return; }
+  }
+
+  // ---------- the register ----------
+  var reg = { f: 'open', type: '', q: '' };
+  var FILTERS = [['open', 'Open'], ['raised', 'To approve'], ['active', 'Active'], ['alert', 'Needs attention'], ['all', 'All']];
+  function matches(x, now) {
+    var s = status(x.p, now), p = x.p;
+    if (reg.type && p.type !== reg.type) return false;
+    if (reg.f === 'open' && (s.done || s.k === 'rejected')) return false;
+    if (reg.f === 'raised' && s.stage !== 'raised') return false;
+    if (reg.f === 'active' && !(s.stage === 'active' || s.k === 'nogo')) return false;
+    if (reg.f === 'alert' && !alertOf(x.p, now)) return false;
+    if (reg.q) { var t = (p.no + ' ' + (p.title || '') + ' ' + (p.holder || '') + ' ' + (p.company || '') + ' ' + (p.scope || '')).toLowerCase(); if (t.indexOf(reg.q.toLowerCase()) < 0) return false; }
+    return true;
+  }
+  function open() {
+    if (!GC.project) return;
+    if (GC.ui && GC.ui.close) GC.ui.close();
+    GC.modal('<div class="pm pm-reg"><div class="pm-regtop"><h2>Permits <small id="pr-count"></small></h2>' +
+      '<div class="pm-tools"><input type="search" id="pr-q" placeholder="Search number, title, holder…" value="' + esc(reg.q) + '">' +
+      '<select id="pr-type"><option value="">All types</option>' + ORDER.map(function (k) { return '<option value="' + k + '"' + (reg.type === k ? ' selected' : '') + '>' + esc(TYPES[k].n) + '</option>'; }).join('') + '</select>' +
+      '<div class="seg small" id="pr-f">' + FILTERS.map(function (f) { return '<button data-f="' + f[0] + '"' + (reg.f === f[0] ? ' class="on"' : '') + '>' + f[1] + '</button>'; }).join('') + '</div></div></div>' +
+      '<div class="pm-list" id="pr-list"></div>' +
+      '<div class="actions"><button class="btn primary" data-a="new">+ New permit</button><button class="btn" data-a="csv">Register (CSV)</button><span class="spacer"></span><button class="btn" data-a="done">Done</button></div></div>',
+    function (el, close) {
+      $('modal').classList.add('wide', 'pmreg');
+      var q = function (s) { return el.querySelector(s); };
+      var paint = function () {
+        var now = Date.now(), list = all().filter(function (x) { return matches(x, now); }).sort(function (a, b) { return (b.p.edited || 0) - (a.p.edited || 0); });
+        q('#pr-count').textContent = list.length + ' of ' + all().length;
+        q('#pr-list').innerHTML = list.length ? list.map(function (x) {
+          var p = x.p, s = status(p, now), al = alertOf(p, now);
+          return '<button class="pm-row" data-id="' + esc(p.id) + '" style="--c:' + s.c + '"><span class="pm-badge">' + esc(s.n) + '</span><b>' + esc(p.no) + '</b><span class="pm-rt">' + esc(p.title || '') + '</span>' +
+            '<small>' + esc((TYPES[p.type] || TYPES.dig).s + ' · ' + span(p) + (p.holder ? ' · ' + p.holder : '')) + (al ? ' · <i>' + esc(al) + '</i>' : '') + '</small></button>';
+        }).join('') : '<div class="pm-empty"><b>' + (all().length ? 'Nothing matches' : 'No permits yet') + '</b><span>' + (all().length ? 'Try “All”.' : 'Tap “+ New permit”, choose the kind, then draw its area on the map.') + '</span></div>';
+        [].forEach.call(q('#pr-list').querySelectorAll('[data-id]'), function (b) { b.onclick = function () { sheet(b.getAttribute('data-id')); }; });
+      };
+      paint();
+      q('#pr-q').oninput = function () { reg.q = q('#pr-q').value.trim(); paint(); };
+      q('#pr-type').onchange = function () { reg.type = q('#pr-type').value; paint(); };
+      q('#pr-f').onclick = function (e) { var b = e.target.closest('[data-f]'); if (!b) return; reg.f = b.getAttribute('data-f'); [].forEach.call(this.children, function (c) { c.classList.toggle('on', c === b); }); paint(); };
+      q('[data-a=new]').onclick = function () { close(); create(); };
+      q('[data-a=csv]').onclick = function () { csv(); };
+      q('[data-a=done]').onclick = close;
+    }, function () { $('modal').classList.remove('wide', 'pmreg'); });
+  }
+  function csv() {
+    var cell = function (v) { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    var iso = function (t) { return t ? toInput(t).replace('T', ' ') : ''; };
+    var head = ['Number', 'Type', 'Title', 'Status', 'From', 'To', 'Holder', 'Company', 'Area m2', 'Centre lat', 'Centre lon', 'Raised by', 'Raised', 'Approved by', 'Approved', 'Issued to', 'Issued', 'Crew signed on', 'Closed', 'Clashes now', 'Conditions'];
+    var lines = [head.join(',')];
+    all().forEach(function (x) {
+      var p = x.p, s = status(p), r = first(p, 'raise') || {}, ap = last(p, 'approve') || {}, is = last(p, 'issue') || {}, cl = last(p, 'close') || {}, c = centre(p);
+      lines.push([p.no, (TYPES[p.type] || TYPES.dig).n, p.title, s.n, iso(p.from), iso(p.to), p.holder, p.company, Math.round(areaM2(p)), c ? c.lat.toFixed(6) : '', c ? c.lng.toFixed(6) : '', r.by, iso(r.t), ap.by, iso(ap.t), is.name, iso(is.t),
+        (p.log || []).filter(function (e) { return e.act === 'signon'; }).length, iso(cl.t), s.done ? '' : clashes(p).length, p.conditions].map(cell).join(','));
+    });
+    GC.saveBlob(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' }), (GC.project.name || 'Project').replace(/[\\/:*?"<>|]+/g, ' ') + ' permits.csv');
+  }
+
+  // ---------- alerts ----------
+  function alertOf(p, now) {
+    var s = status(p, now);
+    if (s.k === 'expired' && (s.stage === 'active' || s.stage === 'approved')) return 'expired but not closed';
+    if (s.k === 'soon') return 'expires ' + fmtDay(p.to);
+    if (s.k === 'recheck') return 're-check due today';
+    if (s.stage === 'raised' && team() && !approveBlock(p)) return 'waiting for your approval';
+    if (p.type === 'dig' && s.live && p.f && p.f.bydaDate && (now - new Date(p.f.bydaDate).getTime()) / DAY > BYDA_DAYS) return 'Before You Dig plans over 30 days old';
+    return '';
+  }
+  var told = {}, toldProject = null, tick = null;
+  function alerts(quiet) {
+    var now = Date.now(), list = all().map(function (x) { return { p: x.p, a: alertOf(x.p, now) }; }).filter(function (x) { return x.a; });
+    var btn = $('btn-permits');
+    if (btn) { var b = btn.querySelector('.pm-count'); if (!b) { b = document.createElement('i'); b.className = 'pm-count'; btn.appendChild(b); } b.textContent = list.length ? String(list.length) : ''; b.hidden = !list.length; }
+    if (GC.phoneBadge) GC.phoneBadge('permits', list.length);
+    if (quiet || !GC.project) return list;
+    if (toldProject !== GC.project.id) { told = {}; toldProject = GC.project.id; }
+    var fresh = list.filter(function (x) { var k = x.p.id + ':' + x.a; if (told[k]) return false; told[k] = 1; return true; });
+    if (fresh.length === 1) GC.toast('Permit ' + fresh[0].p.no + ': ' + fresh[0].a + '.', 'warn', 8000);
+    else if (fresh.length > 1) GC.toast(fresh.length + ' permits need attention: open Permits › Needs attention.', 'warn', 8000);
+    return list;
+  }
+  function refreshTimes() { layers().forEach(function (l) { if (l.visible) GC.renderLayer(l); }); if (layers().length) GC.applyLayerState(); alerts(); }
+
+  // ---------- the permit as a PDF (A4) ----------
+  function sigJpeg(src) {
+    return GC.pdf.loadImg(src).then(function (im) {
+      if (!im) return null;
+      var cv = document.createElement('canvas'); cv.width = 300; cv.height = 100; var x = cv.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, 300, 100); x.drawImage(im, 0, 0, 300, 100);
+      return GC.pdf.canvasJpeg(cv, 0.9);
+    });
+  }
+  function mapPicture(p, wPx, hPx) {
+    var R = mring(p), b = bbox(R), cw = b[2] - b[0], ch = b[3] - b[1];
+    var z = Math.min(20, Math.log(Math.min(wPx * 0.62 / Math.max(cw, 1e-12), hPx * 0.62 / Math.max(ch, 1e-12)) / 256) / Math.LN2);
+    var ws = 256 * Math.pow(2, z), ox = (b[0] + b[2]) / 2 * ws - wPx / 2, oy = (b[1] + b[3]) / 2 * ws - hPx / 2;
+    var bg = GC.plan && GC.plan.basemap ? GC.plan.basemap(wPx, hPx, z, ox, oy) : Promise.resolve(null);
+    return bg.then(function (r) {
+      var cv = r ? r.cv : document.createElement('canvas'); if (!r) { cv.width = wPx; cv.height = hPx; var c0 = cv.getContext('2d'); c0.fillStyle = '#eef1ee'; c0.fillRect(0, 0, wPx, hPx); }
+      var x = cv.getContext('2d');
+      return (GC.mapRender ? GC.mapRender.draw(x, { z: z, ox: ox, oy: oy, w: wPx, h: hPx, k: 2 }, {}) : Promise.resolve()).then(function () {
+        x.save(); x.beginPath(); R.forEach(function (q, i) { var X = q[0] * ws - ox, Y = q[1] * ws - oy; if (i) x.lineTo(X, Y); else x.moveTo(X, Y); }); x.closePath();
+        x.lineWidth = 9; x.strokeStyle = 'rgba(255,255,255,.85)'; x.stroke(); x.lineWidth = 4.5; x.strokeStyle = status(p).c; x.stroke(); x.restore();
+        return { cv: cv, attr: r ? r.attr : '' };
+      });
+    });
+  }
+  function pdf(id) {
+    var x = find(id); if (!x || !GC.pdf) return;
+    var p = x.p, T = TYPES[p.type] || TYPES.dig, s = status(p), log = sorted(p), D = GC.pdf, W = 595.28, H = 841.89, M = 36, cw = W - 2 * M;
+    var link = location.origin + location.pathname + '#permit=' + encodeURIComponent(GC.project.id) + '/' + encodeURIComponent(p.id);
+    GC.busy('Making the permit PDF…');
+    var sigs = {}, jobs = log.filter(function (e) { return e.sig; }).map(function (e) { return sigJpeg(e.sig).then(function (b) { if (b) sigs[e.id] = b; }); });
+    Promise.all([mapPicture(p, 1100, 520), D.logo ? D.logo() : null].concat(jobs)).then(function (res) {
+      var mp = res[0], logo = res[1], doc = new D.Doc(W, H), y = 0, ink = '#17201c', grey = '#5c6862', pageN = 0;
+      var footer = function () { doc.text(M, H - 18, 'GeoCanvas permit ' + p.no + ' · printed ' + GC.fmtTime(Date.now()) + ' · status at print: ' + s.n, 7, false, grey); };
+      var page = function () { if (pageN) footer(); doc.page(); pageN++; y = M; };
+      var need = function (h) { if (y + h > H - 40) { page(); doc.text(M, y + 10, p.no + ' (continued)', 9, true, grey); y += 20; } };
+      var heading = function (t) { need(30); y += 14; doc.text(M, y, t.toUpperCase(), 8.5, true, grey); y += 4; doc.line(M, y, M + cw, y, '#c9d1cc', 0.6); y += 4; };
+      var para = function (t, size, bold, col) { var sz = size || 9.5; D.wrap(t, sz, bold, cw).forEach(function (ln) { need(sz * 1.35); y += sz * 1.35; doc.text(M, y, ln, sz, bold, col || ink); }); };
+      var table = function (rs) {
+        rs.forEach(function (r) {
+          var lines = D.wrap(r[1], 9.5, false, cw - 140); need(lines.length * 12.5 + 3);
+          doc.text(M, y + 11, r[0], 9, true, grey); lines.forEach(function (ln, i) { doc.text(M + 140, y + 11 + i * 12.5, ln, 9.5, false, ink); });
+          y += lines.length * 12.5 + 3;
+        });
+      };
+      var sig = function (eid, x0, y0, w, h) { var b = sigs[eid]; if (!b) return; var nm = doc.jpeg(b, 300, 100); doc.image(nm, x0, y0, w, h); };
+      page();
+      // header: kind, number, status, QR
+      var qr = GC.qr ? GC.qr(link) : null, qs = 78;
+      if (logo) { var lw = 90, lh = lw * logo.h / logo.w; if (lh > 34) { lh = 34; lw = lh * logo.w / logo.h; } doc.image(doc.jpeg(logo.bytes, logo.w, logo.h), M, y, lw, lh); y += lh + 8; }
+      doc.text(M, y + 12, T.n.toUpperCase() + (p.type === 'nogo' ? '' : ' PERMIT'), 11, true, grey);
+      doc.text(M, y + 38, p.no, 24, true, ink);
+      var bw = D.textWidth(s.n, 10, true) + 16; doc.rect(M, y + 48, bw, 17, s.c); doc.text(M + 8, y + 60, s.n, 10, true, '#ffffff');
+      if (qr) {
+        var qx = M + cw - qs, qy = M, u = qs / (qr.size + 8);
+        doc.rect(qx, qy, qs, qs, '#ffffff');
+        for (var yy = 0; yy < qr.size; yy++) for (var xx = 0; xx < qr.size; xx++) if (qr.dark(xx, yy)) doc.rect(qx + (xx + 4) * u, qy + (yy + 4) * u, u + 0.05, u + 0.05, '#000000');
+        doc.link(qx, qy, qs, qs, link);
+        doc.text(qx - 2, qy + qs + 9, 'Scan to open in GeoCanvas', 6.5, false, grey);
+      }
+      y += 74;
+      para(p.title || '', 13, true);
+      y += 6;
+      // map
+      var mh = cw * 520 / 1100;
+      return D.canvasJpeg(mp.cv, 0.86).then(function (bytes) {
+        need(mh + 14);
+        doc.image(doc.jpeg(bytes, mp.cv.width, mp.cv.height), M, y, cw, mh); doc.rect(M, y, cw, mh, null, '#9aa8a0', 0.6);
+        y += mh + 9; if (mp.attr) doc.text(M, y, 'Imagery: ' + mp.attr.slice(0, 140), 6, false, grey);
+        heading('Details'); table(rows(p));
+        if (p.scope) { heading(p.type === 'nogo' ? 'Description' : 'Work to be done'); para(p.scope); }
+        if (p.conditions) { heading('Conditions and controls'); para(p.conditions); }
+        var cl = s.done ? [] : clashes(p);
+        heading('Clash check at print (' + (cl.length ? cl.length + ' found' : 'none found') + ')');
+        if (!cl.length) para('No clashes with other permits, tagged services or no-go zones.', 9, false, grey);
+        cl.forEach(function (c) { para((c.lvl === 'stop' ? 'STOP  ' : '!  ') + c.t + ' - ' + (c.d || ''), 9, c.lvl === 'stop', c.lvl === 'stop' ? '#b71c1c' : ink); });
+        var is = last(p, 'issue');
+        if (T.check.length) {
+          heading(is ? 'Checklist at issue' : 'Checklist (ticked at issue)');
+          T.check.forEach(function (c, i) { need(14); y += 13; var on = is && is.check && is.check[i]; doc.rect(M, y - 8.5, 9, 9, on ? '#2e9e44' : null, '#5c6862', 0.7); if (on) doc.text(M + 1.6, y - 1, 'x', 8, true, '#ffffff'); doc.text(M + 16, y, c, 9.5, false, ink); });
+        }
+        heading('Approvals and sign-off');
+        var steps = log.filter(function (e) { return /^(raise|approve|reject|issue|revalidate|suspend|resume|close|cancel|edit)$/.test(e.act); });
+        steps.forEach(function (e) {
+          var h = e.sig ? 40 : 14, txt = (ACT[e.act] || e.act) + (e.name ? ': ' + e.name : '') + '  ·  by ' + e.by + ', ' + GC.fmtTime(e.t);
+          need(h + (e.note ? 12 : 0)); y += 13; doc.text(M, y, txt, 9.5, e.act === 'approve' || e.act === 'issue' || e.act === 'close', ink);
+          if (e.sig) { sig(e.id, M + cw - 96, y - 10, 96, 32); }
+          if (e.note) { y += 12; doc.text(M + 10, y, D.wrap(e.note, 8.5, false, cw - 120)[0], 8.5, false, grey); }
+          if (e.sig) y += 26;
+        });
+        var ons = log.filter(function (e) { return e.act === 'signon'; });
+        heading('Crew sign-on (' + ons.length + ')');
+        if (!ons.length) para('Each person working under this permit signs on in GeoCanvas, or here:', 9, false, grey);
+        ons.forEach(function (e) { need(36); y += 4; doc.text(M, y + 14, e.name || e.by, 9.5, true, ink); doc.text(M + 170, y + 14, (e.role || '') , 9, false, grey); doc.text(M + 300, y + 14, GC.fmtTime(e.t), 9, false, grey); sig(e.id, M + cw - 90, y, 90, 30); y += 32; doc.line(M, y, M + cw, y, '#e3e8e4', 0.5); });
+        if (!ons.length) for (var i = 0; i < 5; i++) { need(26); y += 24; doc.line(M, y, M + 160, y, '#9aa8a0', 0.5); doc.line(M + 175, y, M + 300, y, '#9aa8a0', 0.5); doc.line(M + 315, y, M + 400, y, '#9aa8a0', 0.5); doc.line(M + 415, y, M + cw, y, '#9aa8a0', 0.5); }
+        if (!ons.length) { y += 10; doc.text(M, y, 'Name', 7, false, grey); doc.text(M + 175, y, 'Company / role', 7, false, grey); doc.text(M + 315, y, 'Date / time', 7, false, grey); doc.text(M + 415, y, 'Signature', 7, false, grey); }
+        need(20); y += 18; doc.linkText(M, y, 'Open this permit in GeoCanvas', 8.5, link);
+        footer();
+        var blob = doc.blob(p.no + ' ' + (p.title || T.n));
+        GC.busy(null);
+        var name = (p.no + ' ' + (p.title || '')).trim().replace(/[\\/:*?"<>|]+/g, ' ') + '.pdf';
+        GC.modal('<h2>Permit PDF ready</h2><p class="sub">' + esc(name) + ' · ' + Math.ceil(blob.size / 1024) + ' KB</p><div class="actions"><button class="btn" data-a="back">Back to the permit</button><button class="btn primary" data-a="save">Save / Share</button></div>', function (el, close) {
+          el.querySelector('[data-a=back]').onclick = function () { close(); sheet(id); };
+          el.querySelector('[data-a=save]').onclick = function () { GC.saveBlob(blob, name); close(); sheet(id); };
+        });
+        GC.permits._lastPdf = blob;
+      });
+    }).catch(function (e) { GC.busy(null); GC.toast('Could not make the PDF: ' + (e && e.message || e), 'err'); });
+  }
+
+  // ---------- links from the PDF's QR code: #permit=<project>/<permit> ----------
+  var wanted = null;
+  (function () {
+    var m = /[#&]permit=([^/&]+)\/([^&]+)/.exec(location.hash || '');
+    if (!m) return;
+    wanted = { pid: decodeURIComponent(m[1]), id: decodeURIComponent(m[2]) };
+    try { localStorage.setItem('gc.lastProject', wanted.pid); } catch (e) { /* ignore */ }
+    if (history.replaceState) history.replaceState(null, '', location.pathname + location.search);
+  })();
+  var origOpen = GC.openProject;
+  GC.openProject = function (p) {
+    var r = origOpen.apply(this, arguments);
+    setTimeout(function () {
+      alerts();
+      if (wanted) {
+        var w = wanted; wanted = null;
+        if (p.id !== w.pid) GC.toast('That permit’s project is not on this device yet. Open it from Projects (sign in to your team to get it).', 'warn', 9000);
+        else if (find(w.id)) { var f = find(w.id); showOnMap(f.p); sheet(w.id); }
+        else GC.toast('That permit is not in this project yet: it may still be syncing.', 'warn', 8000);
+      }
+    }, 600);
+    return r;
+  };
+  tick = setInterval(refreshTimes, 10 * 60 * 1000);
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && GC.project) refreshTimes(); });
+
+  if ($('btn-permits')) $('btn-permits').onclick = open;
+
+  GC.permits = { open: open, create: create, sheet: sheet, act: act, render: render, paint: paint, inspect: inspect, status: status, clashes: clashes, all: all, find: find, alerts: alerts, pdf: pdf, csv: csv,
+    combine: function (a, b) { // the same permit changed on two devices: the newer details, both logs
+      var w = (b.edited || 0) > (a.edited || 0) ? b : a, seen = {}, log = [];
+      (a.log || []).concat(b.log || []).forEach(function (e) { if (e && !seen[e.id]) { seen[e.id] = 1; log.push(e); } });
+      log.sort(function (x, y) { return (x.t - y.t) || (x.id < y.id ? -1 : 1); });
+      return Object.assign({}, w, { log: log });
+    },
+    TYPES: TYPES, ST: ST, _lastPdf: null };
+})(window);

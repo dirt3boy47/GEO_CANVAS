@@ -369,6 +369,7 @@
     else if (k === 'track') { n = (l.tracks || []).reduce(function (a, t) { return a + t.points.length; }, 0); kept = n * 60; shown = kept + n * 100; }
     else if (k === 'drawing') { n = 0; (l.items || []).forEach(function (it) { n += (it.pts || it.points || []).length; }); kept = n * 50 + (l.items || []).length * 300; shown = kept + n * 60 + (l.items || []).length * 400; }
     else if (k === 'waypoints') { n = (l.waypoints || []).length; kept = n * 500; shown = kept + n * 1500; }
+    else if (k === 'permits') { n = 0; (l.permits || []).forEach(function (p) { n += JSON.stringify(p).length; }); kept = n * 2; shown = kept + (l.permits || []).length * 2000; } // signatures are small pictures in the log
     else if (k === 'cad' || (k === 'libmap' && GC.mymaps && (GC.mymaps.get(l.ref) || {}).kind === 'cad')) {
       var c = k === 'cad' ? l.cad : GC.mymaps.get(l.ref).cad, len = c ? (c.data || '').length + (c.fillData || '').length : 0;
       kept = k === 'cad' ? len * 2 + ((c && c.texts) || []).length * 200 : 0; // a My maps drawing is kept once, in My maps

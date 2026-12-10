@@ -98,7 +98,7 @@
   // three-way merge of a job into the team workspace (mine wins where both changed the same thing). The job keeps a
   // fingerprint of what it started from (or last sent): a hash per layer, per layer's settings and per item. It travels
   // with the job (project details), so Send to team works from any of your devices.
-  var COLL = { drawing: ['items', function (it) { return it.id; }], track: ['tracks', function (t) { return 's' + t.started; }], waypoints: ['waypoints', function (w) { return w.time != null ? 't' + w.time : 'j' + JSON.stringify(w); }] };
+  var COLL = { drawing: ['items', function (it) { return it.id; }], track: ['tracks', function (t) { return 's' + t.started; }], waypoints: ['waypoints', function (w) { return w.time != null ? 't' + w.time : 'j' + JSON.stringify(w); }], permits: ['permits', function (p) { return p.id; }] };
   function sig(o) { return JSON.stringify(clean(o)); }
   function h(o) { return GC.cloud.hash(sig(o)); }
   function hp(l) { var c = COLL[l.kind], o = {}; for (var k in l) if (!c || k !== c[0]) o[k] = l[k]; return h(o); }
@@ -121,7 +121,7 @@
     (t[f] || []).forEach(function (x) {
       var k = key(x); seen[k] = true;
       var mine = mi[k], base = bi[k];
-      if (mine && h(mine) !== base) { items.push(clean(mine)); if (h(mine) !== h(x)) st.changed++; } // I changed it
+      if (mine && h(mine) !== base) { items.push(m.kind === 'permits' && GC.permits && h(x) !== base ? GC.permits.combine(clean(mine), x) : clean(mine)); if (h(mine) !== h(x)) st.changed++; } // I changed it (a permit changed on both: both logs)
       else if (!mine && base != null) { if (h(x) === base) st.removed++; else items.push(x); } // I deleted it (unless they edited it)
       else items.push(x);
     });

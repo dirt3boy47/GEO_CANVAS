@@ -167,12 +167,18 @@
     var out = [];
     (GC.project ? GC.project.layers : []).slice().reverse().forEach(function (l) {
       if (!l.visible || !names[l.name]) return;
-      if ((l.kind === 'drawing' && !(l.items || []).length) || (l.kind === 'vector' && !(l.geojson.features || []).length) || (l.kind === 'track' && !(l.tracks || []).length) || (l.kind === 'waypoints' && !(l.waypoints || []).length)) return; // nothing of it on the map
+      if ((l.kind === 'drawing' && !(l.items || []).length) || (l.kind === 'vector' && !(l.geojson.features || []).length) || (l.kind === 'track' && !(l.tracks || []).length) || (l.kind === 'waypoints' && !(l.waypoints || []).length) || (l.kind === 'permits' && !(l.permits || []).length)) return; // nothing of it on the map
       var sw = { c: '#9aa8a0', t: 'box' };
       if (l.kind === 'drawing') { var n = {}, best = null; (l.items || []).forEach(function (el) { var c = el.color || '#17201c'; n[c] = (n[c] || 0) + 1; if (!best || n[c] > n[best]) best = c; }); sw = { c: best || '#17201c', t: 'line' }; }
       else if (l.kind === 'vector') { var f = (l.geojson.features || []).filter(function (x) { return x.geometry; })[0]; if (f) { var pt = /Point/.test(f.geometry.type), s = GC.featStyle(l, f, pt); sw = { c: (pt ? s.fillColor : s.color) || '#1e63d6', t: pt ? 'dot' : /Polygon/.test(f.geometry.type) ? 'area' : 'line', f: s.fillColor }; } }
       else if (l.kind === 'track') sw = { c: l.color || '#ff3d00', t: 'line' };
       else if (l.kind === 'waypoints') sw = { c: l.color || '#e8590c', t: 'dot' };
+      else if (l.kind === 'permits' && GC.permits) { // one row per permit status shown
+        var seen = {};
+        (l.permits || []).forEach(function (p) { var s = GC.permits.status(p); if ((s.done || s.k === 'rejected') && !l.showClosed) return; seen[s.k] = s; });
+        Object.keys(seen).forEach(function (k) { out.push({ name: 'Permit: ' + seen[k].n, sw: { c: seen[k].c, t: 'area', f: seen[k].c } }); });
+        return;
+      }
       out.push({ name: l.name, sw: sw });
     });
     if (names['Lot boundaries']) out.push({ name: 'Lot boundaries (QLD cadastre)', sw: { c: '#ffd400', t: 'area' } });
@@ -321,5 +327,5 @@
     return doc;
   }
 
-  GC.plan = { start: start, stop: stop, build: build, isOn: function () { return on; }, SCALES: SCALES };
+  GC.plan = { start: start, stop: stop, build: build, isOn: function () { return on; }, SCALES: SCALES, basemap: basemap };
 })(window);

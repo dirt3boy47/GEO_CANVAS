@@ -1,0 +1,254 @@
+// GeoCanvas permits, on an emulated iPad and iPhone.
+// iPad: tag a water main layer for permit checks; Permits › New permit › Dig, draw the area with the measure tool, the
+// form shows the clash with the water main; submit, approve (clash review must be ticked), issue (checklist, receiver
+// signature), crew sign-on; tap the area on the map for its card; overlap and no-go clashes; team roles; two devices'
+// logs merge; expiry alert badge; PDF (with QR link), CSV register, GeoJSON export; close out; the QR link opens it.
+// iPhone: More › Permits, the register and a permit sheet fit the screen, a finger signs.
+//   node tests/permits.js [outDir]     (NODE_PATH=/opt/node-tools/node_modules; writes screenshots and the PDF to outDir)
+const { chromium, devices } = require('playwright');
+const fs = require('fs'), path = require('path');
+const serve = require('./serve');
+let fails = 0;
+const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
+const out = process.argv[2];
+const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out, n + '.png') }); };
+
+(async () => {
+  const srv = await serve(), URL = 'http://127.0.0.1:' + srv.address().port + '/';
+  const b = await chromium.launch();
+  const C = [-27.5598, 151.9507];
+
+  // ---------------- iPad ----------------
+  {
+    const dev = 'iPad Pro 11 landscape';
+    const ctx = await b.newContext({ ...devices[dev] });
+    await ctx.addInitScript(() => { localStorage.setItem('gc.welcomed', '1'); localStorage.setItem('gc.layout', 'tablet'); });
+    await ctx.route(/arcgisonline|openstreetmap|opentopomap|spatial-gis|spatial-img|nominatim|google/, r => r.abort());
+    const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
+    await p.goto(URL); await p.waitForFunction(() => window.GC && GC.project && GC.permits && GC.measure, null, { timeout: 60000 });
+    await p.evaluate(c => GC.map.setView(c, 18, { animate: false }), C);
+    const mb = await p.locator('#map').boundingBox(), cx = mb.x + mb.width / 2, cy = mb.y + mb.height / 2;
+
+    // a water main through the middle of the screen, tagged as underground services in its layer options
+    await p.evaluate(c => {
+      const pt = (dx, dy) => { const q = GC.map.containerPointToLatLng(GC.map.latLngToContainerPoint(c).add([dx, dy])); return [q.lng, q.lat]; };
+      const l = { id: 'wm1', name: 'Water mains', kind: 'vector', visible: true, opacity: 1, locked: false, style: {}, geojson: { type: 'FeatureCollection', features: [
+        { type: 'Feature', properties: { name: 'DN150 water main' }, geometry: { type: 'LineString', coordinates: [pt(-400, 10), pt(400, 10)] } },
+        { type: 'Feature', properties: { name: 'Far away main' }, geometry: { type: 'LineString', coordinates: [pt(-400, 300), pt(400, 300)] } }] } };
+      GC.insertLayer(l); GC.renderLayer(l); GC.applyLayerState(); GC.refreshLayers();
+      GC.layerOptions(l);
+    }, C);
+    ok(!!(await p.$('#lo-ptag')), dev + ': a GIS layer’s options have “Use in permit checks”');
+    await p.selectOption('#lo-ptag', 'services'); await p.click('#modal [data-a=done]');
+    ok(await p.evaluate(() => GC.layerById('wm1').permitTag === 'services'), dev + ': the layer is tagged as underground services');
+
+    // Permits › New permit › Dig
+    await p.click('#btn-permits');
+    ok(/No permits yet/.test(await p.textContent('#modal')), dev + ': the Permits register opens, empty');
+    await p.click('#modal [data-a=new]');
+    ok((await p.$$('#modal .pm-type')).length === 5, dev + ': New permit offers the five kinds');
+    await p.click('#modal [data-t=dig]');
+    await p.waitForSelector('#measure-panel:not([hidden])');
+    ok(/Draw the dig area/.test(await p.textContent('#ms-title')) && (await p.textContent('#ms-action')) === 'Use this area' && await p.evaluate(() => document.getElementById('ms-mode').hidden), dev + ': the measure panel asks for the dig area (' + await p.textContent('#ms-title') + ')');
+    for (const [dx, dy] of [[-80, -60], [80, -60], [80, 60], [-80, 60]]) { await p.mouse.click(cx + dx, cy + dy); await p.waitForTimeout(120); }
+    await p.click('#ms-action');
+    await p.waitForSelector('#modal .pm-form');
+    const formTxt = await p.textContent('#pf-clash');
+    ok(/DN150 water main/.test(formTxt) && /runs through the area/.test(formTxt) && !/Far away/.test(formTxt), dev + ': the form’s clash check finds the water main through the area, not the far one');
+    ok(/No Before You Dig job number/.test(formTxt), dev + ': and flags the missing Before You Dig number');
+    await p.fill('#pf-title', 'Trench for new hydrant'); await p.fill('#pf-holder', 'Alex Crew'); await p.fill('#pf-byda', '34567890');
+    await p.fill('#pf-bydaDate', new Date().toISOString().slice(0, 10)); await p.dispatchEvent('#pf-bydaDate', 'change');
+    await p.selectOption('#pf-method', 'Vacuum / hydro excavation'); await p.fill('#pf-depth', '1.2');
+    ok(!/Before You Dig/.test(await p.textContent('#pf-clash')), dev + ': with a fresh Before You Dig number the warning goes');
+    await shot(p, 'permit-form');
+    await p.click('#modal [data-a=ok]');
+    await p.waitForSelector('#modal .pm-sheet');
+    let sheet = await p.textContent('#modal');
+    const no = (sheet.match(/DIG-\d{6}-[A-Z0-9]{3}/) || [])[0];
+    ok(!!no && /Awaiting approval/.test(sheet) && /Trench for new hydrant/.test(sheet), dev + ': submitting raises ' + no + ', awaiting approval');
+    const lay = await p.evaluate(() => { const l = GC.project.layers.find(x => x.kind === 'permits'); const v = GC.views[l.id]; let n = 0; v.group.eachLayer(x => { if (x._gcPermit) n++; }); return { n, k: GC.kindLabel(l), c: GC.layerCount(l) }; });
+    ok(lay.n === 1 && lay.k === 'Permits' && /1 permit · 1 open/.test(lay.c), dev + ': a Permits layer shows its area on the map (' + lay.c + ')');
+
+    // approve: the clash review must be ticked
+    await p.click('#modal [data-act=approve]');
+    ok(!!(await p.$('#ps-rev')), dev + ': approving shows the clash check with a “reviewed” tick');
+    await p.click('#modal [data-a=ok]');
+    ok(/reviewed the clashes/.test(await p.textContent('#ps-err')), dev + ': approving without ticking it is refused');
+    await p.check('#ps-rev'); await p.fill('#ps-cond', 'Pothole the main by vacuum before any machine digs.');
+    await p.click('#modal [data-a=ok]');
+    await p.waitForSelector('#modal .pm-sheet');
+    sheet = await p.textContent('#modal');
+    ok(/Approved, to issue/.test(sheet) && /Pothole the main/.test(sheet), dev + ': approved, with the approver’s condition added');
+
+    // issue: checklist and signature
+    await p.click('#modal [data-act=issue]');
+    const sig = async () => { const s = await p.locator('#modal .pm-sig').boundingBox(); await p.mouse.move(s.x + 30, s.y + 80); await p.mouse.down(); for (let i = 1; i <= 12; i++) await p.mouse.move(s.x + 30 + i * 20, s.y + 80 + (i % 2 ? -30 : 25)); await p.mouse.up(); };
+    await p.click('#modal [data-a=ok]');
+    ok(/Tick every checklist item/.test(await p.textContent('#ps-err')), dev + ': issuing needs every checklist item ticked');
+    for (const c of await p.$$('#modal [data-c]')) await c.check();
+    await p.click('#modal [data-a=ok]');
+    ok(/signature is needed/.test(await p.textContent('#ps-err')), dev + ': and the receiver’s signature');
+    await sig(); await shot(p, 'permit-issue');
+    await p.click('#modal [data-a=ok]');
+    await p.waitForSelector('#modal .pm-sheet');
+    sheet = await p.textContent('#modal');
+    ok(/Active/.test(sheet) && /Checklist at issue/.test(sheet) && /Issued/.test(sheet), dev + ': issued: active, with the checklist recorded');
+    const issueSig = await p.evaluate(() => { const x = GC.permits.all()[0].p.log.find(e => e.act === 'issue'); return x && x.sig && x.sig.length; });
+    ok(issueSig > 500 && issueSig < 40000, dev + ': the signature is kept as a small picture (' + issueSig + ' chars)');
+
+    // crew sign-on
+    await p.click('#modal [data-act=signon]');
+    await p.fill('#ps-name', 'Sam Taylor'); await p.fill('#ps-role', 'Hydro-vac operator'); await sig();
+    await p.click('#modal [data-a=ok]'); await p.waitForSelector('#modal .pm-sheet');
+    ok(/Crew signed on \(1\)/.test(await p.textContent('#modal')) && /Sam Taylor/.test(await p.textContent('#modal .pm-crew')) && /Hydro-vac operator/.test(await p.textContent('#modal .pm-crew')), dev + ': a crew member signs on');
+    await shot(p, 'permit-sheet');
+    await p.click('#modal [data-a=done]');
+
+    // tap the area on the map: its card, then the sheet
+    await p.evaluate(() => GC.setMode('nav'));
+    await p.mouse.click(cx + 40, cy - 30); await p.waitForTimeout(500);
+    const card = await p.evaluate(() => { const c = document.querySelector('.gc-card'); return c ? c.innerText : ''; });
+    ok(card.indexOf(no) >= 0 && /Open permit/.test(card), dev + ': tapping the area opens the permit’s card');
+    await p.click('.gc-card [data-a=open]'); await p.waitForSelector('#modal .pm-sheet');
+    ok((await p.textContent('#modal')).indexOf(no) >= 0, dev + ': Open permit opens its sheet');
+    await p.click('#modal [data-a=done]');
+
+    // overlapping permit and a no-go zone (added directly), then the clash check of the first permit
+    const cl = await p.evaluate(() => {
+      const x = GC.permits.all()[0], l = x.l, a = x.p.area, ring = a.coordinates[0], t = Date.now();
+      const shift = (d) => ({ type: 'Polygon', coordinates: [ring.map(c => [c[0] + d, c[1]])] });
+      const ev = (act, uid) => ({ id: Math.random().toString(36).slice(2), t: t - 1000, act, by: 'Other person', uid: uid || 'other' });
+      l.permits = l.permits.concat([
+        { id: 'p2', no: 'PTW-000000-AAA', type: 'ptw', title: 'Hot work on valve pit', area: shift(0.00005), from: t - 3600e3, to: t + 3 * 864e5, f: {}, log: [ev('raise')], edited: t },
+        { id: 'p3', no: 'NOGO-000000-BBB', type: 'nogo', title: 'Scar tree', area: shift(-0.00005), from: t - 864e5, to: null, f: { reason: 'Cultural heritage' }, log: [ev('raise'), ev('approve', 'admin')], edited: t },
+        { id: 'p4', no: 'LA-000000-CCC', type: 'access', title: 'Old access', area: shift(0.00005), from: t - 9 * 864e5, to: t - 864e5, f: {}, log: [ev('raise'), ev('approve', 'admin')], edited: t }]);
+      GC.renderLayer(l); GC.applyLayerState(); GC.markDirty(l.id);
+      return GC.permits.clashes(x.p).map(c => c.lvl + ':' + c.kind + ':' + c.t);
+    });
+    ok(cl.some(c => /^warn:permit:PTW permit PTW-000000-AAA/.test(c)), dev + ': an overlapping open permit on the same dates is a clash');
+    ok(cl[0] && /^stop:nogo:No-go zone NOGO-000000-BBB/.test(cl[0]), dev + ': a no-go zone over the area is a stop, listed first');
+    ok(!cl.some(c => /LA-000000-CCC/.test(c)), dev + ': an expired permit is not a clash');
+    const st = await p.evaluate(() => ['p2', 'p3', 'p4'].map(id => GC.permits.status(GC.permits.find(id).p).k));
+    ok(st.join() === 'raised,nogo,expired', dev + ': statuses: awaiting approval, no-go in force, expired (' + st.join() + ')');
+
+    // expiry alerts: badge on the Permits button
+    const badge = await p.evaluate(() => { GC.permits.alerts(true); const b = document.querySelector('#btn-permits .pm-count'); return b && !b.hidden ? +b.textContent : 0; });
+    ok(badge >= 1, dev + ': the Permits button shows how many need attention (' + badge + ')');
+
+    // team roles: a member cannot approve; an admin cannot approve their own; another admin can
+    const roles = await p.evaluate(() => {
+      const realTeam = GC.cloud.team, realSigned = GC.cloud.signedIn, r = {};
+      GC.cloud.signedIn = () => true;
+      const can = () => { GC.permits.sheet('p2'); const s = !!document.querySelector('#modal [data-act=approve]'), h = (document.querySelector('#modal .pm-sheet') || {}).innerText || ''; GC.closeModal(); return [s, h]; };
+      GC.cloud.team = () => ({ id: 't', name: 'T', role: 'member' }); r.member = can();
+      GC.cloud.team = () => ({ id: 't', name: 'T', role: 'admin' }); r.adminOther = can();
+      const me = GC.settings.cloud && GC.settings.cloud.user; GC.settings.cloud = Object.assign({}, GC.settings.cloud, { user: { id: 'other', name: 'Other person' } }); r.adminOwn = can();
+      GC.settings.cloud.user = me; if (!me) delete GC.settings.cloud.user;
+      GC.cloud.team = realTeam; GC.cloud.signedIn = realSigned;
+      return r;
+    });
+    ok(!roles.member[0] && /Only a team admin or the owner/.test(roles.member[1]), dev + ': a team member cannot approve');
+    ok(roles.adminOther[0], dev + ': an admin can approve someone else’s permit');
+    ok(!roles.adminOwn[0] && /another admin or the owner/.test(roles.adminOwn[1]), dev + ': an admin cannot approve their own');
+
+    // two devices change the same permit offline: both log entries survive the merge
+    const merged = await p.evaluate(() => {
+      const T = GC.cloud._test, l = GC.permits.all()[0].l, base = JSON.parse(JSON.stringify(l)), bi = T.info(base), be = { p: bi.p, k: {} };
+      bi.keys.forEach((k, i) => { be.k[k] = bi.ih[i]; });
+      const mk = (who, t) => { const o = JSON.parse(JSON.stringify(base)); o.permits[0].log.push({ id: who, t, act: 'note', by: who, uid: who, note: who }); o.permits[0].edited = t; return o; };
+      const m = T.mergeLayer(mk('here', Date.now()), mk('there', Date.now() + 1), be);
+      return m.permits[0].log.filter(e => e.act === 'note').map(e => e.note).join();
+    });
+    ok(merged === 'here,there', dev + ': two devices’ changes to one permit merge, keeping both log entries (' + merged + ')');
+
+    // PDF with the QR link
+    await p.evaluate(() => { window.__pdf = null; GC.saveBlob = (blob, name) => blob.arrayBuffer().then(a => { window.__pdf = { name, bytes: Array.from(new Uint8Array(a)) }; }); });
+    await p.evaluate(() => GC.permits.sheet(GC.permits.all()[0].p.id));
+    await p.click('#modal [data-a=pdf]');
+    await p.waitForSelector('#modal [data-a=save]', { timeout: 60000 }).catch(() => {});
+    ok(/Permit PDF ready/.test(await p.textContent('#modal')), dev + ': PDF permit is made');
+    await p.click('#modal [data-a=save]'); await p.waitForFunction(() => window.__pdf, null, { timeout: 10000 }).catch(() => {});
+    const pdf = await p.evaluate(() => window.__pdf);
+    const buf = pdf ? Buffer.from(pdf.bytes) : Buffer.alloc(0), txt = buf.toString('latin1');
+    ok(txt.indexOf('(' + no + ') Tj') >= 0 && /\(Trench for new hydrant\) Tj/.test(txt) && txt.indexOf('(CREW SIGN-ON \\(1\\)) Tj') >= 0 && /\(Sam Taylor\) Tj/.test(txt), dev + ': it has the number, title and crew sign-on');
+    ok(/#permit=/.test(txt) && /Scan to open in GeoCanvas/.test(txt), dev + ': it has the QR code and link to open the permit');
+    ok((txt.match(/\/Subtype \/Image/g) || []).length >= 3, dev + ': with the map and the signatures as pictures');
+    if (out && pdf) fs.writeFileSync(path.join(out, 'permit.pdf'), buf);
+
+    // CSV register and GeoJSON export
+    await p.evaluate(() => { window.__csv = null; GC.saveBlob = (blob, name) => blob.text().then(t => { window.__csv = { name, t }; }); GC.permits.csv(); });
+    await p.waitForFunction(() => window.__csv, null, { timeout: 5000 }).catch(() => {});
+    const csv = await p.evaluate(() => window.__csv);
+    ok(csv && /permits\.csv$/.test(csv.name) && /^﻿?Number,Type,Title,Status/.test(csv.t) && csv.t.split('\r\n').length === 5 && csv.t.indexOf(no) > 0, dev + ': Register (CSV) lists every permit');
+    const gj = await p.evaluate(() => { const l = GC.permits.all()[0].l; return JSON.parse(Exporters.geojson(GC.project, [l.id])).features.map(f => f.geometry.type + ':' + f.properties.permit_no + ':' + f.properties.status); });
+    ok(gj.length === 4 && gj.every(s => /^Polygon:/.test(s)), dev + ': GeoJSON export has the permit areas with number and status');
+
+    // the QR link opens the permit in the app
+    const link = (txt.match(/\(([^()]*#permit=[^()]*)\)/) || [])[1];
+    await p.waitForTimeout(1200); // saved
+    await p.evaluate(() => GC.saveNow());
+    await p.goto(link.replace(/^https?:\/\/[^/]+\//, URL)); await p.waitForFunction(() => window.GC && GC.project && GC.permits, null, { timeout: 60000 });
+    await p.waitForSelector('#modal .pm-sheet', { timeout: 5000 }).catch(() => {});
+    ok(((await p.textContent('#modal').catch(() => '')) || '').indexOf(no) >= 0, dev + ': opening the QR link opens that permit');
+
+    // close out: then hidden unless “Show closed” is on
+    await p.click('#modal [data-act=close]');
+    for (const c of await p.$$('#modal [data-c]')) await c.check();
+    await p.fill('#ps-name', 'Site manager'); await sig();
+    await p.click('#modal [data-a=ok]'); await p.waitForSelector('#modal .pm-sheet');
+    ok(/Closed/.test(await p.textContent('#modal .pm-badge')), dev + ': close-out closes the permit');
+    const shown = await p.evaluate(() => { const l = GC.permits.all()[0].l, cnt = () => { let n = 0; GC.views[l.id].group.eachLayer(x => { if (x._gcPermit && x._gcPermit.id === GC.permits.all()[0].p.id) n++; }); return n; }; const a = cnt(); l.showClosed = true; GC.renderLayer(l); const b2 = cnt(); l.showClosed = false; GC.renderLayer(l); return [a, b2]; });
+    ok(shown[0] === 0 && shown[1] === 1, dev + ': a closed permit leaves the map unless “Show closed” is on');
+    ok(errs.length === 0, dev + ': no page errors' + (errs.length ? ': ' + errs.join(' | ') : ''));
+    await ctx.close();
+  }
+
+  // ---------------- iPhone ----------------
+  {
+    const dev = 'iPhone 13';
+    const ctx = await b.newContext({ ...devices[dev] });
+    await ctx.addInitScript(() => { localStorage.setItem('gc.welcomed', '1'); });
+    await ctx.route(/arcgisonline|openstreetmap|opentopomap|spatial-gis|spatial-img|nominatim|google/, r => r.abort());
+    const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
+    await p.goto(URL); await p.waitForFunction(() => window.GC && GC.project && GC.permits, null, { timeout: 60000 });
+    await p.evaluate(c => {
+      GC.map.setView(c, 18, { animate: false });
+      const r = [[-60, -50], [60, -50], [60, 50], [-60, 50], [-60, -50]].map(d => { const q = GC.map.containerPointToLatLng(GC.map.latLngToContainerPoint(c).add(d)); return [q.lng, q.lat]; }), t = Date.now();
+      const l = { id: 'pl', name: 'Permits', kind: 'permits', visible: true, opacity: 1, locked: false, permits: [{ id: 'q1', no: 'PTW-261210-XYZ', type: 'ptw', title: 'Confined space entry, pump station wet well', revalidate: true, area: { type: 'Polygon', coordinates: [r] }, from: t - 3600e3, to: t + 864e5, f: { work: ['Confined space'] }, log: [{ id: 'a', t: t - 3000, act: 'raise', by: 'X', uid: 'x' }, { id: 'b', t: t - 2000, act: 'approve', by: 'Y', uid: 'y' }, { id: 'c', t: t - 1000, act: 'issue', by: 'Y', uid: 'y', check: [true, true, true, true, true, true] }], edited: t }] };
+      GC.insertLayer(l, true); GC.renderLayer(l); GC.applyLayerState(); GC.refreshLayers();
+    }, C);
+    await p.click('#phone-bar [data-t=more]');
+    await p.click('[data-m=permits]');
+    await p.waitForSelector('#modal .pm-reg');
+    const W = devices[dev].viewport.width, fits = async () => p.evaluate(w => { const m = document.getElementById('modal').getBoundingClientRect(); return m.left >= -1 && m.right <= w + 1 && document.getElementById('modal').scrollWidth <= m.width + 2; }, W);
+    ok(await fits() && /PTW-261210-XYZ/.test(await p.textContent('#modal')), dev + ': More › Permits opens the register, which fits the screen');
+    await shot(p, 'permit-reg-phone');
+    await p.click('#modal .pm-row'); await p.waitForSelector('#modal .pm-sheet');
+    ok(await fits(), dev + ': the permit sheet fits the screen');
+    await p.click('#modal [data-act=signon]');
+    await p.fill('#ps-name', 'Jo Finger');
+    const s = await p.locator('#modal .pm-sig').boundingBox(), cdp = await ctx.newCDPSession(p);
+    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    await touch('touchStart', s.x + 20, s.y + 60); for (let i = 1; i < 10; i++) await touch('touchMove', s.x + 20 + i * 25, s.y + 60 + (i % 2 ? -20 : 20)); await touch('touchEnd');
+    await shot(p, 'permit-sign-phone');
+    await p.click('#modal [data-a=ok]');
+    await p.waitForSelector('#modal .pm-sheet', { timeout: 3000 }).catch(() => {});
+    ok(/Jo Finger/.test(await p.textContent('#modal').catch(() => '')), dev + ': a finger signature signs on');
+    // a new land access permit drawn with taps
+    await p.click('#modal [data-a=done]');
+    await p.evaluate(() => GC.permits.create('access'));
+    await p.waitForSelector('#measure-panel:not([hidden])');
+    const mb = await p.locator('#map').boundingBox(), mx = mb.x + mb.width / 2, my = (await p.locator('#measure-panel').boundingBox()).y - 110;
+    await p.evaluate(() => { document.getElementById('toasts').innerHTML = ''; });
+    for (const [dx, dy] of [[-70, -40], [70, -40], [0, 50]]) { await p.mouse.click(mx + dx, my + dy); await p.waitForTimeout(150); } // emulated touch taps do not reach Leaflet as clicks
+    await shot(p, 'permit-draw-phone');
+    const msOk = await p.evaluate(() => { const b = document.getElementById('ms-action'); const r = b.getBoundingClientRect(); return !b.disabled && r.bottom <= innerHeight && r.top >= 0; });
+    ok(msOk, dev + ': three taps make the area and “Use this area” is on screen');
+    await p.click('#ms-action'); await p.waitForSelector('#modal .pm-form');
+    ok(await fits() && !!(await p.$('#pf-landholder')), dev + ': the land access form opens and fits the screen');
+    ok(errs.length === 0, dev + ': no page errors' + (errs.length ? ': ' + errs.join(' | ') : ''));
+    await ctx.close();
+  }
+  await b.close(); srv.close();
+  console.log(fails ? fails + ' FAILED' : 'ALL PASS'); process.exit(fails ? 1 : 0);
+})();

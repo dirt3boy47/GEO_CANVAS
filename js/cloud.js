@@ -31,7 +31,9 @@
   var COLL = {
     drawing: { f: 'items', key: function (it) { return it.id; }, clean: function (it) { return Ink.stripCache(it); } },
     track: { f: 'tracks', key: function (t) { return 's' + t.started; }, clean: function (t) { return { name: t.name, points: t.points, distance: t.distance, started: t.started }; } },
-    waypoints: { f: 'waypoints', key: function (w) { return w.time != null ? 't' + w.time : 'j' + hash(JSON.stringify(w)); }, clean: function (w) { return w; } }
+    waypoints: { f: 'waypoints', key: function (w) { return w.time != null ? 't' + w.time : 'j' + hash(JSON.stringify(w)); }, clean: function (w) { return w; } },
+    // permits (js/permits.js): changed on two devices, the newer details win and both logs are kept
+    permits: { f: 'permits', key: function (p) { return p.id; }, clean: function (p) { return p; }, combine: function (a, b) { return GC.permits ? GC.permits.combine(a, b) : a; } }
   };
   var linfo = new WeakMap(), icache = new WeakMap(), gcache = new WeakMap(), dirtyGen = 0;
   // Imported GIS geometry is stored as its own blob, so showing/hiding placemarks or restyling re-sends only a few bytes.
@@ -240,7 +242,7 @@
       var r = ri.ih[i], j = lmap[k], l = j == null ? undefined : li.ih[j], b = bk[k];
       if (l === r || r === b) { if (j != null) items.push(larr[j]); }
       else if (l === b || j == null) items.push(rarr[i]);
-      else items.push(larr[j]); // edited on both: this device wins
+      else items.push(spec.combine ? spec.combine(larr[j], rarr[i]) : larr[j]); // edited on both: this device wins (permits: logs joined)
     });
     li.keys.forEach(function (k, j) { if (!seen[k] && li.ih[j] !== bk[k]) items.push(larr[j]); }); // new here, or edited here and deleted there
     out[spec.f] = items;

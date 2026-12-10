@@ -5,7 +5,7 @@
   'use strict';
   var Geo = global.Geo, Ink = global.Ink, Store = global.Store;
   var $ = function (id) { return document.getElementById(id); };
-  var GC = global.GC = { $: $, VERSION: '2026-12-10.2' };
+  var GC = global.GC = { $: $, VERSION: '2026-12-10.3' };
   var TOOWOOMBA = [-27.5598, 151.9507];
   GC.TOOWOOMBA = TOOWOOMBA;
 
@@ -169,7 +169,7 @@
   // in the layer list (a "run"), instead of one full-screen canvas each: on an iPhone each canvas is ~17 MB. A run ends at
   // a visible layer of another kind (plan, GeoPDF, CAD, online map), so the layer order is kept. Their icons stay in the
   // layer's own pane; labels are painted on one canvas above the map (js/fastdraw.js).
-  var RUNK = { vector: 1, drawing: 1, track: 1, waypoints: 1 }, runRs = [];
+  var RUNK = { vector: 1, drawing: 1, track: 1, waypoints: 1, permits: 1 }, runRs = [];
   var SMALL_SCREEN = GC.smallScreen;
   function runRenderer(k) {
     var r = runRs[k];
@@ -563,6 +563,8 @@
         v.group.addLayer(L.circleMarker(lls[0], { pane: v.pn, renderer: v.renderer, gcl: l.id, radius: 5, color: '#fff', weight: 2, fillColor: '#2e9e44', fillOpacity: 1, interactive: false }));
         v.trackLines[t.started || 0] = pl;
       });
+    } else if (l.kind === 'permits') {
+      if (GC.permits) GC.permits.render(l, v);
     } else if (l.kind === 'waypoints') {
       var cam = GC.camera;
       (l.waypoints || []).forEach(function (w) {
@@ -599,6 +601,7 @@
     else if (l.kind === 'raster' || l.kind === 'cad' || l.kind === 'geopdf' || (l.kind === 'service' && l.bounds)) { add(l.bounds[0][0], l.bounds[0][1]); add(l.bounds[1][0], l.bounds[1][1]); }
     else if (l.kind === 'libmap') { var s0 = GC.mymaps && GC.mymaps.get(l.ref); if (s0 && s0.bounds) { add(s0.bounds[0][0], s0.bounds[0][1]); add(s0.bounds[1][0], s0.bounds[1][1]); } }
     else if (l.kind === 'track') (l.tracks || []).forEach(function (t) { t.points.forEach(function (p) { add(p[1], p[0]); }); });
+    else if (l.kind === 'permits') (l.permits || []).forEach(function (p) { ((p.area && p.area.coordinates[0]) || []).forEach(function (q) { add(q[1], q[0]); }); });
     else if (l.kind === 'waypoints') (l.waypoints || []).forEach(function (w) { add(w.lat, w.lon); var g = GC.camera ? GC.camera.shapeOf(w) : w.geom; if (g) (g.type === 'Polygon' ? g.coordinates[0] : g.coordinates).forEach(function (q) { add(q[1], q[0]); }); });
     return b;
   };
@@ -615,13 +618,14 @@
     if (l.kind === 'track') { var d = 0, pts = 0; (l.tracks || []).forEach(function (t) { d += t.distance || 0; pts += t.points.length; }); return (l.tracks || []).length + ' track' + ((l.tracks || []).length === 1 ? '' : 's') + ' · ' + GC.fmtDist(d); }
     if (l.kind === 'waypoints' && l.photoPts && GC.camera) { var wn = (l.waypoints || []).length, ws = l.waypoints.filter(function (w) { return GC.camera.shown(l, w); }).length; return wn + (wn === 1 ? ' photo point' : ' photo points') + (ws < wn ? ' · ' + ws + ' shown' : ''); }
     if (l.kind === 'waypoints') return (l.waypoints || []).length + ' waypoints';
+    if (l.kind === 'permits') { var ps = l.permits || [], po = GC.permits ? ps.filter(function (p) { return GC.permits.status(p).live; }).length : ps.length; return ps.length + (ps.length === 1 ? ' permit' : ' permits') + ' · ' + po + ' open'; }
     if (l.kind === 'cad') { var cn = GC.cad ? GC.cad.counts(l.cad) : { lines: (l.cad.lines || []).length, fills: 0 }; var nOff = Object.keys(l.cadOff || {}).length; return 'reference drawing · ' + cn.lines.toLocaleString() + ' lines' + (cn.fills ? ' · ' + cn.fills.toLocaleString() + ' hatches' : '') + (nOff && l.cad.layers ? ' · ' + nOff + ' of ' + l.cad.layers.length + ' layers off' : ''); }
     if (l.kind === 'service') return 'online map · ' + l.service.source;
     if (l.kind === 'geopdf') return 'map sheet · ' + l.crs;
     if (l.kind === 'libmap') { var s1 = GC.mymaps && GC.mymaps.get(l.ref); return s1 ? 'My maps' + (s1.folder ? ' › ' + s1.folder.replace(/\//g, ' › ') : '') : (GC.mymaps && GC.mymaps.all().length ? 'missing from My maps' : 'loading from My maps…'); }
     return '';
   };
-  var KIND = { drawing: 'Annotation', vector: 'GIS', raster: 'Raster', track: 'GPS track', waypoints: 'Waypoints', cad: 'CAD', service: 'Map', geopdf: 'GeoPDF' };
+  var KIND = { drawing: 'Annotation', vector: 'GIS', raster: 'Raster', track: 'GPS track', waypoints: 'Waypoints', cad: 'CAD', service: 'Map', geopdf: 'GeoPDF', permits: 'Permits' };
   GC.kindLabel = function (l) { if (l.kind === 'libmap') { var s2 = GC.mymaps && GC.mymaps.get(l.ref); return s2 ? GC.kindLabel(s2) : 'Map'; } return (l.kind === 'vector' || l.format === 'Plan') && l.format ? l.format : KIND[l.kind]; };
 
   /** Inserts imported layers below the annotation layers by default. */
@@ -1064,6 +1068,8 @@
     } else if (l.kind === 'drawing' || l.kind === 'track' || l.kind === 'waypoints') {
       html += '<label class="custom" style="margin:8px 6px">Layer colour <input type="color" id="lo-color" value="' + (l.color || '#1e63d6') + '"></label>';
     }
+    if (l.kind === 'permits') html += '<label class="opt"><input type="checkbox" id="lo-pclosed"' + (l.showClosed ? ' checked' : '') + '> Show closed, cancelled and rejected permits</label><p class="hint">Open the register with the Permits button.</p>';
+    else if (/^(vector|drawing|cad|libmap|track|waypoints)$/.test(l.kind)) html += '<label class="field">Use in permit checks<select id="lo-ptag"><option value="">No</option><option value="services"' + (l.permitTag === 'services' ? ' selected' : '') + '>Underground services: warn when a permit area is within ' + 5 + ' m</option><option value="nogo"' + (l.permitTag === 'nogo' ? ' selected' : '') + '>No-go zones: stop permits that overlap</option></select></label>';
     if (l.warnings && l.warnings.length) html += '<div class="warn" style="margin:8px 6px">' + l.warnings.map(GC.esc).join('<br>') + '</div>';
     var cadSrc = l.kind === 'cad' ? l : l.kind === 'libmap' && GC.mymaps ? GC.mymaps.get(l.ref) : null;
     html += '<div class="row-btns">' +
@@ -1091,6 +1097,8 @@
       if (q('#lo-edit')) q('#lo-edit').onchange = function () {
         if (q('#lo-edit').checked) { q('#lo-name').onchange(); close(); GC.shapeEdit.start(l); } else GC.shapeEdit.stop();
       };
+      if (q('#lo-ptag')) q('#lo-ptag').onchange = function () { var v = q('#lo-ptag').value; if (v) l.permitTag = v; else delete l.permitTag; GC.markDirty(l.id); GC.toast(v ? '“' + l.name + '” is now checked by every permit.' : '“' + l.name + '” is no longer used in permit checks.'); };
+      if (q('#lo-pclosed')) q('#lo-pclosed').onchange = function () { l.showClosed = q('#lo-pclosed').checked; GC.renderLayer(l); GC.applyLayerState(); GC.markDirty(l.id); };
       q('#lo-op').oninput = function () { l.opacity = q('#lo-op').value / 100; q('#lo-opv').textContent = q('#lo-op').value + '%'; GC.applyLayerState(); GC.markDirty(l.id); GC.refreshLayers(true); };
       if (isVec) {
         l.style = l.style || {};

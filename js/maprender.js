@@ -141,6 +141,7 @@
         if (l.kind === 'vector') { vector(l); return; }
         if (l.kind === 'track') { tracks(l); return; }
         if (l.kind === 'waypoints') { waypoints(l); return; }
+        if (l.kind === 'permits') { if (GC.permits) { GC.permits.paint(x, px, k, l); drawn.push(l.name); } return; }
         if (l.kind === 'drawing') { ink(l); return; }
       };
     });
