@@ -85,11 +85,12 @@
       p.view = { lat: c.lat, lon: c.lng, zoom: map.getZoom() };
       var go = Promise.resolve();
       if (ws) {
-        p.layers = clean(ws.layers); p.view = ws.view || p.view; p.basemap = ws.basemap || p.basemap; p.notes = ws.notes || '';
+        var have = ws.layers.filter(function (l) { return l.kind !== 'stub'; }); // shelf layers not on this device stay out of the job
+        p.layers = clean(have); p.view = ws.view || p.view; p.basemap = ws.basemap || p.basemap; p.notes = ws.notes || '';
         p.activeLayer = (p.layers.filter(function (l) { return l.kind === 'drawing'; }).pop() || {}).id || null;
         if (!p.layers.length) { var d = GC.newProject('x').layers[0]; p.layers = [d]; p.activeLayer = d.id; }
-        p.job.base = fingerprint(ws.layers);
-        go = copyFiles(ws.id, p.id, ws.layers);
+        p.job.base = fingerprint(have);
+        go = copyFiles(ws.id, p.id, have);
       }
       return go.then(function () { return Store.saveProject(p, null); }).then(function () { GC.busy(null); GC.openProject(p); return p; });
     }, function (e) { GC.busy(null); throw e; });
@@ -237,7 +238,8 @@
     var me = GC.cloud.team(), src = GC.project, skipped = [], toLib = [];
     if (!isWs(src)) return Promise.reject(new Error('Open the team workspace first.'));
     var layers = clean(src.layers.filter(function (l) { return lids.indexOf(l.id) >= 0; })).map(function (l) {
-      if (l.kind !== 'libmap') return l;
+      if (l.kind === 'stub' && !l.stubGeo) { l.kind = l.stubOf; delete l.stubOf; } // a shelf layer with nothing left in the cloud (a map reference, a GeoPDF's sheet list): whole as it is
+      if (l.kind !== 'libmap') return l; // (shelf layers whose data is in the cloud are copied there)
       var m = GC.mymaps && GC.mymaps.get(l.ref); if (!m) { skipped.push(l.name); return null; }
       if (m.kind === 'cad' || m.kind === 'service') { // small enough to live in the workspace itself
         var c = clean(m); c.id = l.id; c.name = l.name; c.visible = l.visible; c.opacity = l.opacity; ['folder', 'cadOff', 'hideFills', 'mono', 'showText', 'blend'].forEach(function (k) { if (l[k] != null) c[k] = l[k]; }); delete c.libRef;

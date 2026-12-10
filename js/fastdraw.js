@@ -365,6 +365,7 @@
   /** A layer's memory on this device, in MB: kept (hidden), shown, and now; its level: light, medium or heavy. */
   GC.layerCost = function (l) {
     var v = GC.views && GC.views[l.id], live = !!(v && v.live), kept = 0, shown = 0, pics = 0, k = l.kind, n;
+    if (k === 'stub') return { kept: 0, shown: 0, now: 0, live: false, level: 'light' }; // on the team shelf: nothing on this device
     if (k === 'vector') { var fs = (l.geojson && l.geojson.features) || [], pts = vecPts(fs); kept = pts * 45 + fs.length * 250; shown = kept + pts * 100 + fs.length * 600; }
     else if (k === 'track') { n = (l.tracks || []).reduce(function (a, t) { return a + t.points.length; }, 0); kept = n * 60; shown = kept + n * 100; }
     else if (k === 'drawing') { n = 0; (l.items || []).forEach(function (it) { n += (it.pts || it.points || []).length; }); kept = n * 50 + (l.items || []).length * 300; shown = kept + n * 60 + (l.items || []).length * 400; }

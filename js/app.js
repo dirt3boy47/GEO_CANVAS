@@ -5,7 +5,7 @@
   'use strict';
   var Geo = global.Geo, Ink = global.Ink, Store = global.Store;
   var $ = function (id) { return document.getElementById(id); };
-  var GC = global.GC = { $: $, VERSION: '2026-12-10.3' };
+  var GC = global.GC = { $: $, VERSION: '2026-12-10.4' };
   var TOOWOOMBA = [-27.5598, 151.9507];
   GC.TOOWOOMBA = TOOWOOMBA;
 
@@ -612,6 +612,7 @@
   };
 
   GC.layerCount = function (l) {
+    if (l.kind === 'stub') return 'on the team shelf';
     if (l.kind === 'drawing') return l.items.length + (l.items.length === 1 ? ' item' : ' items');
     if (l.kind === 'vector') { var n = (l.geojson.features || []).length; return n + (n === 1 ? ' feature' : ' features'); }
     if (l.kind === 'raster') return 'Image';
@@ -625,8 +626,8 @@
     if (l.kind === 'libmap') { var s1 = GC.mymaps && GC.mymaps.get(l.ref); return s1 ? 'My maps' + (s1.folder ? ' › ' + s1.folder.replace(/\//g, ' › ') : '') : (GC.mymaps && GC.mymaps.all().length ? 'missing from My maps' : 'loading from My maps…'); }
     return '';
   };
-  var KIND = { drawing: 'Annotation', vector: 'GIS', raster: 'Raster', track: 'GPS track', waypoints: 'Waypoints', cad: 'CAD', service: 'Map', geopdf: 'GeoPDF', permits: 'Permits' };
-  GC.kindLabel = function (l) { if (l.kind === 'libmap') { var s2 = GC.mymaps && GC.mymaps.get(l.ref); return s2 ? GC.kindLabel(s2) : 'Map'; } return (l.kind === 'vector' || l.format === 'Plan') && l.format ? l.format : KIND[l.kind]; };
+  var KIND = { stub: 'On the team shelf', drawing: 'Annotation', vector: 'GIS', raster: 'Raster', track: 'GPS track', waypoints: 'Waypoints', cad: 'CAD', service: 'Map', geopdf: 'GeoPDF', permits: 'Permits' };
+  GC.kindLabel = function (l) { if (l.kind === 'stub') return GC.kindLabel({ kind: l.stubOf, format: l.format }); if (l.kind === 'libmap') { var s2 = GC.mymaps && GC.mymaps.get(l.ref); return s2 ? GC.kindLabel(s2) : 'Map'; } return (l.kind === 'vector' || l.format === 'Plan') && l.format ? l.format : KIND[l.kind]; };
 
   /** Inserts imported layers below the annotation layers by default. */
   GC.insertLayer = function (l, onTop) {
@@ -738,6 +739,7 @@
     if (normFolders()) GC.applyLayerState();
     var heads = {};
     list.innerHTML = p.layers.slice().reverse().map(function (l) {
+      if (l.kind === 'stub') return ''; // on the team shelf, not on this device (js/shelf.js)
       var fo = l.folder, pre = '';
       if (fo && !heads[fo]) { heads[fo] = 1; pre = folderHead(fo); }
       if (fo && !GC.isOpen('fold:' + fo, true)) return pre;
@@ -754,7 +756,9 @@
       if (open) { var rows = []; treeRows(l, GC.layerTree(l), 0, !l.visible, rows, ''); h += '<ul class="tree">' + rows.join('') + '</ul>'; }
       return pre + h + '</li>';
     }).join('');
-    $('layer-count').textContent = p.layers.length + (p.layers.length === 1 ? ' layer' : ' layers');
+    var nl = p.layers.filter(function (l) { return l.kind !== 'stub'; }).length;
+    $('layer-count').textContent = nl + (nl === 1 ? ' layer' : ' layers');
+    if (GC.shelf) GC.shelf.paint();
     var dl = GC.drawingLayers(), opts = dl.slice().reverse().map(function (l) { return '<option value="' + l.id + '">' + GC.esc(l.name) + (l.locked ? ' (locked)' : '') + '</option>'; }).join('');
     $('active-layer').innerHTML = opts + '<option value="__new">+ New layer…</option>';
     $('active-layer').value = p.activeLayer || '__new';
@@ -773,7 +777,7 @@
   }
   GC.normFolders = normFolders;
   function folderHead(fo) {
-    var ls = inFolder(fo), open = GC.isOpen('fold:' + fo, true), on = ls.filter(function (l) { return l.visible; }).length;
+    var ls = inFolder(fo).filter(function (l) { return l.kind !== 'stub'; }), open = GC.isOpen('fold:' + fo, true), on = ls.filter(function (l) { return l.visible; }).length;
     return '<li class="layer folder-head' + (on ? '' : ' hidden-layer') + '" data-folder="' + GC.esc(fo) + '"><div class="lrow"><span class="grip" title="Drag to move the folder">' + ICON('grip') + '</span>' +
       '<button class="tw' + (open ? ' open' : '') + '" data-act="ftw" title="' + (open ? 'Collapse' : 'Expand') + '">' + ICON('caret') + '</button>' +
       '<svg class="fold-ic"><use xlink:href="#i-' + (open ? 'folder-open' : 'folder') + '"/></svg>' +
@@ -889,7 +893,7 @@
     var fh = e.target.closest('.folder-head');
     if (fh) {
       var fo = fh.getAttribute('data-folder'), fa = e.target.closest('[data-act]'), fact = fa && fa.getAttribute('data-act');
-      if (fact === 'fvis') { var ls = inFolder(fo), on = ls.some(function (l) { return l.visible; }); ls.forEach(function (l) { l.visible = !on; GC.markDirty(l.id); }); GC.applyLayerState(); GC.refreshLayers(); }
+      if (fact === 'fvis') { var ls = inFolder(fo).filter(function (l) { return l.kind !== 'stub'; }), on = ls.some(function (l) { return l.visible; }); ls.forEach(function (l) { l.visible = !on; l.picked = true; GC.markDirty(l.id); }); GC.applyLayerState(); GC.refreshLayers(); }
       else if (fact === 'fmore') folderMenu(fo);
       else if (!e.target.closest('.grip')) { GC.setOpen('fold:' + fo, !GC.isOpen('fold:' + fo, true)); GC.refreshLayers(); } // tap the folder: open / close it
       return;
@@ -914,7 +918,7 @@
       return;
     }
     if (act === 'tw') { GC.setOpen(l.id, !GC.isOpen(l.id, false)); GC.refreshLayers(); return; }
-    if (act === 'vis') { l.visible = !l.visible; GC.applyLayerState(); GC.markDirty(l.id); GC.refreshLayers(); return; }
+    if (act === 'vis') { l.visible = !l.visible; l.picked = true; GC.applyLayerState(); GC.markDirty(l.id); GC.refreshLayers(); return; }
     if (act === 'lock') { l.locked = !l.locked; GC.markDirty(l.id); GC.refreshLayers(); if (l.locked && GC.clearSelection) GC.clearSelection(); return; }
     if (act === 'more') { GC.layerOptions(l); return; }
     if (e.target.closest('.grip')) return;
@@ -964,8 +968,10 @@
         if (hfo) { if (!GC.isOpen('fold:' + hfo, true)) GC.project.layers.slice().reverse().forEach(function (l) { if (l.folder === hfo && !seen[l.id]) { seen[l.id] = 1; out.push(l); } }); return; }
         var l = lay(x); if (l && !seen[l.id]) { seen[l.id] = 1; out.push(l); }
       });
-      GC.project.layers.slice().reverse().forEach(function (l) { if (!seen[l.id]) out.push(l); });
-      var ls = GC.project.layers; ls.splice.apply(ls, [0, ls.length].concat(out.reverse()));
+      GC.project.layers.slice().reverse().forEach(function (l) { if (!seen[l.id] && l.kind !== 'stub') out.push(l); });
+      out.reverse();
+      var ls = GC.project.layers, k2 = 0; // layers on the team shelf (not listed) keep their places
+      ls.splice.apply(ls, [0, ls.length].concat(ls.map(function (l) { return l.kind === 'stub' ? l : out[k2++]; })));
       normFolders(); GC.applyLayerState(); GC.markDirty(); GC.refreshLayers();
     };
     grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
@@ -1072,6 +1078,8 @@
     else if (/^(vector|drawing|cad|libmap|track|waypoints)$/.test(l.kind)) html += '<label class="field">Use in permit checks<select id="lo-ptag"><option value="">No</option><option value="services"' + (l.permitTag === 'services' ? ' selected' : '') + '>Underground services: warn when a permit area is within ' + 5 + ' m</option><option value="nogo"' + (l.permitTag === 'nogo' ? ' selected' : '') + '>No-go zones: stop permits that overlap</option></select></label>';
     if (l.warnings && l.warnings.length) html += '<div class="warn" style="margin:8px 6px">' + l.warnings.map(GC.esc).join('<br>') + '</div>';
     var cadSrc = l.kind === 'cad' ? l : l.kind === 'libmap' && GC.mymaps ? GC.mymaps.get(l.ref) : null;
+    var keep = GC.shelf && !GC.shelf.canRemove(l); // team workspace: only admins remove or replace shelf layers
+    if (GC.shelf) html += GC.shelf.optionsHtml(l);
     html += '<div class="row-btns">' +
       (GC.parcels && cadSrc && cadSrc.kind === 'cad' ? '<button class="btn primary" data-a="parcels">Parcels along the alignment…</button>' : '') +
       '<button class="btn" data-a="zoom">Zoom to layer</button>' +
@@ -1079,11 +1087,11 @@
       '<button class="btn" data-a="down"' + (idx === 0 ? ' disabled' : '') + '>Move down</button>' +
       '<button class="btn" data-a="dup">Duplicate</button>' +
       '<button class="btn" data-a="export">Export…</button>' +
-      (isVec && l.hasSources ? '<button class="btn" data-a="crs">Change coordinate system…</button>' : '') +
-      (l.kind === 'raster' && l.gcps && GC.georef ? '<button class="btn" data-a="georef">Adjust georeferencing…</button>' : '') +
-      (GC.mymaps && /^(raster|geopdf|cad|service)$/.test(l.kind) && !l.libRef ? '<button class="btn" data-a="tolib">Save to My maps</button>' : '') +
+      (isVec && l.hasSources && !keep ? '<button class="btn" data-a="crs">Change coordinate system…</button>' : '') +
+      (l.kind === 'raster' && l.gcps && GC.georef && !keep ? '<button class="btn" data-a="georef">Adjust georeferencing…</button>' : '') +
+      (GC.mymaps && /^(raster|geopdf|cad|service)$/.test(l.kind) && !l.libRef && !keep ? '<button class="btn" data-a="tolib">Save to My maps</button>' : '') +
       (GC.mymaps && (l.kind === 'libmap' || l.libRef) ? '<button class="btn" data-a="inlib">Show in My maps</button>' : '') +
-      '</div><div class="actions"><button class="btn danger" data-a="del">Delete layer</button><span class="spacer"></span><button class="btn primary" data-a="done">Done</button></div>';
+      '</div><div class="actions"><button class="btn danger" data-a="del"' + (keep ? ' disabled title="Only team admins can remove shelf layers"' : '') + '>' + (GC.shelf && GC.shelf.isShelf(l) ? 'Remove from team' : 'Delete layer') + '</button><span class="spacer"></span><button class="btn primary" data-a="done">Done</button></div>';
     GC.modal(html, function (el, close) {
       var q = function (s) { return el.querySelector(s); };
       q('#lo-name').onchange = function () { var v = q('#lo-name').value.trim(); if (v) { l.name = v; GC.markDirty(l.id); GC.refreshLayers(); } };
@@ -1116,7 +1124,7 @@
       el.querySelector('[data-a=done]').onclick = function () { q('#lo-name').onchange(); close(); };
       el.querySelector('[data-a=zoom]').onclick = function () { close(); GC.zoomToLayer(l); };
       if (q('[data-a=parcels]')) q('[data-a=parcels]').onclick = function () { close(); GC.parcels.forCad(l); };
-      var move = function (d) { var i = p.layers.indexOf(l), j = i + d; if (j < 0 || j >= p.layers.length) return; p.layers.splice(i, 1); p.layers.splice(j, 0, l); normFolders(); GC.applyLayerState(); GC.markDirty(); GC.refreshLayers(); close(); GC.layerOptions(l); };
+      var move = function (d) { var i = p.layers.indexOf(l), j = i + d; while (p.layers[j] && p.layers[j].kind === 'stub') j += d; if (j < 0 || j >= p.layers.length) return; p.layers.splice(i, 1); p.layers.splice(j, 0, l); normFolders(); GC.applyLayerState(); GC.markDirty(); GC.refreshLayers(); close(); GC.layerOptions(l); };
       el.querySelector('[data-a=up]').onclick = function () { move(1); };
       el.querySelector('[data-a=down]').onclick = function () { move(-1); };
       el.querySelector('[data-a=dup]').onclick = function () {
@@ -1146,10 +1154,12 @@
         q('#lo-mono').onchange = function () { if (q('#lo-mono').checked) l.mono = q('#lo-monoc').value; else delete l.mono; cadRedraw(); };
         q('#lo-monoc').oninput = function () { if (q('#lo-mono').checked) { l.mono = q('#lo-monoc').value; cadRedraw(); } };
       }
+      if (GC.shelf) GC.shelf.bindOptions(l, el, close);
       el.querySelector('[data-a=del]').onclick = function () {
+        if (keep) return;
         close();
         var what = l.kind === 'drawing' ? l.items.length + ' drawn items' : GC.layerCount(l);
-        GC.confirm('Delete “' + l.name + '”?', 'This removes the layer and its ' + what + ' from the project. It cannot be undone.', 'Delete', true).then(function (ok) { if (ok) { GC.removeLayer(l.id); GC.toast('Layer deleted.'); } });
+        GC.confirm('Delete “' + l.name + '”?', GC.shelf && GC.shelf.isShelf(l) ? 'This removes it from the team shelf for everyone in the team. It cannot be undone.' : 'This removes the layer and its ' + what + ' from the project. It cannot be undone.', 'Delete', true).then(function (ok) { if (ok) { GC.removeLayer(l.id); GC.toast('Layer deleted.'); } });
       };
     });
   };

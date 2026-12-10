@@ -217,7 +217,9 @@
   }
   /** Shows a library map in the open project. */
   function addToProject(m) {
-    var have = inProject(m.id); if (have) { GC.zoomToLayer(have); return have; }
+    var have = inProject(m.id);
+    if (have && have.kind === 'stub' && GC.shelf) { GC.shelf.show(have); return have; } // on the team shelf: switch it on here
+    if (have) { if (!have.visible && GC.shelf) GC.shelf.show(have); GC.zoomToLayer(have); return have; }
     var l;
     if (m.kind === 'service') { l = JSON.parse(JSON.stringify(GC.stripLayer(m))); l.id = global.Ink.uid(); l.libRef = m.id; delete l.folder; delete l.thumb; delete l.size; }
     else l = { id: global.Ink.uid(), name: m.name, kind: 'libmap', ref: m.id, visible: true, opacity: m.kind === 'raster' ? 0.75 : 1, locked: true, blend: !!m.blend, created: Date.now() };
@@ -439,7 +441,12 @@
             edit(function (p) { var d = {}; p.layers = p.layers.map(function (x) { if (x.id !== cur.id) return x; d[x.id] = 1; return Object.assign({}, x, { folder: to }); }); return d; })
               .then(function () { state.open = null; rerender(); GC.toast('Moved to ' + (to ? '“' + to.replace(/\//g, ' › ') + '”' : 'My maps') + '.'); });
           };
-          if (acts.querySelector('[data-a=remove]')) acts.querySelector('[data-a=remove]').onclick = function () { var l = inProject(cur.id); if (l) { GC.removeLayer(l.id); GC.markDirty(); GC.refreshLayers(); } state.open = null; rerender(); };
+          if (acts.querySelector('[data-a=remove]')) acts.querySelector('[data-a=remove]').onclick = function () {
+            var l = inProject(cur.id);
+            if (l && GC.shelf && !GC.shelf.canRemove(l)) { GC.shelf.hide(l); GC.toast('Hidden on your map. Only team admins remove layers from the team shelf.'); } // a team workspace shelf layer
+            else if (l) { GC.removeLayer(l.id); GC.markDirty(); GC.refreshLayers(); }
+            state.open = null; rerender();
+          };
           acts.querySelector('[data-a=del]').onclick = function () {
             close();
             GC.confirm('Delete “' + cur.name + '”?', 'It is removed from My maps for the whole team. Projects that show it will show it as missing.', 'Delete', true).then(function (ok) {

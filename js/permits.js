@@ -243,6 +243,7 @@
     });
     GC.project.layers.forEach(function (l) {
       if (!l.permitTag || (l.permitTag === 'services' && p.type === 'nogo')) return;
+      if (l.kind === 'stub') { out.push({ lvl: 'warn', kind: l.permitTag === 'nogo' ? 'nogo' : 'service', t: l.name + ' is not on this device', d: 'it is on the team shelf: switch it on (Layers › Team shelf) to check this permit against it' }); return; }
       var hits = {}, lim = l.permitTag === 'services' ? buf : 0;
       try {
         shapesOf(l, near).forEach(function (sh) { var d = distTo(sh, R); if (d <= lim && (hits[sh.name] == null || d < hits[sh.name])) hits[sh.name] = d; });

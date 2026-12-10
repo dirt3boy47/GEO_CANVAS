@@ -697,7 +697,7 @@
     var html = '<h2>Export</h2><p class="sub">Exports are georeferenced and open in the right place in QGIS and Google Earth. Basemap imagery is never included.</p>' +
       '<div id="ex-fmts" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px">' + FORMATS.map(function (f) { return '<button class="item" data-f="' + f.id + '" style="flex-direction:column;align-items:flex-start;gap:2px"><b>' + f.label + '</b><small>' + f.note + '</small></button>'; }).join('') + '</div>' +
       '<div id="ex-opts"></div><div class="pop-title small">Layers</div><div id="ex-layers">' +
-      p.layers.slice().reverse().map(function (l) { return '<label class="opt"><input type="checkbox" data-l="' + l.id + '"' + (sel[l.id] ? ' checked' : '') + '> ' + esc(l.name) + ' <small class="hint" style="margin:0">' + esc(GC.kindLabel(l) + ' · ' + GC.layerCount(l)) + '</small></label>'; }).join('') +
+      p.layers.slice().reverse().filter(function (l) { return l.kind !== 'stub'; }).map(function (l) { return '<label class="opt"><input type="checkbox" data-l="' + l.id + '"' + (sel[l.id] ? ' checked' : '') + '> ' + esc(l.name) + ' <small class="hint" style="margin:0">' + esc(GC.kindLabel(l) + ' · ' + GC.layerCount(l)) + '</small></label>'; }).join('') +
       '</div><div class="actions"><span id="ex-msg" class="hint" style="flex:1;margin:0"></span><button class="btn" data-a="close">Close</button><button class="btn primary" data-a="make">Create file</button></div>';
     GC.modal(html, function (el, close) {
       var q = function (s) { return el.querySelector(s); }, made = null;
@@ -799,7 +799,7 @@
       }));
     }).then(function (groups) {
       var proj = {}; for (var k in p) if (k !== 'layers' && k !== 'cloud' && k !== 'cloudOff') proj[k] = p[k];
-      proj.layers = p.layers.map(GC.stripLayer);
+      proj.layers = p.layers.filter(function (l) { return l.kind !== 'stub'; }).map(GC.stripLayer); // team shelf layers not on this device stay out
       var files = []; groups.forEach(function (g) { files = files.concat(g); });
       return new Blob([JSON.stringify({ format: 'geocanvas-web-backup', version: 1, saved: new Date().toISOString(), project: proj, files: files })], { type: 'application/json' });
     });

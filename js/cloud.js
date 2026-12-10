@@ -40,14 +40,24 @@
   function geoHash(g) { var h = gcache.get(g); if (!h) { h = hash(JSON.stringify(g)); gcache.set(g, h); } return h; }
   // Plan and GeoTIFF images likewise: changing opacity must not re-send the picture.
   var BIG = { vector: 'geojson', raster: 'dataURL', cad: 'cad', geopdf: 'pieces' }, strHash = {};
+  // Team workspace shelf (js/shelf.js): a reference layer someone else added stays a "stub" on this device until it is
+  // switched on: kind 'stub', stubOf = its real kind, stubGeo = the hash of its data, which is left in the cloud. It hashes
+  // exactly like the full layer, so it syncs (and keeps its data in the cloud) without being downloaded.
+  // Personal, never synced: whether a layer is shown, its opacity, and whether you chose that yourself (picked).
+  var PERSONAL = { visible: 1, opacity: 1, picked: 1 }, NOHASH = { _leaflet: 1, visible: 1, opacity: 1, picked: 1, stubOf: 1, stubGeo: 1 };
+  function kindOf(l) { return l.kind === 'stub' ? l.stubOf : l.kind; }
+  /** Reference layers: on the team workspace's shelf, loaded on a device only when switched on there. */
+  var SHELF = { vector: 1, raster: 1, cad: 1, geopdf: 1, service: 1, libmap: 1 };
+  function shelfOn(p) { return !!(GC.workspace && GC.workspace.isWs(p)); }
   function bigHash(l) {
-    var v = l[BIG[l.kind]]; if (v == null) return null;
+    if (l.kind === 'stub' && l.stubGeo) return l.stubGeo;
+    var v = l[BIG[kindOf(l)]]; if (v == null) return null;
     if (typeof v !== 'string') return geoHash(v);
     var k = v.length + ':' + v.slice(-64); if (!strHash[k]) strHash[k] = hash(v); return strHash[k];
   }
-  function bigText(l) { var v = l[BIG[l.kind]]; return typeof v === 'string' ? v : JSON.stringify(v); }
+  function bigText(l) { var v = l[BIG[kindOf(l)]]; return typeof v === 'string' ? v : JSON.stringify(v); }
   function itemHash(spec, it) { var h = icache.get(it); if (!h) { h = hash(JSON.stringify(spec.clean(it))); icache.set(it, h); } return h; }
-  function propsOf(l) { var spec = COLL[l.kind], o = {}; for (var k in l) if (k !== '_leaflet' && (!spec || k !== spec.f) && k !== BIG[l.kind]) o[k] = l[k]; return o; }
+  function propsOf(l) { var kd = kindOf(l), spec = COLL[kd], o = {}; for (var k in l) if (!NOHASH[k] && (!spec || k !== spec.f) && k !== BIG[kd]) o[k] = l[k]; o.kind = kd; return o; }
   /** {h, p, spec, keys, ih, packs:[{h,a,b}]} for a layer; cached until the layer is marked dirty. */
   function info(l) {
     var c = linfo.get(l); if (c) return c;
@@ -60,7 +70,7 @@
         if (i === arr.length - 1 || i - start >= 63 || cyrb(c.keys[i], 7) % 12 === 0) { c.packs.push({ h: hash(c.ih.slice(start, i + 1).join(',')), a: start, b: i + 1 }); start = i + 1; }
       }
       c.h = hash(c.p + '|' + spec.f + '|' + c.packs.map(function (x) { return x.h; }).join(','));
-    } else if (BIG[l.kind] && l[BIG[l.kind]] != null) { c.gh = bigHash(l); c.h = hash(c.p + '|geo|' + c.gh); }
+    } else if (BIG[kindOf(l)] && (l[BIG[kindOf(l)]] != null || l.stubGeo)) { c.gh = bigHash(l); c.h = hash(c.p + '|geo|' + c.gh); }
     else c.h = c.p;
     linfo.set(l, c);
     return c;
@@ -72,6 +82,7 @@
   }
   function layerBlob(l) {
     var c = info(l), o = { v: 1, props: propsOf(l) };
+    if (l.kind !== 'stub') { if (l.visible != null) o.props.visible = l.visible; if (l.opacity != null) o.props.opacity = l.opacity; } // first-time defaults for other devices (not hashed)
     if (c.spec) { o.coll = c.spec.f; o.packs = c.packs.map(function (x) { return x.h; }); }
     if (c.gh) o.geo = c.gh;
     return JSON.stringify(o);
@@ -188,8 +199,9 @@
     synced(p).forEach(function (l) {
       local[l.id] = l; var c = info(l);
       if (c.spec) c.packs.forEach(function (pk) { packIndex[pk.h] = { l: l, pk: pk }; });
-      if (c.gh) geoIndex[c.gh] = l[BIG[l.kind]];
+      if (c.gh && l.kind !== 'stub') geoIndex[c.gh] = l[BIG[l.kind]];
     });
+    var ws = shelfOn(p);
     var jobs = [];
     // source-file hashes
     p.layers.forEach(function (l) {
@@ -204,9 +216,17 @@
       var rh = man.layers[lid], bh = B.layers[lid] && B.layers[lid].h, lh = local[lid] && info(local[lid]).h;
       if (rh === bh || rh === lh) return;
       jobs.push(getBlob(p.id, rh).then(function (txt) {
-        var o = JSON.parse(txt), l = o.props;
+        var o = JSON.parse(txt), l = o.props, lo = local[lid];
+        delete l.stubOf; delete l.stubGeo; delete l.picked; // (never uploaded; just in case)
+        // team workspace: a reference layer that is not on this device stays on the shelf (its data stays in the cloud),
+        // unless an admin made it on-by-default and you have not switched it off yourself
+        if (ws && SHELF[l.kind] && (!lo || lo.kind === 'stub') && !(l.shelfOn && !(lo && lo.picked))) {
+          var real = l.kind; l.kind = 'stub'; l.stubOf = real; l.visible = false; // kind changed in place: the hash keeps its key order
+          if (!o.geo) { pre.remote[lid] = l; return; }
+          if (BIG[real] !== 'pieces') { l.stubGeo = o.geo; pre.remote[lid] = l; return; } // a GeoPDF's sheet list is small and names the pictures the cloud must keep: it comes along
+        }
         if (o.geo) {
-          var field = BIG[l.kind] || 'geojson';
+          var field = BIG[kindOf(l)] || 'geojson';
           return (geoIndex[o.geo] != null ? Promise.resolve(geoIndex[o.geo]) : getBlob(p.id, o.geo).then(function (t) { return field === 'dataURL' ? t : JSON.parse(t); })).then(function (g) { l[field] = g; pre.remote[lid] = l; });
         }
         if (!o.coll) { pre.remote[lid] = l; return; }
@@ -297,7 +317,7 @@
 
   /** Puts the merged result into the project (and onto the map when it is the open one). */
   function apply(p, res, isOpen) {
-    var changed = {}, any = false, removed = [], held = p.layers.filter(function (l) { return l.id === GC.tempLayer; });
+    var ws = shelfOn(p), changed = {}, any = false, removed = [], held = p.layers.filter(function (l) { return l.id === GC.tempLayer; });
     synced(p).forEach(function (l) { if (!res.out[l.id]) { removed.push(l.id); any = true; } });
     var byId = {}; p.layers.forEach(function (l) { byId[l.id] = l; });
     var layers = res.order.map(function (id) {
@@ -305,10 +325,19 @@
       if (res.src[id] === 'local') return o;
       changed[id] = true; any = true;
       var cur = byId[id];
-      if (!cur) return o;
-      // Update in place: other code (GPS recording, open sheets) may hold this layer object.
-      Object.keys(cur).forEach(function (k) { if (k !== '_leaflet' && !(k in o)) delete cur[k]; });
-      Object.keys(o).forEach(function (k) { cur[k] = o[k]; });
+      if (!cur) { // new here: shown, at the opacity it was added with (a shelf layer not switched on stays hidden)
+        if (o.kind === 'stub') o.visible = false;
+        else if (ws || o.visible == null) o.visible = true;
+        return o;
+      }
+      // Update in place: other code (GPS recording, open sheets) may hold this layer object. Whether it is shown, and
+      // its opacity, are this device's own.
+      var wasDefault = cur.shelfOn, wasStub = cur.kind === 'stub';
+      Object.keys(cur).forEach(function (k) { if (k !== '_leaflet' && !(k in o) && !PERSONAL[k]) delete cur[k]; });
+      Object.keys(o).forEach(function (k) { if (!PERSONAL[k] || cur[k] == null) cur[k] = o[k]; });
+      if (cur.kind === 'stub') cur.visible = false;
+      else if (wasStub) cur.visible = true; // switched on for everyone by an admin
+      else if (ws && cur.shelfOn && !wasDefault && !cur.picked) cur.visible = true;
       linfo.delete(cur);
       return cur;
     });
@@ -381,7 +410,7 @@
         return chain.then(function () { return getBlob(p.id, res.photos[id]).then(function (b64) { photoHash[p.id + ':' + id] = res.photos[id]; return Store.putFile(p.id, '_photos', id + '.jpg', b64ToAb(b64)); }); });
       }, Promise.resolve());
     });
-    var jobs = [photoJob].concat(Object.keys(res.files).filter(function (id) { return res.src[id] !== 'local'; }).map(function (id) {
+    var jobs = [photoJob].concat(Object.keys(res.files).filter(function (id) { return res.src[id] !== 'local' && res.out[id].kind !== 'stub'; }).map(function (id) { // a shelf layer's files come when it is switched on
       return Store.getFiles(p.id, id).then(function (have) {
         var names = {}; have.forEach(function (f) { names[f.name] = true; });
         return Promise.all(res.files[id].filter(function (f) { return !names[f.n]; }).map(function (f) {
@@ -398,7 +427,7 @@
       var l = res.out[id], c = info(l);
       producers[c.h] = function () { return Promise.resolve(layerBlob(l)); };
       if (c.spec) c.packs.forEach(function (pk) { producers[pk.h] = function () { return Promise.resolve(packBlob(l, pk)); }; });
-      if (c.gh) producers[c.gh] = function () { return Promise.resolve(bigText(l)); };
+      if (c.gh) producers[c.gh] = l.kind === 'stub' && l.stubGeo ? function () { return Promise.reject(new Error('“' + l.name + '” is missing from the team cloud: switch it on on the device that added it, or add it again.')); } : function () { return Promise.resolve(bigText(l)); };
       hostedOf(l).forEach(function (h) {
         producers[h] = producers[h] || function () { return GC.mapStore ? GC.mapStore.text(h).then(function (t) { if (!t) throw new Error('Part of a map is missing on this device; it will retry.'); return t; }) : Promise.reject(new Error('Map storage is not available.')); };
       });
@@ -734,6 +763,43 @@
       });
     }).then(function (p) { return Store.loadProject(p.id); });
   }
+  // ---------- the team shelf (js/shelf.js) ----------
+  /** Brings a shelf layer onto this device: its data (and imported files) from the cloud. Same hash, so nothing re-syncs. */
+  function unstub(p, l) {
+    if (l.kind !== 'stub') return Promise.resolve(l);
+    return enqueue(function () {
+      if (l.kind !== 'stub') return l;
+      var real = l.stubOf, field = BIG[real], gh = l.stubGeo, files = (p.cloud && p.cloud.files && p.cloud.files[l.id]) || [];
+      if (gh && !on()) return Promise.reject(new Error('Sign in to the team (☁) to load it.'));
+      var data = gh ? getBlob(p.id, gh).then(function (t) { return field === 'dataURL' ? t : JSON.parse(t); }) : Promise.resolve(null);
+      return data.then(function (g) {
+        return Promise.all(files.map(function (f) { return getBlob(p.id, f.h).then(function (b64) { return Store.putFile(p.id, l.id, f.n, b64ToAb(b64)); }); }))
+          .then(function () { if (files.length) fileCache[p.id + ':' + l.id] = files; }, function () { /* its original files are a nice-to-have */ }).then(function () { return g; });
+      }).then(function (g) {
+        if (l.kind !== 'stub' || l.stubGeo !== gh) return l; // changed meanwhile
+        l.kind = real; delete l.stubOf; delete l.stubGeo; // kind restored in place: the same hash
+        if (g != null) l[field] = g;
+        linfo.delete(l);
+        return Store.saveProject(p, mk(l.id)).then(function () { return l; });
+      });
+    });
+  }
+  /** Puts a shelf layer back on the shelf on this device (frees the space; it stays in the team cloud). False when the
+      cloud does not have it exactly as it is here (not synced yet, or changed elsewhere since). */
+  function stubify(p, l) {
+    if (l.kind === 'stub' || !SHELF[l.kind]) return Promise.resolve(false);
+    return enqueue(function () {
+      var c = info(l), b = p.cloud && p.cloud.layers && p.cloud.layers[l.id];
+      if (!b || b.h !== c.h) return false;
+      var real = l.kind;
+      l.kind = 'stub'; l.stubOf = real; l.visible = false;
+      if (c.gh && BIG[real] !== 'pieces') { l.stubGeo = c.gh; delete l[BIG[real]]; }
+      linfo.delete(l); delete fileCache[p.id + ':' + l.id];
+      return Store.deleteLayer(p.id, l.id).then(function () { return Store.saveProject(p, mk(l.id)); }).then(function () { return true; });
+    });
+  }
+  function mk(id) { var o = {}; o[id] = true; return o; }
+
   function linked(meta) { return on() && meta && !!meta.cloud && !meta.cloudOff && !otherTeam(meta); }
 
   /** After signing in or out, switching team, or from the account screen: show the state and sync now. */
@@ -743,7 +809,8 @@
   }
   GC.cloud = { api: api, signedIn: signedIn, spaceOf: spaceOf, refresh: refresh, on: on, run: run, renderSettings: renderSettings, openTeam: openTeam, team: team, otherTeam: otherTeam, normCode: normCode, describe: describe, remoteList: remoteList, download: download, deleteEverywhere: deleteEverywhere, linked: linked, edit: edit, hash: hash,
     blob: getBlob, missing: function (pid, hashes) { return api('POST', 'projects/' + pid + '/missing', { hashes: hashes }).then(function (r) { return r.missing; }); }, touch: function (id) { pending(id, true); }, isPending: function (id) { return !!pendingSet()[id]; }, unchanged: unchanged,
-    _test: { hash: hash, info: info, merge: merge, mergeLayer: mergeLayer } };
+    shelfLoad: unstub, shelfUnload: stubify, SHELF: SHELF, kindOf: kindOf,
+    _test: { hash: hash, info: info, merge: merge, mergeLayer: mergeLayer, prefetch: prefetch, apply: apply, propsOf: propsOf } };
 
   // start
   if ($('btn-cloud')) $('btn-cloud').onclick = openTeam;
