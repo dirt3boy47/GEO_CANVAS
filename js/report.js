@@ -37,8 +37,9 @@
     });
     return lines;
   }
-  function Doc(w, h) { this.pages = []; this.images = []; this.W = w || W; this.H = h || H; } // A4 portrait unless a size is given (points)
-  Doc.prototype.page = function () { var p = { ops: [], imgs: {}, links: [] }; this.pages.push(p); this.p = p; return p; };
+  function Doc(w, h) { this.pages = []; this.images = []; this.W = this.W0 = w || W; this.H = this.H0 = h || H; } // A4 portrait unless a size is given (points)
+  /** A new page, of the document's size or (w, h) points (e.g. an A3 plan sheet in an A4 permit). */
+  Doc.prototype.page = function (w, h) { this.W = w || this.W0; this.H = h || this.H0; var p = { ops: [], imgs: {}, links: [], W: this.W, H: this.H }; this.pages.push(p); this.p = p; return p; };
   /** A clickable area: to a web address (uri) or to a page of this PDF ({ page: index, top: y }). */
   Doc.prototype.link = function (x, y, w, h, to, page) { (page || this.p).links.push({ r: [x, this.H - y - h, x + w, this.H - y], to: to }); };
   /** Blue underlined link text; returns its width. */
@@ -75,9 +76,9 @@
       var xo = Object.keys(p.imgs).map(function (n) { return '/' + n + ' ' + imgObj[n] + ' 0 R'; }).join(' ');
       var an = (p.links || []).map(function (a) {
         return '<< /Type /Annot /Subtype /Link /Rect [' + a.r.map(function (v) { return v.toFixed(2); }).join(' ') + '] /Border [0 0 0] ' +
-          (typeof a.to === 'string' ? '/A << /S /URI /URI ' + pdfStr(a.to) + ' >>' : '/Dest [' + pageObj(a.to.page) + ' 0 R /XYZ 0 ' + (self.H - (a.to.top || 0)).toFixed(2) + ' null]') + ' >>';
+          (typeof a.to === 'string' ? '/A << /S /URI /URI ' + pdfStr(a.to) + ' >>' : '/Dest [' + pageObj(a.to.page) + ' 0 R /XYZ 0 ' + (((self.pages[a.to.page] || {}).H || self.H0) - (a.to.top || 0)).toFixed(2) + ' null]') + ' >>';
       });
-      obj(pageObj(i), '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + self.W.toFixed(2) + ' ' + self.H.toFixed(2) + '] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>' + (xo ? ' /XObject << ' + xo + ' >>' : '') + ' >>' + (an.length ? ' /Annots [' + an.join(' ') + ']' : '') + ' /Contents ' + (pageObj(i) + 1) + ' 0 R >>');
+      obj(pageObj(i), '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + (p.W || self.W0).toFixed(2) + ' ' + (p.H || self.H0).toFixed(2) + '] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>' + (xo ? ' /XObject << ' + xo + ' >>' : '') + ' >>' + (an.length ? ' /Annots [' + an.join(' ') + ']' : '') + ' /Contents ' + (pageObj(i) + 1) + ' 0 R >>');
       var c = new Uint8Array(win(p.ops.join('\n')));
       obj(pageObj(i) + 1, '<< /Length ' + c.length + ' >>', c);
     });

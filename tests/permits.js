@@ -48,11 +48,23 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     await p.click('#modal [data-a=new]');
     ok((await p.$$('#modal .pm-type')).length === 5, dev + ': New permit offers the five kinds');
     await p.click('#modal [data-t=dig]');
+    // step 1: frame the plan sheet, like Share › Plan sheet
+    await p.waitForSelector('#plan-bar');
+    ok(/frame the plan/.test(await p.textContent('#plan-bar')) && !!(await p.$('#plan-frame')) && !!(await p.$('#plan-bar [data-a=skip]')), dev + ': first the plan sheet frame (A3/A4, scale), with No plan sheet');
+    await p.selectOption('#pl-paper', 'a3'); await p.selectOption('#pl-scale', '0');
+    await p.evaluate(() => GC.map.setView(GC.map.getCenter(), GC.map.getZoom(), { animate: false }));
+    const fr = await p.textContent('#plan-frame .pf-lab');
+    await shot(p, 'permit-frame');
+    await p.click('#plan-bar [data-a=next]');
+    // step 2: draw the area inside it
     await p.waitForSelector('#measure-panel:not([hidden])');
+    ok(!(await p.$('#plan-bar')) && await p.evaluate(() => [...document.querySelectorAll('.pm-sheet-tip')].some(t => /Plan sheet · 1:[\d,]+ at A3/.test(t.textContent))), dev + ': Next: the sheet stays on the map as an outline (' + fr + ') while the area is drawn');
     ok(/Draw the dig area/.test(await p.textContent('#ms-title')) && (await p.textContent('#ms-action')) === 'Use this area' && await p.evaluate(() => document.getElementById('ms-mode').hidden), dev + ': the measure panel asks for the dig area (' + await p.textContent('#ms-title') + ')');
     for (const [dx, dy] of [[-80, -60], [80, -60], [80, 60], [-80, 60]]) { await p.mouse.click(cx + dx, cy + dy); await p.waitForTimeout(120); }
     await p.click('#ms-action');
     await p.waitForSelector('#modal .pm-form');
+    await p.waitForTimeout(300); // (the sheet's label fades out)
+    ok(new RegExp('Plan sheet ' + fr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(await p.textContent('#modal .sub')) && !/goes outside/.test(await p.textContent('#modal .sub')) && await p.evaluate(() => !document.querySelector('.pm-sheet-tip')), dev + ': the form names the plan sheet (' + fr + '), the area is inside it, the outline is gone');
     const formTxt = await p.textContent('#pf-clash');
     ok(/DN150 water main/.test(formTxt) && /runs through the area/.test(formTxt) && !/Far away/.test(formTxt), dev + ': the form’s clash check finds the water main through the area, not the far one');
     ok(/No Before You Dig job number/.test(formTxt), dev + ': and flags the missing Before You Dig number');
@@ -172,7 +184,8 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     const buf = pdf ? Buffer.from(pdf.bytes) : Buffer.alloc(0), txt = buf.toString('latin1');
     ok(txt.indexOf('(' + no + ') Tj') >= 0 && /\(Trench for new hydrant\) Tj/.test(txt) && txt.indexOf('(CREW SIGN-ON \\(1\\)) Tj') >= 0 && /\(Sam Taylor\) Tj/.test(txt), dev + ': it has the number, title and crew sign-on');
     ok(/#permit=/.test(txt) && /Scan to open in GeoCanvas/.test(txt), dev + ': it has the QR code and link to open the permit');
-    ok((txt.match(/\/Subtype \/Image/g) || []).length >= 3, dev + ': with the map and the signatures as pictures');
+    ok((txt.match(/\/Subtype \/Image/g) || []).length >= 4, dev + ': with the map, the plan sheet and the signatures as pictures');
+    ok(/\/MediaBox \[0 0 1190\.55 841\.89\]/.test(txt) && /\/MediaBox \[0 0 595\.28 841\.89\]/.test(txt) && txt.indexOf('(' + no + ' \\267 Trench') >= 0, dev + ': the last page is the A3 plan sheet, titled with the permit');
     if (out && pdf) fs.writeFileSync(path.join(out, 'permit.pdf'), buf);
 
     // CSV register and GeoJSON export
@@ -237,6 +250,9 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     // a new land access permit drawn with taps
     await p.click('#modal [data-a=done]');
     await p.evaluate(() => GC.permits.create('access'));
+    await p.waitForSelector('#plan-bar [data-a=skip]');
+    ok(await p.evaluate(() => { const b = document.getElementById('plan-bar').getBoundingClientRect(); return b.bottom <= innerHeight && b.right <= innerWidth; }), dev + ': the plan sheet step fits the phone screen');
+    await p.click('#plan-bar [data-a=skip]');
     await p.waitForSelector('#measure-panel:not([hidden])');
     const mb = await p.locator('#map').boundingBox(), mx = mb.x + mb.width / 2, my = (await p.locator('#measure-panel').boundingBox()).y - 110;
     await p.evaluate(() => { document.getElementById('toasts').innerHTML = ''; });
@@ -246,6 +262,7 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     ok(msOk, dev + ': three taps make the area and “Use this area” is on screen');
     await p.click('#ms-action'); await p.waitForSelector('#modal .pm-form');
     ok(await fits() && !!(await p.$('#pf-landholder')), dev + ': the land access form opens and fits the screen');
+    ok(/No plan sheet/.test(await p.textContent('#modal .sub')), dev + ': without a plan sheet the form offers to add one');
     ok(errs.length === 0, dev + ': no page errors' + (errs.length ? ': ' + errs.join(' | ') : ''));
     await ctx.close();
   }

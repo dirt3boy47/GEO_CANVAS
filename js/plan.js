@@ -27,7 +27,7 @@
   function nice(v, steps) { var e = Math.pow(10, Math.floor(Math.log(v) / Math.LN10)), best = e; (steps || [1, 2, 5, 10]).forEach(function (k) { if (k * e <= v) best = k * e; }); return best; }
 
   // ---------- the frame on the map ----------
-  var on = false, frame = null, bar = null, cur = null, raf = 0;
+  var on = false, frame = null, bar = null, cur = null, raf = 0, flow = null;
   function avail() {
     var r = C.getBoundingClientRect(), top = r.top + 12, tb = $('topbar');
     if (tb && tb.offsetParent && getComputedStyle(tb).display !== 'none') top = Math.max(top, tb.getBoundingClientRect().bottom + 10);
@@ -46,7 +46,7 @@
     var big = w > aw + 2 || h > ah + 2, small = w < 60;
     cur = { scale: scale, ll: ll, big: big };
     frame.querySelector('.pf-lab').textContent = scaleText(scale) + ' at ' + pp.label;
-    $('pl-now').textContent = big ? 'Bigger than the screen: zoom out to see all of it' : small ? 'Very small at this zoom: zoom in, or choose Auto' : 'Pan and zoom to fit the frame, then Next.';
+    $('pl-now').textContent = big ? 'Bigger than the screen: zoom out to see all of it' : small ? 'Very small at this zoom: zoom in, or choose Auto' : (flow && flow.hint) || 'Pan and zoom to fit the frame, then Next.';
   }
   function queue() { if (!raf) raf = requestAnimationFrame(layout); }
   /** Zooms so that a chosen scale's frame fills most of the screen. */
@@ -59,26 +59,35 @@
     map.setZoomAround(cp, z, { animate: false }); queue();
   }
 
-  function start() {
-    if (on) { queue(); return; }
+  /** opts (another workflow, e.g. a permit): { title, hint, at: {paper, scale, lat, lon} to start from, skip: label,
+      next(sheet), cancel(), skipped() }; sheet = { paper, scale, lat, lon }. Without opts: the Share › Plan sheet flow. */
+  function start(opts) {
+    if (on) { if (opts) stop(); else { queue(); return; } }
     if (!GC.project) return;
+    flow = opts || null;
+    if (flow && flow.at) { if (PAPER[flow.at.paper]) st.paper = flow.at.paper; if (SCALES.indexOf(flow.at.scale) >= 0) st.scale = flow.at.scale; map.setView([flow.at.lat, flow.at.lon], map.getZoom(), { animate: false }); }
     if (GC.mode === 'draw') GC.setMode('nav');
     if (GC.closeInspector) GC.closeInspector();
     if (GC.closeCallout) GC.closeCallout(false);
     on = true; document.body.classList.add('plan-on');
     frame = document.createElement('div'); frame.id = 'plan-frame'; frame.innerHTML = '<span class="pf-lab"></span><i class="pf-n">N ↑</i>';
     bar = document.createElement('div'); bar.id = 'plan-bar'; bar.className = 'panel';
-    bar.innerHTML = '<div class="pb-row"><b class="pb-h">' + GC.icon('plan') + 'Plan sheet</b>' +
+    bar.innerHTML = '<div class="pb-row"><b class="pb-h">' + GC.icon('plan') + esc(flow ? flow.title : 'Plan sheet') + '</b>' +
       '<select id="pl-paper" aria-label="Paper">' + Object.keys(PAPER).map(function (k) { return '<option value="' + k + '">' + PAPER[k].label + ' landscape</option>'; }).join('') + '</select>' +
       '<select id="pl-scale" aria-label="Scale"><option value="0">Auto scale</option>' + SCALES.map(function (s) { return '<option value="' + s + '">' + scaleText(s) + '</option>'; }).join('') + '</select></div>' +
-      '<div class="pb-row"><span id="pl-now" class="pb-now"></span><button class="btn" data-a="cancel">Cancel</button><button class="btn primary" data-a="next">Next</button></div>';
+      '<div class="pb-row"><span id="pl-now" class="pb-now"></span><button class="btn" data-a="cancel">Cancel</button>' + (flow && flow.skip ? '<button class="btn" data-a="skip">' + esc(flow.skip) + '</button>' : '') + '<button class="btn primary" data-a="next">Next</button></div>';
     document.body.appendChild(frame); document.body.appendChild(bar);
     var ps = $('pl-paper'), sc = $('pl-scale');
     ps.value = st.paper; sc.value = String(st.scale || 0); if (sc.value !== String(st.scale || 0)) { st.scale = 0; sc.value = '0'; }
     ps.onchange = function () { st.paper = ps.value; save(); fitScale(); };
     sc.onchange = function () { st.scale = +sc.value; save(); fitScale(); };
-    bar.querySelector('[data-a=cancel]').onclick = stop;
-    bar.querySelector('[data-a=next]').onclick = details;
+    bar.querySelector('[data-a=cancel]').onclick = function () { var f = flow; stop(); if (f && f.cancel) f.cancel(); };
+    if (bar.querySelector('[data-a=skip]')) bar.querySelector('[data-a=skip]').onclick = function () { var f = flow; stop(); if (f.skipped) f.skipped(); };
+    bar.querySelector('[data-a=next]').onclick = function () {
+      if (!flow) { details(); return; }
+      layout(); var f = flow, s = cur; if (!s) return;
+      stop(); f.next({ paper: st.paper, scale: s.scale, lat: +s.ll.lat.toFixed(7), lon: +s.ll.lng.toFixed(7) });
+    };
     map.on('move zoom resize viewreset', queue); window.addEventListener('resize', queue);
     layout(); if (st.scale) fitScale();
   }
@@ -86,8 +95,16 @@
     if (!on) return;
     on = false; document.body.classList.remove('plan-on');
     map.off('move zoom resize viewreset', queue); window.removeEventListener('resize', queue);
-    if (frame) frame.remove(); if (bar) bar.remove(); frame = bar = null;
+    if (frame) frame.remove(); if (bar) bar.remove(); frame = bar = null; flow = null;
   }
+  /** What a sheet { paper, scale, lat, lon } covers on the ground: [[south, west], [north, east]]. */
+  function boundsOf(s) {
+    var pp = PAPER[s.paper] || PAPER.a3, fm = frameMM(pp), k = 1 / Math.cos(s.lat * D2R); // ground metres → mercator metres
+    var c = L.CRS.EPSG3857.project(L.latLng(s.lat, s.lon)), hw = fm.w / 1000 * s.scale / 2 * k, hh = fm.h / 1000 * s.scale / 2 * k;
+    var sw = L.CRS.EPSG3857.unproject(L.point(c.x - hw, c.y - hh)), ne = L.CRS.EPSG3857.unproject(L.point(c.x + hw, c.y + hh));
+    return L.latLngBounds(sw, ne);
+  }
+  function sheetLabel(s) { return scaleText(s.scale) + ' at ' + (PAPER[s.paper] || PAPER.a3).label; }
 
   function details() {
     layout(); var snap = cur; if (!snap) return;
@@ -202,12 +219,14 @@
       return GC.mapRender ? GC.mapRender.draw(ctx, { z: z, ox: ox, oy: oy, w: pxW, h: pxH, k: dpi / 110 }, { inkItem: inkItem }) : null;
     }).then(function (r) {
       lr = r || { drawn: [], missed: [] };
+      if (opt.overlay) opt.overlay(ctx, { z: z, ox: ox, oy: oy, w: pxW, h: pxH, k: dpi / 110, crs: crs }); // e.g. a permit's area, always drawn
       return opt.logo ? GC.pdf.logo().then(function (l) { logo = l; }, function () {}) : null;
     }).then(function () {
       return GC.pdf.canvasJpeg(cv, 0.88);
     }).then(function (bytes) {
       cv.width = cv.height = 1; // let the big canvas go
       var doc = sheet(opt, pp, fm, bytes, pxW, pxH, { z: z, ox: ox, oy: oy, crs: crs }, bg, lr, logo);
+      if (opt.doc) return { doc: doc, paper: pp.label, scale: scale, bg: bg, missed: lr.missed }; // a page added to another PDF
       var d = new Date(), ds = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
       var name = (opt.title.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Plan') + ' ' + pp.label + ' ' + scaleText(scale).replace(':', '-').replace(/,/g, '') + ' ' + ds + '.pdf';
       return { blob: doc.blob(opt.title), name: name, paper: pp.label, scale: scale, bg: bg, missed: lr.missed };
@@ -216,7 +235,7 @@
 
   // ---------- the sheet (PDF points, top-left origin) ----------
   function sheet(opt, pp, fm, bytes, pxW, pxH, v, bg, lr, logo) {
-    var P = GC.pdf, tw = P.textWidth, W = pp.w * MM, H = pp.h * MM, doc = new P.Doc(W, H); doc.page();
+    var P = GC.pdf, tw = P.textWidth, W = pp.w * MM, H = pp.h * MM, doc = opt.doc || new P.Doc(W, H); doc.page(W, H);
     var a3 = pp.label === 'A3', mx = pp.m * MM, my = pp.m * MM, fw = fm.w * MM, fh = fm.h * MM, ink = '#17201c', grey = '#5f6368';
     var ob = pp.m * 0.42 * MM; // the sheet border
     doc.rect(ob, ob, W - 2 * ob, H - 2 * ob, null, ink, 0.5);
@@ -327,5 +346,5 @@
     return doc;
   }
 
-  GC.plan = { start: start, stop: stop, build: build, isOn: function () { return on; }, SCALES: SCALES, basemap: basemap };
+  GC.plan = { start: start, stop: stop, build: build, boundsOf: boundsOf, sheetLabel: sheetLabel, isOn: function () { return on; }, SCALES: SCALES, basemap: basemap };
 })(window);

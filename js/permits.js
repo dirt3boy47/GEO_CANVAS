@@ -342,28 +342,58 @@
   /** Pick the kind of permit, then draw its area. */
   function create(type) {
     if (!GC.project) return;
-    if (type && TYPES[type]) { drawArea({ type: type }); return; }
-    GC.modal('<h2>New permit</h2><p class="sub">What is it for? Next you draw its area on the map, then fill in the details.</p><div class="pm-types">' +
+    if (type && TYPES[type]) { sheetStep({ type: type }); return; }
+    GC.modal('<h2>New permit</h2><p class="sub">What is it for? Next you frame its plan sheet (A3 or A4, at a scale), then draw its area inside it and fill in the details.</p><div class="pm-types">' +
       ORDER.map(function (k) { var T = TYPES[k]; return '<button class="pm-type" data-t="' + k + '" style="--c:' + (k === 'nogo' ? ST.nogo.c : '#1e63d6') + '"><b>' + esc(T.n) + '</b><small>' + esc(T.d) + '</small></button>'; }).join('') +
       '</div><div class="actions"><button class="btn" data-a="no">Cancel</button></div>', function (el, close) {
       el.querySelector('[data-a=no]').onclick = close;
-      [].forEach.call(el.querySelectorAll('[data-t]'), function (b) { b.onclick = function () { close(); drawArea({ type: b.getAttribute('data-t') }); }; });
+      [].forEach.call(el.querySelectorAll('[data-t]'), function (b) { b.onclick = function () { close(); sheetStep({ type: b.getAttribute('data-t') }); }; });
     });
   }
+  /** Step 1: frame the permit's plan sheet (paper and scale, like Share › Plan sheet), then Next draws the area.
+      Changing it later (from the form) goes back to the form. */
+  function sheetStep(draft, back) {
+    if (!GC.plan || !GC.plan.start) { drawArea(draft); return; }
+    var T = TYPES[draft.type];
+    if (!draft.sheet && draft.area) showOnMap({ area: draft.area });
+    GC.plan.start({ title: (back ? 'Plan sheet: ' : 'New ' + T.s.toLowerCase() + ' permit: ') + 'frame the plan', at: draft.sheet,
+      hint: 'Pick A3 or A4 and a scale, then pan and zoom so the frame covers the work. Next: ' + (back ? 'back to the permit.' : 'draw the permit area in it.'),
+      skip: back ? null : 'No plan sheet',
+      next: function (s) { draft.sheet = s; if (back) form(draft); else drawArea(draft); },
+      skipped: function () { delete draft.sheet; drawArea(draft); },
+      cancel: function () { if (back) form(draft); } });
+  }
+  var sheetRect = null;
+  function showSheet(s) {
+    hideSheet(); if (!s || !GC.plan || !GC.plan.boundsOf) return;
+    var b = GC.plan.boundsOf(s);
+    sheetRect = L.rectangle(b, { color: '#ffffff', weight: 2, dashArray: '8 6', fill: false, interactive: false }).addTo(map);
+    sheetRect.bindTooltip('Plan sheet · ' + GC.plan.sheetLabel(s), { permanent: true, direction: 'top', className: 'pm-sheet-tip', offset: [0, 0] });
+    if (!map.getBounds().contains(b)) map.fitBounds(b, { padding: [40, 40], animate: false });
+  }
+  /** Whether the permit area lies inside its plan sheet. */
+  function sheetHolds(d) {
+    if (!d.sheet || !GC.plan) return true;
+    var b = GC.plan.boundsOf(d.sheet);
+    return ring(d).every(function (c) { return b.contains([c[1], c[0]]); });
+  }
+  function hideSheet() { if (sheetRect) { map.removeLayer(sheetRect); sheetRect = null; } }
   /** draft: { type, id? (editing), values } — the area is drawn with the measure tool. */
   function drawArea(draft) {
     if (!GC.measure || !GC.measure.drawArea) return;
     var T = TYPES[draft.type];
+    showSheet(draft.sheet);
     GC.measure.drawArea({ title: 'Draw the ' + T.s.toLowerCase() + ' area', button: 'Use this area', coords: draft.area ? draft.area.coordinates[0].slice(0, -1) : null,
-      hint: 'Tap the corners of the ' + (draft.type === 'nogo' ? 'no-go zone' : 'permit area') + ' (or trace it with the Pencil), then Use this area.',
-      done: function (geom) { draft.area = geom; form(draft); },
-      cancel: function () { if (draft.id || draft.values) form(draft); } });
+      hint: 'Tap the corners of the ' + (draft.type === 'nogo' ? 'no-go zone' : 'permit area') + (draft.sheet ? ' inside the plan sheet frame' : '') + ' (or trace it with the Pencil), then Use this area.',
+      done: function (geom) { hideSheet(); draft.area = geom; form(draft); },
+      cancel: function () { hideSheet(); if (draft.id || draft.values) form(draft); } });
   }
   function form(draft) {
     var T = TYPES[draft.type], v = draft.values || {}, f = v.f || {}, editing = !!draft.id, now = Date.now();
     var from = v.from || now, to = v.to !== undefined ? v.to : defaultTo(draft.type, from), reval = v.revalidate != null ? v.revalidate : !!T.reval;
     var html = '<div class="pm pm-form"><h2>' + (editing ? 'Change ' + esc(v.no || 'permit') : 'New ' + esc(T.n.toLowerCase()) + (draft.type === 'nogo' ? '' : ' permit')) + '</h2>' +
-      '<p class="sub">Area ' + fmtArea(areaM2({ area: draft.area })) + ' · <button class="link" data-a="redraw">Redraw the area</button></p>' +
+      '<p class="sub">Area ' + fmtArea(areaM2({ area: draft.area })) + ' · <button class="link" data-a="redraw">Redraw the area</button><br>' +
+      (draft.sheet && GC.plan ? 'Plan sheet ' + esc(GC.plan.sheetLabel(draft.sheet)) + (sheetHolds(draft) ? '' : ' <b class="pm-warn">(the area goes outside it)</b>') + ' · <button class="link" data-a="resheet">Change the plan sheet</button>' : 'No plan sheet · <button class="link" data-a="resheet">Add a plan sheet</button>') + '</p>' +
       '<div class="pm-grid">' + COMMON.filter(function (c) { return draft.type !== 'nogo' || c.k === 'title'; }).map(function (c) { return fieldHtml(c, v[c.k]); }).join('') +
       fieldHtml({ k: 'from', n: draft.type === 'nogo' ? 'In force from' : 'Valid from', t: 'when' }, toInput(from)) +
       fieldHtml({ k: 'to', n: draft.type === 'nogo' ? 'Until (empty: until lifted)' : 'Valid until', t: 'when' }, toInput(to)) +
@@ -389,6 +419,7 @@
       paintClash();
       ['#pf-from', '#pf-to', '#pf-bydaDate', '#pf-byda'].forEach(function (s) { if (q(s)) q(s).addEventListener('change', paintClash); });
       q('[data-a=redraw]').onclick = function () { draft.values = Object.assign({}, v, read(), { no: v.no }); close(); drawArea(draft); };
+      q('[data-a=resheet]').onclick = function () { draft.values = Object.assign({}, v, read(), { no: v.no }); close(); sheetStep(draft, true); };
       q('[data-a=no]').onclick = close;
       q('[data-a=ok]').onclick = function () {
         var o = read(), err = '';
@@ -398,6 +429,7 @@
         if (err) { q('#pf-err').textContent = err; q('#pf-err').classList.add('fail'); return; }
         close();
         var cl = clashes({ id: draft.id, type: draft.type, area: draft.area, from: o.from, to: o.to, f: o.f });
+        if (draft.sheet) o.sheet = draft.sheet;
         if (editing) { saveEdit(draft, o); return; }
         var l = layer(), p = Object.assign({ id: Ink.uid(), no: number(draft.type), type: draft.type, area: draft.area, created: Date.now(), log: [] }, o);
         p = commit(l, p, ev('raise', { clashes: cl.length }));
@@ -412,6 +444,8 @@
     var changed = Object.keys(o).filter(function (k) { return JSON.stringify(o[k]) !== JSON.stringify(p[k]); });
     if (JSON.stringify(draft.area) !== JSON.stringify(p.area)) changed.push('area');
     if (!changed.length) { sheet(p.id); return; }
+    if (changed.length === 1 && changed[0] === 'sheet') re = false; // only the plan sheet's framing: no new approval
+    changed = changed.map(function (k) { return k === 'sheet' ? 'plan sheet' : k; });
     var go = function () {
       commit(x.l, p, ev('edit', { what: changed.join(', '), reapprove: re || undefined }), Object.assign({}, o, { area: draft.area }));
       if (re) GC.toast(p.no + ' changed: it needs approving again.', null, 5000);
@@ -507,6 +541,7 @@
     if (p.holder) r.push(['Holder', p.holder]); if (p.company) r.push(['Company / crew', p.company]);
     T.fields.forEach(function (f) { var v = p.f && p.f[f.k]; if (v == null || v === '' || (v.length === 0)) return; r.push([f.n, Array.isArray(v) ? v.join(', ') : String(v)]); });
     if (p.revalidate && p.type !== 'nogo') r.push(['Daily re-check', 'Yes']);
+    if (p.sheet && GC.plan) r.push(['Plan sheet', GC.plan.sheetLabel(p.sheet) + ' (last page of the PDF permit)']);
     var c = centre(p); if (c) r.push(['Centre', c.lat.toFixed(6) + ', ' + c.lng.toFixed(6)]);
     return r;
   }
@@ -549,7 +584,7 @@
     var x = find(id); if (!x) return;
     var p = x.p, T = TYPES[p.type] || TYPES.dig, back = function () { sheet(id); };
     var then = function (f) { return function (r) { if (!r) { back(); return; } var cur = find(id); if (!cur) return; f(r, cur.l, cur.p); back(); }; };
-    if (a === 'edit') { form({ type: p.type, id: p.id, area: p.area, values: p }); return; }
+    if (a === 'edit') { form({ type: p.type, id: p.id, area: p.area, sheet: p.sheet, values: p }); return; }
     if (a === 'approve') {
       var why = approveBlock(p); if (why) { GC.toast(why, 'err', 6000); return; }
       step({ title: 'Approve ' + p.no, sub: (team() ? '' : 'No team on this device, so you approve your own permits. ') + T.n + ' · ' + span(p), review: clashes(p), conditions: true, notes: 'Note (optional)', ok: 'Approve' })
@@ -682,6 +717,24 @@
       });
     });
   }
+  /** The permit's plan sheet (A3 or A4 landscape at its scale) as the PDF's last page, the permit area always outlined.
+      Resolves to a note about anything left off the plan, or ''. */
+  function planPage(doc, p, s) {
+    if (!p.sheet || !GC.plan || !GC.plan.build) return Promise.resolve('');
+    var T = TYPES[p.type] || TYPES.dig, raised = last(p, 'raise');
+    return GC.plan.build({ doc: doc, paper: p.sheet.paper, scale: p.sheet.scale, ll: L.latLng(p.sheet.lat, p.sheet.lon),
+      title: p.no + ' · ' + (p.title || T.n), notes: (T.n + (p.type === 'nogo' ? '' : ' permit') + ' · ' + s.n + ' · ' + span(p) + (p.scope ? '\n' + p.scope : '')).slice(0, 600),
+      by: p.holder || (raised && raised.by) || '', logo: true, grid: true, printText: true,
+      overlay: function (x, v) {
+        var R = ring(p); if (R.length < 3) return;
+        x.save(); x.beginPath();
+        R.forEach(function (c, i) { var q = v.crs.latLngToPoint(L.latLng(c[1], c[0]), v.z), X = q.x - v.ox, Y = q.y - v.oy; if (i) x.lineTo(X, Y); else x.moveTo(X, Y); });
+        x.closePath(); x.lineJoin = 'round';
+        x.lineWidth = 7 * v.k; x.strokeStyle = 'rgba(255,255,255,.9)'; x.stroke(); x.lineWidth = 3.5 * v.k; x.strokeStyle = s.c; x.stroke(); x.restore();
+      } }).then(function (r) {
+      return (r.missed || []).map(function (m) { return m.name + ' not drawn (' + m.why + ')'; }).join('; ');
+    });
+  }
   function pdf(id) {
     var x = find(id); if (!x || !GC.pdf) return;
     var p = x.p, T = TYPES[p.type] || TYPES.dig, s = status(p), log = sorted(p), D = GC.pdf, W = 595.28, H = 841.89, M = 36, cw = W - 2 * M;
@@ -755,6 +808,7 @@
         if (!ons.length) { y += 10; doc.text(M, y, 'Name', 7, false, grey); doc.text(M + 175, y, 'Company / role', 7, false, grey); doc.text(M + 315, y, 'Date / time', 7, false, grey); doc.text(M + 415, y, 'Signature', 7, false, grey); }
         need(20); y += 18; doc.linkText(M, y, 'Open this permit in GeoCanvas', 8.5, link);
         footer();
+        return planPage(doc, p, s).then(function (planMissed) {
         var blob = doc.blob(p.no + ' ' + (p.title || T.n));
         GC.busy(null);
         var name = (p.no + ' ' + (p.title || '')).trim().replace(/[\\/:*?"<>|]+/g, ' ') + '.pdf';
@@ -762,7 +816,9 @@
           el.querySelector('[data-a=back]').onclick = function () { close(); sheet(id); };
           el.querySelector('[data-a=save]').onclick = function () { GC.saveBlob(blob, name); close(); sheet(id); };
         });
+        if (planMissed) GC.toast('Plan sheet: ' + planMissed, 'warn', 8000);
         GC.permits._lastPdf = blob;
+        });
       });
     }).catch(function (e) { GC.busy(null); GC.toast('Could not make the PDF: ' + (e && e.message || e), 'err'); });
   }
