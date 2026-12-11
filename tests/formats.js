@@ -235,6 +235,13 @@ function dxf(E0, N0) {
     ok(cl && cl.p.stroke === '#e53935' && cl.p.model === 'Design' && cl.p['Start CH'] === 500 && near(cl.c[1][2], 642, 1e-6) && fence && fence.c[0].length === 3 && fence.p.model === 'Survey' && spots && near(spots.c[1][2], 641.5, 1e-6), dev + ': with their colour, model, chainage and levels');
     ok(/tin/.test(rep12), dev + ': a TIN in the file is reported as left out');
 
+    // ---- 12d Ascii, compressed (.12daz: a ZIP holding the .12da)
+    await p.evaluate(async x => { const z = new JSZip(); z.file('MOD-00001.12da', x); GC.importFiles([new File([await z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' })], 'zipped strings.12daz')]); }, twelve(E0, N0));
+    await pick(p, 7856, dev, 'a 12daz file');
+    await closeReport(p);
+    const tz = await layer(p, /^zipped strings/);
+    ok(tz && tz.format === '12d Ascii' && tz.feats.some(f => f.p.name === 'CL Road'), dev + ': a compressed 12d Ascii file (.12daz) imports its strings');
+
     // ---- GeoPackage
     const g64 = await gpkg(E0, N0);
     await p.evaluate(x => { const s = atob(x), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); GC.importFiles([new File([u], 'assets.gpkg')]); }, g64);
