@@ -8,7 +8,21 @@
   $('btn-import').onclick = function () { $('file-input').value = ''; $('file-input').click(); };
   $('file-input').onchange = function () { var f = Array.prototype.slice.call($('file-input').files); return f.length ? importFiles(f) : null; };
   document.addEventListener('dragover', function (e) { e.preventDefault(); });
-  document.addEventListener('drop', function (e) { e.preventDefault(); var f = Array.prototype.slice.call((e.dataTransfer && e.dataTransfer.files) || []); if (f.length) importFiles(f); });
+  document.addEventListener('drop', function (e) {
+    e.preventDefault();
+    var dt = e.dataTransfer, items = dt && dt.items ? Array.prototype.slice.call(dt.items) : [], ents = items.map(function (it) { return it.webkitGetAsEntry ? it.webkitGetAsEntry() : null; });
+    if (ents.some(function (x) { return x && x.isDirectory; })) { dropped(ents.filter(Boolean)).then(function (f) { if (f.length) importFiles(f); }); return; }
+    var f = Array.prototype.slice.call((dt && dt.files) || []); if (f.length) importFiles(f);
+  });
+  /** A dropped folder (e.g. an Esri .gdb): every file in it, each knowing its path in the folder (gcPath). */
+  function dropped(entries) {
+    var out = [], walk = function (en) {
+      if (en.isFile) return new Promise(function (res) { en.file(function (f) { try { f.gcPath = en.fullPath.replace(/^\//, ''); } catch (x) { /* read-only */ } out.push(f); res(); }, function () { res(); }); });
+      var rd = en.createReader(), all = [];
+      return new Promise(function (res) { (function more() { rd.readEntries(function (list) { if (!list.length) { Promise.all(all.map(walk)).then(res); return; } all = all.concat(Array.prototype.slice.call(list)); more(); }, function () { res(); }); })(); });
+    };
+    return Promise.all(entries.map(walk)).then(function () { return out.length > 2000 ? out.filter(function (f) { return !/\.(atx|spx|freelist|gdbindexes|horizon)$/i.test(f.name); }) : out; });
+  }
 
   function guessLabel(gj) {
     var f = (gj.features || [])[0]; if (!f || !f.properties) return null;

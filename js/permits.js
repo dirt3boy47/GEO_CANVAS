@@ -530,7 +530,7 @@
   function fieldHtml(f, v) {
     var id = 'pf-' + f.k; v = v == null ? '' : v;
     if (f.t === 'select') return '<label class="field">' + esc(f.n) + '<select id="' + id + '"><option value="">—</option>' + f.o.map(function (o) { return '<option' + (o === v ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') + '</select></label>';
-    if (f.t === 'multi') return '<div class="field">' + esc(f.n) + '<div class="pm-multi" id="' + id + '">' + f.o.map(function (o) { return '<label><input type="checkbox" value="' + esc(o) + '"' + ((v || []).indexOf(o) >= 0 ? ' checked' : '') + '> ' + esc(o) + '</label>'; }).join('') + '</div></div>';
+    if (f.t === 'multi') return '<div class="field pm-mf">' + esc(f.n) + '<div class="pm-multi" id="' + id + '">' + f.o.map(function (o) { return '<label><input type="checkbox" value="' + esc(o) + '"' + ((v || []).indexOf(o) >= 0 ? ' checked' : '') + '><span>' + esc(o) + '</span></label>'; }).join('') + '</div></div>';
     if (f.t === 'area') return '<label class="field">' + esc(f.n) + '<textarea id="' + id + '" rows="2">' + esc(v) + '</textarea></label>';
     var type = f.t === 'number' ? 'number' : f.t === 'date' ? 'date' : f.t === 'when' ? 'datetime-local' : 'text';
     return '<label class="field">' + esc(f.n) + '<input type="' + type + '" id="' + id + '" value="' + esc(v) + '"' + (f.ph ? ' placeholder="' + esc(f.ph) + '"' : '') + (type === 'number' ? ' step="0.1" min="0" inputmode="decimal"' : '') + '></label>';

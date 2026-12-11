@@ -5,7 +5,7 @@
 // sections show a line's own levels (design, inverts) against the ground, and lines that cross show their level there.
 //   node tests/formats.js [outDir]     (NODE_PATH=/opt/node-tools/node_modules; writes screenshots to outDir)
 const { chromium, devices } = require('playwright');
-const path = require('path');
+const path = require('path'), fs = require('fs');
 const serve = require('./serve');
 const initSqlJs = require('../vendor/sqljs/sql-wasm.js');
 let fails = 0;
@@ -264,6 +264,36 @@ function dxf(E0, N0) {
     ok(at0 === '2 assets' && at1 === '1 of 2 assets' && /SCV TYPE 1B/.test(atRow) && /Scour valve/.test(atRow) && /CH 0\+050\.0/.test(atRow) && at2 === '1 of 2 assets', dev + ': the asset table lists them with type and chainage, searches and filters by type (' + [at0, at1, at2, atRow].join(' / ') + ')');
     await p.click('.at-t tbody tr[data-i]');
     ok(await p.evaluate(() => !document.querySelector('.at')), dev + ': tapping a row closes the table and goes to the asset');
+
+    // ---- Esri File Geodatabases, zipped (two .gdb folders made by GDAL: points, 3D lines, polygons with a hole, curves, 2,500 rows)
+    const gdbZip = fs.readFileSync(path.join(__dirname, 'fixtures', 'geodatabases.zip')).toString('base64');
+    await p.evaluate(x => { const s = atob(x), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); GC.importFiles([new File([u], 'geodatabases.zip')]); }, gdbZip);
+    await p.waitForFunction(() => GC.project.layers.some(l => /^Many \(curves\)/.test(l.name)), null, { timeout: 30000 });
+    const repGdb = await closeReport(p);
+    const gv = await layer(p, /^Water_Valves \(sample\)/), gm = await layer(p, /^Water_Mains \(sample\)/), gl = await layer(p, /^Lots_GDA94/), gw = await layer(p, /^Survey_WGS84/), ga = await layer(p, /^Arcs/), gn = await layer(p, /^Many/);
+    const gve = gv ? await p.evaluate(c => Geo.fromWGS84(7856, c), gv.feats[1].c) : [0, 0];
+    ok(gv && gv.format === 'File geodatabase' && gv.crs === 7856 && gv.feats.length === 3 && gv.feats[1].p.VALVE === 'SCV TYPE 1B' && gv.feats[1].p.DIA === 600 && gv.feats[1].p.INSTALLED === '2025-01-15' && gv.feats[2].p.VALVE === null && near(gve[0], 395140, 0.001) && near(gve[1], 6958860, 0.001) && near(gv.feats[1].c[2], 639.5, 1e-6),
+      dev + ': a zipped .gdb: 3D valve points in GDA2020 MGA 56 with text, integer, date and empty attributes (' + (gv ? JSON.stringify(gv.feats[1].p) : 'none') + ')');
+    ok(gm && gm.feats[0].t === 'LineString' && gm.feats[0].c.length === 3 && near(gm.feats[0].c[1][2], 639.5, 1e-6) && gm.feats[1].t === 'MultiLineString' && gm.feats[1].p.OWNER === 'Seqwater', dev + ': 3D mains, one of them in two parts');
+    ok(gl && gl.crs === 28356 && gl.feats[0].t === 'Polygon' && gl.feats[0].c.length === 2 && gw && gw.crs === 4326, dev + ': a lot with a hole in GDA94 MGA 56 and a WGS84 point, each in its own coordinate system');
+    const arcMid = ga ? await p.evaluate(c => Geo.fromWGS84(7856, c[Math.floor(c.length / 2)]), ga.feats[0].c) : [0, 0];
+    ok(ga && ga.feats[0].c.length > 20 && near(arcMid[0], 395000, 0.6) && near(arcMid[1], 6958010, 0.05), dev + ': a true curve (circular arc) is drawn along its arc (' + arcMid.map(v => v.toFixed(2)) + ')');
+    ok(gn && gn.feats.length === 2500 && gn.feats[2499].p.NAME === 'P2499', dev + ': all 2,500 rows of a bigger table');
+    ok(/Tables without geometry not imported: Valve_Codes/.test(repGdb) && !/✗/.test(repGdb), dev + ': its table without geometry is reported, nothing fails');
+    // the same geodatabase's files selected one by one (no folder), and a layer re-read from its stored files
+    const loose = await p.evaluate(async x => {
+      const s = atob(x), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+      const z = await JSZip.loadAsync(u), files = [];
+      for (const n of Object.keys(z.files)) if (/^sample\.gdb\//.test(n) && !z.files[n].dir) files.push(new File([await z.files[n].async('uint8array')], n.replace(/^.*\//, '')));
+      const r1 = await Importers.importFiles(files);
+      const l = GC.project.layers.find(l => /^Water_Mains \(sample\)/.test(l.name)), recs = await Store.getFiles(GC.project.id, l.id);
+      const r2 = await Importers.importFiles(recs.map(rc => new File([rc.data], rc.name)));
+      const lone = await Importers.importFiles(files.filter(f => /a00000009/.test(f.name)));
+      return { names: r1.vectors.map(v => v.name), fails: r1.failures.length, stored: recs.map(rc => rc.name).sort().join(' '), again: r2.vectors.filter(v => v.part === l.part).map(v => v.geojson.features.length), lone: lone.failures.map(f => f.error).join(' ') };
+    }, gdbZip);
+    ok(loose.names.length === 4 && loose.names.indexOf('Water_Valves') >= 0 && !loose.fails, dev + ': selecting all the files inside the .gdb folder imports it too (' + loose.names.join(', ') + ')');
+    ok(loose.again[0] === 2 && /a00000001\.gdbtable/.test(loose.stored), dev + ': a geodatabase layer keeps its own table and the catalog, so it can be re-read (Change coordinate system) (' + loose.stored + ')');
+    ok(/catalog .*missing/.test(loose.lone), dev + ': one table on its own says the catalog is missing (' + loose.lone + ')');
 
     // ---- GeoPackage
     const g64 = await gpkg(E0, N0);

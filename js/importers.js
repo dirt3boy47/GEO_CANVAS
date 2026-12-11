@@ -332,13 +332,13 @@
     var r = { vectors: [], rasters: [], overlays: [], pending: [], failures: [], force: opts.forceCRS || null };
     var entries = []; // {name, buf, file}
     return Promise.all(Array.prototype.map.call(fileList, function (f) {
-      return readFile(f).then(function (buf) { entries.push({ name: f.name, buf: buf, blob: f }); }, function (e) { r.failures.push({ file: f.name, error: e.message }); });
+      return readFile(f).then(function (buf) { entries.push({ name: f.name, path: f.gcPath || f.webkitRelativePath || undefined, buf: buf, blob: f }); }, function (e) { r.failures.push({ file: f.name, error: e.message }); });
     })).then(function () {
       // Expand ZIP archives (not KMZ).
       return Promise.all(entries.filter(function (e) { return ext(e.name) === 'zip'; }).map(function (z) {
         return JSZip.loadAsync(z.buf).then(function (zip) {
           var inner = Object.keys(zip.files).filter(function (n) { return !zip.files[n].dir && !/__MACOSX|\/\._/.test(n); });
-          var supported = inner.filter(function (n) { return /\.(shp|shx|dbf|prj|cpg|kml|kmz|geojson|json|gpx|tif|tiff|xml|landxml|csv|12da|12daz|gpkg)$/i.test(n) && !/\.(shp|dbf|shx|prj|tif|tiff|aux|jpg|jpeg|png|jp2|ecw|sid|img|lyr|mxd|gpkg)\.xml$/i.test(n); });
+          var supported = inner.filter(function (n) { return /\.(shp|shx|dbf|prj|cpg|kml|kmz|geojson|json|gpx|tif|tiff|xml|landxml|csv|12da|12daz|gpkg|gdbtable|gdbtablx)$/i.test(n) && !/\.(shp|dbf|shx|prj|tif|tiff|aux|jpg|jpeg|png|jp2|ecw|sid|img|lyr|mxd|gpkg)\.xml$/i.test(n); });
           if (!supported.length) r.failures.push({ file: z.name, error: 'The ZIP contains no supported GIS files.' });
           return Promise.all(supported.map(function (n) { return zip.files[n].async('arraybuffer').then(function (buf) { entries.push({ name: n.replace(/^.*\//, ''), path: n, buf: buf, fromZip: z }); }); }));
         }, function () { r.failures.push({ file: z.name, error: 'The archive is damaged or is not a valid ZIP file.' }); });
@@ -390,8 +390,33 @@
           finish(r, nm, 'Shapefile', { type: 'FeatureCollection', features: feats }, declared, false, files, warnings);
         } catch (e) { r.failures.push({ file: g.shp.name, error: e.message }); }
       });
+      // File geodatabases: the .gdbtable and .gdbtablx files of each .gdb folder (zipped, selected or dropped), by folder.
+      var gdbs = {}, isGdb = function (e) { return /^(gdbtable|gdbtablx)$/.test(ext(e.name)); };
+      loose.filter(isGdb).forEach(function (e) { var k = (e.path || '').replace(/[^\/]*$/, '').toLowerCase(); (gdbs[k] = gdbs[k] || []).push(e); });
+      Object.keys(gdbs).forEach(function (k) {
+        var es = gdbs[k], map = {}, dir = (es[0].path || '').replace(/[^\/]*$/, '').replace(/[\/]+$/, ''), gname = dir.replace(/^.*[\/]/, '') || (es[0].fromZip ? base(es[0].fromZip.name) : 'File geodatabase');
+        es.forEach(function (e) { map[e.name.toLowerCase()] = e.buf; });
+        try {
+          if (!global.FileGDB) throw new Error('The geodatabase reader did not load.');
+          var g = FileGDB.read(map), cat = es.filter(function (e) { return /^a00000001\.gdbtabl[ex]$/i.test(e.name); });
+          if (!g.parts.length) throw new Error('The geodatabase has no feature classes GeoCanvas can read' + (g.skipped.length ? ' (' + g.skipped.join(', ') + ')' : '') + (g.tables.length ? '; it holds tables without geometry: ' + g.tables.join(', ') : '') + '.');
+          g.parts.forEach(function (pt, i) {
+            var pr = pt.wkt ? Geo.parsePrj(pt.wkt) : null, code = pr && pr.code && Geo.CRS[pr.code] ? pr.code : null, w = pt.warnings.slice();
+            if (pt.wkt && !code) w.push('Its coordinate system is not one GeoCanvas knows: choose it below.');
+            if (i === 0 && g.tables.length) w.push('Tables without geometry not imported: ' + g.tables.join(', ') + '.');
+            if (i === 0 && g.skipped.length) w.push('Not imported: ' + g.skipped.join(', ') + '.');
+            // its own files first (one coordinate system question per feature class), then the catalog, to re-read it later
+            var own = es.filter(function (e) { return e.name.toLowerCase().indexOf(pt.file + '.') === 0; }).concat(cat);
+            var files = own.map(function (e) { return { name: e.name, blob: e.fromZip ? null : e.blob, buf: e.buf }; });
+            finish(r, g.parts.length > 1 && gname !== 'File geodatabase' ? pt.name + ' (' + gname.replace(/\.gdb$/i, '') + ')' : pt.name, 'File geodatabase', pt.geojson, code, false, files, w, { part: pt.part });
+          });
+        } catch (err) { r.failures.push({ file: gname, error: err.message }); }
+      });
+      var gdbSide = Object.keys(gdbs).length ? /^(atx|freelist|gdbindexes|spx|horizon|lock|cdf|fpl|)$/ : null;
       loose.forEach(function (e) {
-        var x = ext(e.name), nm = base(e.name), files = [{ name: e.name, blob: e.fromZip ? null : e.blob, buf: e.buf }];
+        var x = ext(e.name);
+        if (isGdb(e) || (gdbSide && (gdbSide.test(x) || /^(gdb|timestamps)$/i.test(e.name)))) return; // read above with its geodatabase
+        var nm = base(e.name), files = [{ name: e.name, blob: e.fromZip ? null : e.blob, buf: e.buf }];
         try {
           if (x === 'kml') kmlToResult(r, nm, 'KML', text(e.buf), files, null);
           else if (x === 'kmz') tasks.push(JSZip.loadAsync(e.buf).then(function (zip) {
@@ -431,7 +456,7 @@
               parts.forEach(function (pt) { finish(r, parts.length > 1 ? pt.name + ' (' + nm + ')' : pt.name, 'GeoPackage', pt.geojson, pt.epsg && Geo.CRS[pt.epsg] ? pt.epsg : null, false, files, pt.warnings.concat(pt.epsg && !Geo.CRS[pt.epsg] ? ['Its coordinate system (EPSG:' + pt.epsg + ') is not one GeoCanvas knows: choose it below.'] : []), { part: pt.part }); });
             }).catch(function (err) { r.failures.push({ file: e.name, error: /not a database|file is not/i.test(err.message) ? 'The GeoPackage is damaged or is not a SQLite file.' : err.message }); }));
           } else if (!/^(shp|shx|dbf|prj|cpg)$/.test(x)) {
-            r.failures.push({ file: e.name, error: 'Unsupported file type (.' + x + '). GeoCanvas imports KML, KMZ, shapefiles, GeoJSON, GPX, GeoTIFF, GeoPackage, LandXML, 12d Ascii (.12da/.12daz), CSV survey points, DXF, PDF and ZIP files containing them.' });
+            r.failures.push({ file: e.name, error: 'Unsupported file type (.' + x + '). GeoCanvas imports KML, KMZ, shapefiles, GeoJSON, GPX, GeoTIFF, GeoPackage, LandXML, 12d Ascii (.12da/.12daz), File geodatabases (.gdb), CSV survey points, DXF, PDF and ZIP files containing them.' });
           }
         } catch (err) {
           r.failures.push({ file: e.name, error: err instanceof SyntaxError ? 'The file is not valid ' + (x === 'gpx' ? 'GPX' : 'JSON') + '.' : err.message });
