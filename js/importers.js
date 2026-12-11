@@ -62,9 +62,9 @@
       r.vectors.push(Object.assign({ name: name, format: format, geojson: (declared === 4326 || declared === 7844) ? raw : project(raw, declared), crs: declared, warnings: warnings, files: files }, extra));
     } else if (looksGeographic(b)) {
       if (!formatDefaultWGS84) warnings.unshift('No coordinate system (.prj) was supplied. The coordinates look like latitude/longitude and were treated as WGS84 — use “Change coordinate system” if the layer is misplaced.');
-      r.vectors.push({ name: name, format: format, geojson: raw, crs: 4326, assumed: !formatDefaultWGS84, warnings: warnings, files: files });
+      r.vectors.push(Object.assign({ name: name, format: format, geojson: raw, crs: 4326, assumed: !formatDefaultWGS84, warnings: warnings, files: files }, extra));
     } else {
-      r.pending.push({ name: name, format: format, raw: raw, files: files, warnings: warnings, suggestions: Geo.pickerOptions(zoneHint(name)),
+      r.pending.push({ name: name, format: format, raw: raw, files: files, warnings: warnings, extra: extra, suggestions: Geo.pickerOptions(zoneHint(name)),
         explanation: name + ' has projected coordinates (x ' + Math.round(b[0]) + '…' + Math.round(b[2]) + ', y ' + Math.round(b[1]) + '…' + Math.round(b[3]) + ') but no coordinate system information. Choose the system it was made in (around Toowoomba this is usually MGA zone 56).' });
     }
   }
@@ -329,7 +329,7 @@
       return Promise.all(entries.filter(function (e) { return ext(e.name) === 'zip'; }).map(function (z) {
         return JSZip.loadAsync(z.buf).then(function (zip) {
           var inner = Object.keys(zip.files).filter(function (n) { return !zip.files[n].dir && !/__MACOSX|\/\._/.test(n); });
-          var supported = inner.filter(function (n) { return /\.(shp|shx|dbf|prj|cpg|kml|kmz|geojson|json|gpx|tif|tiff)$/i.test(n); });
+          var supported = inner.filter(function (n) { return /\.(shp|shx|dbf|prj|cpg|kml|kmz|geojson|json|gpx|tif|tiff|xml|landxml|csv|12da|gpkg)$/i.test(n) && !/\.(shp|dbf|shx|prj|tif|tiff|aux|jpg|jpeg|png|jp2|ecw|sid|img|lyr|mxd|gpkg)\.xml$/i.test(n); });
           if (!supported.length) r.failures.push({ file: z.name, error: 'The ZIP contains no supported GIS files.' });
           return Promise.all(supported.map(function (n) { return zip.files[n].async('arraybuffer').then(function (buf) { entries.push({ name: n.replace(/^.*\//, ''), path: n, buf: buf, fromZip: z }); }); }));
         }, function () { r.failures.push({ file: z.name, error: 'The archive is damaged or is not a valid ZIP file.' }); });
@@ -383,8 +383,25 @@
             finish(r, title ? title.textContent : nm, 'GPX', gfc, 4326, true, files, []);
           } else if (x === 'tif' || x === 'tiff') {
             tasks.push(geotiff(r, nm, e.buf, files, opts.maxRaster || 3000).catch(function (err) { r.failures.push({ file: e.name, error: err.message || String(err) }); }));
+          } else if ((x === 'xml' || x === 'landxml') && global.Formats) {
+            if (/\.(shp|dbf|shx|prj|tif|tiff|aux|jpg|jpeg|png|jp2|ecw|sid|img|lyr|mxd|gpkg)\.xml$/i.test(e.name)) return; // a shapefile's or raster's metadata (.shp.xml, .aux.xml): nothing to draw
+            if (e.fromZip && !/<LandXML[\s>]/.test(text(e.buf.slice(0, 4096)))) return; // other XML in an archive
+            var lx = Formats.landxml(text(e.buf), nm), lcode = (opts.lxCRS && opts.lxCRS[e.name]) || (lx.epsg && Geo.CRS[lx.epsg] ? lx.epsg : null);
+            if (lcode === -1) return; // the coordinate system question for its surfaces was cancelled
+            if (!lx.parts.length && !lx.surfaces) throw new Error('The LandXML has no surfaces, alignments, pipe networks, feature lines or points.');
+            lx.parts.forEach(function (pt) { finish(r, pt.name, 'LandXML', pt.geojson, lcode, false, files, pt.warnings, { part: pt.part, label: pt.label }); });
+          } else if ((x === 'csv' || x === 'txt') && global.Formats) {
+            var cp = Formats.csvPoints(text(e.buf));
+            finish(r, nm, x === 'csv' ? 'CSV points' : 'Text points', cp.geojson, cp.geographic ? 4326 : null, cp.geographic, files, cp.warnings, { label: cp.label });
+          } else if (x === '12da' && global.Formats) {
+            var td = Formats.twelveDA(text(e.buf));
+            finish(r, nm, '12d Ascii', td.geojson, null, false, files, td.warnings, { label: 'name' });
+          } else if (x === 'gpkg' && global.Formats) {
+            tasks.push(Formats.geopackage(e.buf).then(function (parts) {
+              parts.forEach(function (pt) { finish(r, parts.length > 1 ? pt.name + ' (' + nm + ')' : pt.name, 'GeoPackage', pt.geojson, pt.epsg && Geo.CRS[pt.epsg] ? pt.epsg : null, false, files, pt.warnings.concat(pt.epsg && !Geo.CRS[pt.epsg] ? ['Its coordinate system (EPSG:' + pt.epsg + ') is not one GeoCanvas knows: choose it below.'] : []), { part: pt.part }); });
+            }).catch(function (err) { r.failures.push({ file: e.name, error: /not a database|file is not/i.test(err.message) ? 'The GeoPackage is damaged or is not a SQLite file.' : err.message }); }));
           } else if (!/^(shp|shx|dbf|prj|cpg)$/.test(x)) {
-            r.failures.push({ file: e.name, error: 'Unsupported file type (.' + x + '). GeoCanvas imports KML, KMZ, shapefiles, GeoJSON, GPX, GeoTIFF and ZIP files containing them.' });
+            r.failures.push({ file: e.name, error: 'Unsupported file type (.' + x + '). GeoCanvas imports KML, KMZ, shapefiles, GeoJSON, GPX, GeoTIFF, GeoPackage, LandXML, 12d Ascii (.12da), CSV survey points, DXF, PDF and ZIP files containing them.' });
           }
         } catch (err) {
           r.failures.push({ file: e.name, error: err instanceof SyntaxError ? 'The file is not valid ' + (x === 'gpx' ? 'GPX' : 'JSON') + '.' : err.message });
@@ -397,7 +414,7 @@
   /** Completes a pending dataset with the CRS chosen by the user. */
   function resolvePending(p, code) {
     if (p.raster) return { rasters: [warpRaster(p.raster, code, p.name, p.files)] };
-    return { vectors: [{ name: p.name, format: p.format, geojson: project(p.raw, code), crs: code, chosen: true, warnings: p.warnings, files: p.files }] };
+    return { vectors: [Object.assign({ name: p.name, format: p.format, geojson: project(p.raw, code), crs: code, chosen: true, warnings: p.warnings, files: p.files }, p.extra)] };
   }
 
   global.Importers = { importFiles: importFiles, resolvePending: resolvePending, warpRaster: warpRaster, relief: relief, project: project, bounds: bounds, eachCoord: eachCoord, KML_INTERNAL: KML_INTERNAL };

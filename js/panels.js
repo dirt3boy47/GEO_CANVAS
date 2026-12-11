@@ -26,7 +26,8 @@
   GC.storeSources = storeSources;
   function addVector(v) {
     var l = { id: Ink.uid(), name: v.name, kind: 'vector', visible: true, opacity: 1, locked: true, geojson: v.geojson, crs: v.crs, assumed: !!v.assumed, format: v.format,
-      warnings: v.warnings || [], style: { color: GC.nextLayerColor(), width: 2, fillOpacity: 0.2, useFileStyle: true }, labelField: v.geojson.features.length <= 300 ? guessLabel(v.geojson) : null, created: Date.now() };
+      warnings: v.warnings || [], style: { color: GC.nextLayerColor(), width: 2, fillOpacity: 0.2, useFileStyle: true }, labelField: v.geojson.features.length <= 300 ? v.label || guessLabel(v.geojson) : null, created: Date.now() };
+    if (v.part) l.part = v.part; // one of several layers read from the same file (LandXML, GeoPackage)
     if (v.kml) { // Google Earth structure: folder tree, per-placemark visibility, balloons
       l.tree = v.tree; l.hiddenFeats = v.hiddenFeats || {};
       if (v.balloons) { l.balloons = v.balloons; l.featBalloon = v.featBalloon; }
@@ -76,12 +77,13 @@
   };
 
   function importFiles(files, opts) {
-    // LandXML: surfaces become terrain layers (js/terrain.js), one file at a time.
-    var lxs = GC.terrain ? files.filter(GC.terrain.isLandXML) : [];
+    // LandXML: surfaces become terrain layers (js/terrain.js), one file at a time; then its alignments, pipe networks,
+    // feature lines and points are read like any other file (js/formats.js), in the coordinate system chosen for its surfaces.
+    var lxs = GC.terrain && !(opts && opts.lxDone) ? files.filter(GC.terrain.isLandXML) : [];
     if (lxs.length) {
-      var others = files.filter(function (f) { return lxs.indexOf(f) < 0; });
-      return lxs.reduce(function (chain, f) { return chain.then(function () { return GC.terrain.importLandXML(f); }); }, Promise.resolve())
-        .then(function () { return others.length ? importFiles(others, opts) : null; });
+      var codes = {}, surf = [];
+      return lxs.reduce(function (chain, f) { return chain.then(function () { return GC.terrain.importLandXML(f, { quiet: true }).then(function (res) { if (res.code) codes[f.name] = res.code; if (res.cancelled) codes[f.name] = -1; surf = surf.concat(res.made); }); }); }, Promise.resolve())
+        .then(function () { return importFiles(files, Object.assign({}, opts || {}, { lxDone: true, lxCRS: codes, surfaces: surf })); });
     }
     // DXF drawings become reference layers (js/cad.js), one at a time.
     var dxfs = GC.cad ? files.filter(function (f) { return /\.dxf$/i.test(f.name); }) : [];
@@ -111,7 +113,7 @@
       if (!files.length) return Promise.resolve();
     }
     GC.busy('Reading ' + files.length + (files.length === 1 ? ' file' : ' files') + '…');
-    var added = [], report = { failures: [], warnings: [], skipped: [] };
+    var added = (opts && opts.surfaces || []).slice(), report = { failures: [], warnings: [], skipped: [] }, chosen = {};
     return new Promise(function (r) { setTimeout(r, 30); }).then(function () {
       return Importers.importFiles(files, Object.assign({ maxRaster: 3000 }, opts || {}));
     }).then(function (r) {
@@ -125,11 +127,14 @@
         // Datasets with projected coordinates and no CRS: ask, one at a time.
         return r.pending.reduce(function (chain, p) {
           return chain.then(function () {
-            return GC.pickCRS('Which coordinate system?', p.explanation, p.suggestions).then(function (code) {
+            var src = p.files && p.files[0] ? p.files[0].name : p.name; // several layers from one file: ask once
+            return (chosen[src] ? Promise.resolve(chosen[src]) : GC.pickCRS('Which coordinate system?', p.explanation, p.suggestions)).then(function (code) {
+              if (code) chosen[src] = code;
               if (!code) { report.skipped.push(p.name); return; }
               GC.busy('Converting ' + p.name + '…');
               try {
                 var res = Importers.resolvePending(p, code);
+                (res.vectors || []).forEach(function (v) { if (v.warnings && v.warnings.length) report.warnings.push({ name: v.name, w: v.warnings }); });
                 return Promise.all((res.vectors || []).map(addVector).concat((res.rasters || []).map(addRaster))).then(function (ls) { added = added.concat(ls); GC.busy(null); });
               } catch (e) { GC.busy(null); report.failures.push({ file: p.name, error: e.message }); }
             });
@@ -144,7 +149,7 @@
         if (document.body.classList.contains('no-sidebar')) document.body.classList.remove('no-sidebar');
       }
       if (report.failures.length || report.warnings.length || report.skipped.length) showReport(added, report);
-      else if (added.length) GC.toast('Imported ' + added.map(function (l) { return '“' + l.name + '”'; }).join(', ') + '.');
+      else if (added.length) GC.toast('Imported ' + added.map(function (l) { return '“' + l.name + '”'; }).join(', ') + (added.some(function (l) { return l.dem; }) ? ': tap a terrain layer for ground levels, or any line › More › Long section.' : added.some(function (l) { return l.part || /LandXML|12d/.test(l.format || ''); }) ? '. Tap a line › More › Long section for its levels.' : '.'), 'ok', 7000);
       GC.saveNow();
     }).catch(function (e) { GC.busy(null); GC.toast('Import failed: ' + e.message, 'err'); });
   }
@@ -170,7 +175,8 @@
         return Importers.importFiles(files, { forceCRS: code });
       }).then(function (r) {
         GC.busy(null);
-        var v = r.vectors[0], src = r.pending.length ? r.pending[0].raw : null;
+        var mine = function (x) { return !l.part || (x.extra ? x.extra.part : x.part) === l.part; };
+        var v = r.vectors.filter(mine)[0], pe = r.pending.filter(mine)[0], src = pe ? pe.raw : null;
         if (!v && !src) throw new Error((r.failures[0] && r.failures[0].error) || 'The file could not be re-read.');
         v = src ? { geojson: Importers.project(src, code) } : { geojson: v.crs === code ? v.geojson : Importers.project(v.geojson, code) };
         l.geojson = v.geojson; l.crs = code; l.assumed = false; l.warnings = (l.warnings || []).filter(function (w) { return !/treated as WGS84|No coordinate system/.test(w); });
@@ -198,9 +204,9 @@
     return rows;
   }
   /** "Long section" in a line's More (js/section.js). */
-  function sectionItem(name, g) {
+  function sectionItem(name, g, props) {
     if (!GC.section || !g || !/LineString/.test(g.type)) return [];
-    return [{ label: 'Long section', fn: function () { GC.closeInspector(); GC.section.forLine(name, g); } }];
+    return [{ label: 'Long section', fn: function () { GC.closeInspector(); GC.section.forLine(name, g, props); } }];
   }
   /** Finds what was tapped, honouring the layer order (canvases do not take pointer events). */
   GC.pickAt = function (e) {
@@ -359,7 +365,7 @@
       photos: idx < 0 ? null : { refs: refs, onChange: function (left) { l.featPhotos = l.featPhotos || {}; if (left.length) l.featPhotos[idx] = left; else delete l.featPhotos[idx]; GC.markDirty(l.id); GC.refreshLayers(); } },
       note: idx < 0 ? null : { text: (l.featNotes && l.featNotes[idx]) || '', save: function (t) { l.featNotes = l.featNotes || {}; if (t) l.featNotes[idx] = t; else delete l.featNotes[idx]; GC.markDirty(l.id); } },
       more: [{ label: 'Hide this feature', fn: function () { GC.closeInspector(); l.hiddenFeats = l.hiddenFeats || {}; l.hiddenFeats[idx] = 1; GC.renderLayer(l); GC.markDirty(l.id); GC.refreshLayers(); } }].concat(GC.parcels && f.geometry && /LineString/.test(f.geometry.type) ? [{ label: 'Parcels along this line', fn: function () { GC.closeInspector(); GC.parcels.forLine(name, f.geometry); } }] : [])
-        .concat(sectionItem(name, f.geometry)),
+        .concat(sectionItem(name, f.geometry, f.properties)),
       onClose: function () { if (GC.selFeat && GC.selFeat.lid === l.id && GC.selFeat.idx === idx) GC.selFeat = null; if (row) row.classList.remove('sel'); }
     });
     if (html) resolveKmz(l, html).then(function (h) { body.querySelector('.gb-html').appendChild(htmlFrame(h, maxW, c.refit)); });

@@ -70,7 +70,7 @@
 
   /** Turns parsed entities into world-coordinate polylines and texts (drawing units). */
   function geometry(d) {
-    var lines = [], texts = [], fills = [], skipped = {}, vcount = 0, truncated = false, curLayer = '0'; // the DXF layer of the entity being drawn
+    var lines = [], texts = [], fills = [], skipped = {}, vcount = 0, truncated = false, curLayer = '0', curDepth = 0; // the DXF layer of the entity being drawn
     var layerOf = function (e, ctx) { var l = g(e, 8) || '0'; return l === '0' && ctx.layer ? ctx.layer : l; };
     var colorOf = function (e, ctx, layer) {
       var tc = g(e, 420); if (tc != null) return trueColor(+tc);
@@ -80,13 +80,19 @@
       return (d.layers[layer] && d.layers[layer].color) || ctx.layerColor || '#ffffff'; // BYLAYER
     };
     var hidden = function (layer) { var l = d.layers[layer]; return l && (l.off || l.frozen); };
-    var poly = function (m, pts, color, closed) {
+    /** z: the line's level(s): a number, or one per point (only kept outside blocks, and only when not all 0) */
+    var poly = function (m, pts, color, closed, z) {
       if (truncated || pts.length < 2) return;
-      var a = [];
+      var a = [], zz = null;
       pts.forEach(function (p) { a.push(m[0] * p[0] + m[2] * p[1] + m[4], m[1] * p[0] + m[3] * p[1] + m[5]); });
+      if (z != null && curDepth === 0) {
+        zz = typeof z === 'number' ? pts.map(function () { return z; }) : z.length === pts.length ? z.slice() : null;
+        if (zz && !zz.some(function (v) { return v && isFinite(v) && Math.abs(v) < 1e5; })) zz = null;
+        if (zz && closed) zz.push(zz[0]);
+      }
       if (closed) a.push(a[0], a[1]);
       vcount += a.length / 2; if (vcount > MAX_VERTICES) { truncated = true; return; }
-      lines.push({ c: color, p: a, ly: curLayer });
+      lines.push(zz ? { c: color, p: a, ly: curLayer, z: zz } : { c: color, p: a, ly: curLayer });
     };
     /** A filled area (hatch, MPOLYGON): rings of points, drawn even-odd. solid: a solid fill (else a pattern, shown as a tint). */
     var fill = function (m, rings, color, solid) {
@@ -191,23 +197,24 @@
         var e = ents[k], t = e.type;
         if (g(e, 67) === '1') continue; // paper space
         var layer = layerOf(e, ctx); if (hidden(layer)) continue;
-        curLayer = layer;
+        curLayer = layer; curDepth = depth;
         var color = colorOf(e, ctx, layer), mo = mul(m, ocs(e));
         switch (t) {
-          case 'LINE': poly(m, [[num(e, 10), num(e, 20)], [num(e, 11), num(e, 21)]], color); break;
+          case 'LINE': poly(m, [[num(e, 10), num(e, 20)], [num(e, 11), num(e, 21)]], color, false, [num(e, 30), num(e, 31)]); break;
           case 'LWPOLYLINE': {
             var v = [], cur = null;
             e.codes.forEach(function (c) { if (c[0] === 10) { cur = [parseFloat(c[1]), 0, 0]; v.push(cur); } else if (c[0] === 20 && cur) cur[1] = parseFloat(c[1]); else if (c[0] === 42 && cur) cur[2] = parseFloat(c[1]); });
             v.closed = (parseInt(g(e, 70), 10) & 1) === 1;
-            poly(mo, bulgePts(v), color, v.closed); break;
+            poly(mo, bulgePts(v), color, v.closed, num(e, 38)); break;
           }
           case 'POLYLINE': {
             var fl = parseInt(g(e, 70), 10) || 0; if (fl & (16 | 64)) { skipped['mesh'] = (skipped['mesh'] || 0) + 1; break; }
             var vs = (e.vertices || []).filter(function (x) { return !((parseInt(g(x, 70), 10) || 0) & 128); }).map(function (x) { return [num(x, 10), num(x, 20), num(x, 42)]; });
             vs.closed = (fl & 1) === 1;
-            poly(fl & 8 ? m : mo, bulgePts(vs), color, vs.closed); break;
+            var vz = fl & 8 ? (e.vertices || []).filter(function (x) { return !((parseInt(g(x, 70), 10) || 0) & 128); }).map(function (x) { return num(x, 30); }) : num(e, 30);
+            poly(fl & 8 ? m : mo, bulgePts(vs), color, vs.closed, vz); break;
           }
-          case 'ARC': poly(mo, arcPts(num(e, 10), num(e, 20), num(e, 40), num(e, 50) * Math.PI / 180, num(e, 51) * Math.PI / 180), color); break;
+          case 'ARC': poly(mo, arcPts(num(e, 10), num(e, 20), num(e, 40), num(e, 50) * Math.PI / 180, num(e, 51) * Math.PI / 180), color, false, num(e, 30)); break;
           case 'CIRCLE': poly(mo, arcPts(num(e, 10), num(e, 20), num(e, 40), 0, 2 * Math.PI), color); break;
           case 'ELLIPSE': {
             var cx = num(e, 10), cy = num(e, 20), mx = num(e, 11), my = num(e, 21), ra = num(e, 40, 1), p0 = num(e, 41, 0), p1 = num(e, 42, 2 * Math.PI), pts = [];
@@ -341,6 +348,15 @@
       var d = new Dec(cad.data), rd = function (n) { var a = new Float64Array(n * 2); for (var k = 0; k < n; k++) { d.x += d.s(); d.y += d.s(); a[2 * k] = d.x / 1e7; a[2 * k + 1] = d.y / 1e7; } return a; };
       var st = cad.styles, sty = function (k) { return st ? { c: st[k][0], ly: st[k][1] } : { c: k, ly: -1 }; }; // v3 keeps the DXF layer
       for (var li = 0; li < (cad.n || 0); li++) { var s0 = sty(d.u()), n = d.u(); out.lines.push({ c: s0.c, ly: s0.ly, p: rd(n) }); }
+      if (cad.zData) { // levels: z (Float64Array, one per point) on the lines that have them
+        var dz = new Dec(cad.zData);
+        for (li = 0; li < out.lines.length && dz.more(); li++) {
+          if (!dz.u()) continue;
+          var ln = out.lines[li], np = ln.p.length / 2, za = new Float64Array(np), q = 0;
+          for (var zi = 0; zi < np; zi++) { q += dz.s(); za[zi] = q / 1000; }
+          ln.z = za;
+        }
+      }
       d = new Dec(cad.fillData); // fills: their own stream
       for (var fi = 0; fi < (cad.nf || 0); fi++) { var s1 = sty(d.u()), fs = d.u(), nr = d.u(), rs = []; for (var ri = 0; ri < nr; ri++) rs.push(rd(d.u())); out.fills.push({ c: s1.c, ly: s1.ly, s: !!fs, r: rs }); }
     } else (cad.lines || []).forEach(function (a) { out.lines.push({ c: a[0], ly: -1, p: Float64Array.from(a.slice(1)) }); });
@@ -354,16 +370,22 @@
     var layers = [], li = {}, lcount = [], lidx = function (n) { n = n || '0'; if (!(n in li)) { li[n] = layers.length; layers.push(n); lcount.push(0); } lcount[li[n]]++; return li[n]; };
     var styles = [], si = {}, sidx = function (c, ly) { var a = cidx(c), b = lidx(ly), k = a + ':' + b; if (!(k in si)) { si[k] = styles.length; styles.push([a, b]); } return si[k]; };
     var r7 = function (v) { return Math.round(v * 1e7) / 1e7; }, bb = L.latLngBounds([]);
-    var le = new Enc(), fe = new Enc();
+    var le = new Enc(), fe = new Enc(), ze = new Enc(), hasZ = false;
     var put = function (enc, p) { enc.u(p.length / 2); for (var k = 0; k < p.length; k += 2) { var ll = toLL(p[k], p[k + 1]); enc.pt(ll[0], ll[1]); bb.extend([ll[1], ll[0]]); } };
     geo.lines.forEach(function (l) { le.u(sidx(l.c, l.ly)); put(le, l.p); });
+    // levels (3D polylines, lines, elevations): their own stream, per line 0 (none) or 1 then the levels in mm, each from the last
+    geo.lines.forEach(function (l) {
+      if (!l.z) { ze.u(0); return; }
+      hasZ = true; ze.u(1); var prev = 0;
+      l.z.forEach(function (v) { var q = isFinite(v) ? Math.round(v * 1000) : 0; ze.s(q - prev); prev = q; });
+    });
     (geo.fills || []).forEach(function (f) { fe.u(sidx(f.c, f.ly)); fe.u(f.s ? 1 : 0); fe.u(f.r.length); f.r.forEach(function (p) { put(fe, p); }); });
     var texts = geo.texts.map(function (t) { var ll = toLL(t.x, t.y); bb.extend([ll[1], ll[0]]); return [cidx(t.c), r7(ll[0]), r7(ll[1]), Math.round(t.h * unit * 1000) / 1000, Math.round(t.r * 10) / 10, t.ax, t.ay, t.s, lidx(t.ly)]; });
     if (!bb.isValid()) throw new Error('The drawing has no linework in model space.');
     var lcol = geo.layerColors || {};
     return { id: Ink.uid(), name: name, kind: 'cad', visible: true, opacity: 1, locked: true, format: 'DXF', showText: true,
       cad: { v: 3, colors: colors, styles: styles, layers: layers, layerColors: layers.map(function (n) { return lcol[n] || '#ffffff'; }), layerCounts: lcount,
-        n: geo.lines.length, data: le.str(), nf: (geo.fills || []).length, fillData: fe.str(), points: geo.points, texts: texts },
+        n: geo.lines.length, data: le.str(), nf: (geo.fills || []).length, fillData: fe.str(), points: geo.points, texts: texts, zData: hasZ ? ze.str() : undefined },
       bounds: [[bb.getSouth(), bb.getWest()], [bb.getNorth(), bb.getEast()]], warnings: [], created: Date.now() };
   }
   /** Local-coordinate drawings become an image, placed with the georeferencer like any plan. */

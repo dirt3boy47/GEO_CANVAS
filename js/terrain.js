@@ -214,6 +214,18 @@
     var bb = [Infinity, Infinity, -Infinity, -Infinity]; d.pts.forEach(function (p) { bb[0] = Math.min(bb[0], p[0]); bb[1] = Math.min(bb[1], p[1]); bb[2] = Math.max(bb[2], p[0]); bb[3] = Math.max(bb[3], p[1]); });
     var ls = layers().filter(function (l) { var b = l.bounds; return !(Math.max(b[0][1], b[1][1]) < bb[0] || Math.min(b[0][1], b[1][1]) > bb[2] || Math.max(b[0][0], b[1][0]) < bb[1] || Math.min(b[0][0], b[1][0]) > bb[3]); });
     var got = [];
+    // the line's own levels (a design alignment, pipe inverts, a 3D string or polyline): first, so the ground is compared with it
+    var zs = coords.map(function (p) { return p.length > 2 && isFinite(p[2]) ? +p[2] : NaN; }), nz = zs.filter(function (z) { return z === z; });
+    if (opt.design !== false && nz.length >= 2 && nz.some(function (z) { return z !== 0; })) {
+      var vc = [0]; for (var i = 1; i < coords.length; i++) vc.push(vc[i - 1] + Geo.geodesic(coords[i - 1], coords[i]));
+      var dz = new Float64Array(d.ch.length), j = 0;
+      for (var k = 0; k < d.ch.length; k++) {
+        var c = d.ch[k]; while (j < vc.length - 2 && vc[j + 1] < c) j++;
+        var a = zs[j], b = zs[j + 1], t = vc[j + 1] > vc[j] ? Math.max(0, Math.min(1, (c - vc[j]) / (vc[j + 1] - vc[j]))) : 0;
+        dz[k] = a === a && b === b ? a + (b - a) * t : t < 0.5 ? a : b;
+      }
+      got.push({ name: opt.zName || 'Line levels', z: dz, kind: 'design', o: -1 });
+    }
     var jobs = ls.map(function (l, i) {
       return model(l).then(function (m) {
         if (!m) { out.notes.push('“' + l.name + '” is not on this device yet.'); return; }
@@ -263,17 +275,21 @@
   }
   function looksMga(s) { var e = 0, nn = 0; for (var i = 0; i < Math.min(s.x.length, 50); i++) { if (s.x[i] > 100000 && s.x[i] < 900000) e++; if (s.y[i] > 6000000 && s.y[i] < 10000000) nn++; } return e && nn; }
   /** A LandXML file: each surface becomes a terrain layer. Resolves the layers made ([] if the file has no surfaces). */
-  function importLandXML(file) {
+  /** Surfaces of a LandXML file → terrain layers. Resolves {made: [layers], code (the CRS used), cancelled}.
+      opt.quiet: no toast or zoom (js/panels.js reports them with the file's other layers). */
+  function importLandXML(file, opt) {
+    opt = opt || {};
     GC.busy('Reading ' + file.name + '…');
-    var buf;
+    var buf, used = null, cancelled = false;
     return file.arrayBuffer().then(function (b) {
       buf = b;
       var lx = parseLandXML(new TextDecoder().decode(new Uint8Array(b)));
       GC.busy(null);
-      if (!lx.surfaces.length) { GC.toast(file.name + ' has no surfaces (TINs) for GeoCanvas to show.', 'warn', 7000); return []; }
+      if (!lx.surfaces.length) { if (!opt.quiet) GC.toast(file.name + ' has no surfaces (TINs) for GeoCanvas to show.', 'warn', 7000); return []; }
       var pick = lx.epsg && Geo.CRS[lx.epsg] ? Promise.resolve(lx.epsg) : GC.pickCRS('Which coordinate system?', file.name + ' is in ' + (looksMga(lx.surfaces[0]) ? 'MGA-style' : 'projected') + ' coordinates' + (lx.csName ? ' (“' + lx.csName + '”)' : '') + ' but does not give an EPSG code. Choose it to continue.', Geo.pickerOptions(56));
       return pick.then(function (code) {
-        if (!code) return [];
+        if (!code) { cancelled = true; return []; }
+        used = code;
         GC.busy('Drawing ' + lx.surfaces.length + (lx.surfaces.length === 1 ? ' surface…' : ' surfaces…'));
         return new Promise(function (r) { setTimeout(r, 30); }).then(function () {
           var made = [];
@@ -290,15 +306,15 @@
       });
     }).then(function (made) {
       GC.busy(null);
-      if (made && made.length) {
+      if (made && made.length && !opt.quiet) {
         var b = null; made.forEach(function (l) { var lb = L.latLngBounds(l.bounds); b = b ? b.extend(lb) : lb; });
         map.fitBounds(b, { padding: [60, 60], maxZoom: 18 }); GC.saveNow();
         GC.toast('Imported ' + made.map(function (l) { return '“' + l.name + '”'; }).join(', ') + ': tap it for ground levels, or any line › More › Long section.', 'ok', 7000);
       }
-      return made || [];
-    }).catch(function (e) { GC.busy(null); GC.toast('Could not read ' + file.name + ': ' + e.message, 'err'); return []; });
+      return { made: made || [], code: used, cancelled: cancelled };
+    }).catch(function (e) { GC.busy(null); if (!opt.quiet) GC.toast('Could not read ' + file.name + ': ' + e.message, 'err'); return { made: [], code: null, error: e.message }; });
   }
-  function isLandXML(f) { return /\.(xml|landxml)$/i.test(f.name); }
+  function isLandXML(f) { return /\.(xml|landxml)$/i.test(f.name) && !/\.(shp|dbf|shx|prj|tif|tiff|aux|jpg|jpeg|png|jp2|ecw|sid|img|lyr|mxd|gpkg)\.xml$/i.test(f.name); } // not .shp.xml / .aux.xml metadata
 
   /** Add › Terrain from QLD LiDAR: the heights of the area on screen as a terrain layer (kept in the project, works offline). */
   function downloadView() {
