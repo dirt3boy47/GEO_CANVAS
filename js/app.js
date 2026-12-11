@@ -5,7 +5,7 @@
   'use strict';
   var Geo = global.Geo, Ink = global.Ink, Store = global.Store;
   var $ = function (id) { return document.getElementById(id); };
-  var GC = global.GC = { $: $, VERSION: '2026-12-11.3' };
+  var GC = global.GC = { $: $, VERSION: '2026-12-11.4' };
   var TOOWOOMBA = [-27.5598, 151.9507];
   GC.TOOWOOMBA = TOOWOOMBA;
 
@@ -20,8 +20,10 @@
 
   // ---------- small UI helpers ----------
   GC.esc = function (s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
-  GC.toast = function (msg, kind, ms) {
+  /** act: optional { label, fn } — a button in the toast. */
+  GC.toast = function (msg, kind, ms, act) {
     var t = document.createElement('div'); t.className = 'toast' + (kind ? ' ' + kind : ''); t.textContent = msg;
+    if (act) { var bt = document.createElement('button'); bt.className = 'btn toast-act'; bt.textContent = act.label; bt.onclick = function (e) { e.stopPropagation(); if (t.parentNode) t.parentNode.removeChild(t); act.fn(); }; t.appendChild(bt); }
     $('toasts').appendChild(t);
     while ($('toasts').children.length > 3) $('toasts').removeChild($('toasts').firstChild);
     setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, ms || (kind === 'err' ? 7000 : 3800));
@@ -749,7 +751,7 @@
       var h = '<li class="' + cls + '" data-id="' + l.id + '"><div class="lrow"><span class="grip" title="Drag to reorder">' + ICON('grip') + '</span>' +
         (tree ? '<button class="tw' + (open ? ' open' : '') + '" data-act="tw" title="' + (open ? 'Collapse' : 'Expand') + '">' + ICON('caret') + '</button>' : '<span class="tw-sp"></span>') +
         '<span class="sw" style="background:' + sw + '"></span>' +
-        '<div class="ltext"><div class="lname">' + GC.esc(l.name) + '</div><div class="lsub">' + GC.esc(layerSub(l)) + '</div></div>' +
+        '<div class="ltext"><div class="lname">' + (GC.permits ? GC.permits.tagBadge(l) : '') + GC.esc(l.name) + '</div><div class="lsub">' + GC.esc(layerSub(l)) + '</div></div>' +
         (l.kind === 'drawing' ? '<button class="ib' + (l.locked ? ' locked' : '') + '" data-act="lock" title="' + (l.locked ? 'Unlock' : 'Lock') + '">' + ICON(l.locked ? 'lock' : 'unlock') + '</button>' : '') +
         '<button class="ib" data-act="more" title="Layer options">' + ICON('more') + '</button>' +
         '<button class="ib eye" data-act="vis" title="' + (l.visible ? 'Hide' : 'Show') + '">' + ICON(l.visible ? 'eye' : 'eyeoff') + '</button></div>';
@@ -1077,7 +1079,7 @@
       html += '<label class="custom" style="margin:8px 6px">Layer colour <input type="color" id="lo-color" value="' + (l.color || '#1e63d6') + '"></label>';
     }
     if (l.kind === 'permits') html += '<label class="opt"><input type="checkbox" id="lo-pclosed"' + (l.showClosed ? ' checked' : '') + '> Show closed, cancelled and rejected permits</label><p class="hint">Open the register with the Permits button.</p>';
-    else if (/^(vector|drawing|cad|libmap|track|waypoints)$/.test(l.kind)) html += '<label class="field">Use in permit checks<select id="lo-ptag"><option value="">No</option><option value="services"' + (l.permitTag === 'services' ? ' selected' : '') + '>Underground services: warn when a permit area is within ' + 5 + ' m</option><option value="nogo"' + (l.permitTag === 'nogo' ? ' selected' : '') + '>No-go zones: stop permits that overlap</option></select></label>';
+    else if (GC.permits && GC.permits.taggable(l)) html += GC.permits.tagFields(l, 'lo');
     if (l.warnings && l.warnings.length) html += '<div class="warn" style="margin:8px 6px">' + l.warnings.map(GC.esc).join('<br>') + '</div>';
     var cadSrc = l.kind === 'cad' ? l : l.kind === 'libmap' && GC.mymaps ? GC.mymaps.get(l.ref) : null;
     var keep = GC.shelf && !GC.shelf.canRemove(l); // team workspace: only admins remove or replace shelf layers
@@ -1108,7 +1110,7 @@
       if (q('#lo-edit')) q('#lo-edit').onchange = function () {
         if (q('#lo-edit').checked) { q('#lo-name').onchange(); close(); GC.shapeEdit.start(l); } else GC.shapeEdit.stop();
       };
-      if (q('#lo-ptag')) q('#lo-ptag').onchange = function () { var v = q('#lo-ptag').value; if (v) l.permitTag = v; else delete l.permitTag; GC.markDirty(l.id); GC.toast(v ? '“' + l.name + '” is now checked by every permit.' : '“' + l.name + '” is no longer used in permit checks.'); };
+      if (GC.permits && GC.permits.taggable(l)) GC.permits.tagBind(el, 'lo', l);
       if (q('#lo-pclosed')) q('#lo-pclosed').onchange = function () { l.showClosed = q('#lo-pclosed').checked; GC.renderLayer(l); GC.applyLayerState(); GC.markDirty(l.id); };
       q('#lo-op').oninput = function () { l.opacity = q('#lo-op').value / 100; q('#lo-opv').textContent = q('#lo-op').value + '%'; GC.applyLayerState(); GC.markDirty(l.id); GC.refreshLayers(true); };
       if (isVec) {
