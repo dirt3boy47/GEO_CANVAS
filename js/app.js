@@ -5,7 +5,7 @@
   'use strict';
   var Geo = global.Geo, Ink = global.Ink, Store = global.Store;
   var $ = function (id) { return document.getElementById(id); };
-  var GC = global.GC = { $: $, VERSION: '2026-12-11.5' };
+  var GC = global.GC = { $: $, VERSION: '2026-12-11.8' };
   var TOOWOOMBA = [-27.5598, 151.9507];
   GC.TOOWOOMBA = TOOWOOMBA;
 
@@ -1093,6 +1093,7 @@
     html += '<div class="row-btns">' +
       (GC.parcels && cadSrc && cadSrc.kind === 'cad' ? '<button class="btn primary" data-a="parcels">Parcels along the alignment…</button>' : '') +
       (GC.section && cadSrc && cadSrc.kind === 'cad' ? '<button class="btn adv-only" data-a="lsec">Long section of the alignment…</button>' : '') +
+      (GC.assets && l.kind === 'vector' && l.geojson ? '<button class="btn primary" data-a="assets">Asset table…</button>' : '') +
       '<button class="btn" data-a="zoom">Zoom to layer</button>' +
       '<button class="btn" data-a="up"' + (idx === p.layers.length - 1 ? ' disabled' : '') + '>Move up</button>' +
       '<button class="btn" data-a="down"' + (idx === 0 ? ' disabled' : '') + '>Move down</button>' +
@@ -1134,6 +1135,7 @@
       }
       el.querySelector('[data-a=done]').onclick = function () { q('#lo-name').onchange(); close(); };
       el.querySelector('[data-a=zoom]').onclick = function () { close(); GC.zoomToLayer(l); };
+      if (el.querySelector('[data-a=assets]')) el.querySelector('[data-a=assets]').onclick = function () { close(); GC.assets.open(l); };
       if (q('[data-a=parcels]')) q('[data-a=parcels]').onclick = function () { close(); GC.parcels.forCad(l); };
       if (q('[data-a=lsec]')) q('[data-a=lsec]').onclick = function () { close(); GC.section.forCad(l); };
       var move = function (d) { var i = p.layers.indexOf(l), j = i + d; while (p.layers[j] && p.layers[j].kind === 'stub') j += d; if (j < 0 || j >= p.layers.length) return; p.layers.splice(i, 1); p.layers.splice(j, 0, l); normFolders(); GC.applyLayerState(); GC.markDirty(); GC.refreshLayers(); close(); GC.layerOptions(l); };
