@@ -155,7 +155,7 @@
     var phone = document.body.classList.contains('phone'), shell = null;
     var refit = function () { if (shell) shell.refit(); };
     var me = cur = { pop: phone ? null : pop, root: root, refit: refit, spec: spec };
-    if (GC.terrain && !spec.noRL) GC.terrain.cardRow(body, at, refit); // the ground level here (js/terrain.js)
+    if (GC.terrain && !spec.noRL && GC.advanced()) GC.terrain.cardRow(body, at, refit); // the ground level here (js/terrain.js)
     root.addEventListener('load', function () { refit(); }, true); // pictures arriving later (photo, balloon images) grow the card
     // photos and note
     var paintPhotos = function () {

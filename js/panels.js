@@ -106,6 +106,18 @@
       var dxfDone = dxfs.reduce(function (chain, f) { return chain.then(function () { return GC.cad.importDxf(f); }); }, Promise.resolve());
       if (!files.length) return dxfDone;
     }
+    // IFC 3D models (js/ifc.js), one at a time; Navisworks files can't be read: ask for IFC.
+    if (files.some(function (f) { return /\.(nwc|nwd|nwf)$/i.test(f.name); })) {
+      GC.toast('Navisworks files (NWC, NWD) are Autodesk’s closed format and can’t be opened outside Navisworks. Ask the designer for an IFC of the model (Civil 3D, Revit, 12d, Tekla all export IFC) and import that.', 'warn', 12000);
+      files = files.filter(function (f) { return !/\.(nwc|nwd|nwf)$/i.test(f.name); });
+      if (!files.length) return Promise.resolve();
+    }
+    var ifcs = GC.ifc ? files.filter(GC.ifc.isIFC) : [];
+    if (ifcs.length) {
+      var others = files.filter(function (f) { return ifcs.indexOf(f) < 0; });
+      return ifcs.reduce(function (chain, f) { return chain.then(function () { return GC.ifc.importIFC(f); }); }, Promise.resolve())
+        .then(function () { return others.length ? importFiles(others, opts) : null; });
+    }
     if (files.some(function (f) { return /\.dwg$/i.test(f.name); })) {
       GC.toast('DWG files can’t be opened directly. In CAD use File › Save As › DXF (Civil 3D: Export to AutoCAD first), then import the DXF.', 'warn', 10000);
       files = files.filter(function (f) { return !/\.dwg$/i.test(f.name); });
@@ -162,7 +174,7 @@
         if (b) map.fitBounds(b, { padding: [60, 60], maxZoom: 18 });
         if (document.body.classList.contains('no-sidebar')) document.body.classList.remove('no-sidebar');
       }
-      var tag = GC.permits ? added.filter(GC.permits.taggable) : [], tagAct = tag.length ? { label: 'Use in permit checks…', fn: function () { GC.permits.tagDialog(tag); } } : null;
+      var tag = GC.permits && GC.advanced() ? added.filter(GC.permits.taggable) : [], tagAct = tag.length ? { label: 'Use in permit checks…', fn: function () { GC.permits.tagDialog(tag); } } : null;
       if (report.failures.length || report.warnings.length || report.skipped.length) showReport(added, report, tag);
       else if (added.length) GC.toast('Imported ' + added.map(function (l) { return '“' + l.name + '”'; }).join(', ') + (added.some(function (l) { return l.dem; }) ? ': tap a terrain layer for ground levels, or any line › More › Long section.' : added.some(function (l) { return l.part || /LandXML|12d/.test(l.format || ''); }) ? '. Tap a line › More › Long section for its levels.' : '.'), 'ok', tagAct ? 10000 : 7000, tagAct);
       GC.saveNow();
@@ -223,7 +235,7 @@
   }
   /** "Long section" in a line's More (js/section.js). */
   function sectionItem(name, g, props) {
-    if (!GC.section || !g || !/LineString/.test(g.type)) return [];
+    if (!GC.section || !GC.advanced() || !g || !/LineString/.test(g.type)) return [];
     return [{ label: 'Long section', fn: function () { GC.closeInspector(); GC.section.forLine(name, g, props); } }];
   }
   /** Finds what was tapped, honouring the layer order (canvases do not take pointer events). */
@@ -253,7 +265,7 @@
         return;
       }
     }
-    if (GC.terrain && GC.terrain.identify(e.latlng)) return; // ground levels, when a terrain layer is showing
+    if (GC.terrain && GC.advanced() && GC.terrain.identify(e.latlng)) return; // ground levels, when a terrain layer is showing
     if (GC.library && GC.library.identify(e.latlng)) return; // geology unit, tenement… when a library map is showing
     if (GC.cadastre && GC.cadastre.identify(e.latlng)) return; // a lot, when lot boundaries are on
     GC.closeInspector();
@@ -383,7 +395,8 @@
       photos: idx < 0 ? null : { refs: refs, onChange: function (left) { l.featPhotos = l.featPhotos || {}; if (left.length) l.featPhotos[idx] = left; else delete l.featPhotos[idx]; GC.markDirty(l.id); GC.refreshLayers(); } },
       note: idx < 0 ? null : { text: (l.featNotes && l.featNotes[idx]) || '', save: function (t) { l.featNotes = l.featNotes || {}; if (t) l.featNotes[idx] = t; else delete l.featNotes[idx]; GC.markDirty(l.id); } },
       more: [{ label: 'Hide this feature', fn: function () { GC.closeInspector(); l.hiddenFeats = l.hiddenFeats || {}; l.hiddenFeats[idx] = 1; GC.renderLayer(l); GC.markDirty(l.id); GC.refreshLayers(); } }].concat(GC.parcels && f.geometry && /LineString/.test(f.geometry.type) ? [{ label: 'Parcels along this line', fn: function () { GC.closeInspector(); GC.parcels.forLine(name, f.geometry); } }] : [])
-        .concat(sectionItem(name, f.geometry, f.properties)),
+        .concat(sectionItem(name, f.geometry, f.properties))
+        .concat(l.ifc && GC.section && GC.advanced() ? [{ label: 'Cross-section here', fn: function () { GC.closeInspector(); GC.section.crossAt([tapAt.lng, tapAt.lat], { across: f }); } }] : []),
       onClose: function () { if (GC.selFeat && GC.selFeat.lid === l.id && GC.selFeat.idx === idx) GC.selFeat = null; if (row) row.classList.remove('sel'); }
     });
     if (html) resolveKmz(l, html).then(function (h) { body.querySelector('.gb-html').appendChild(htmlFrame(h, maxW, c.refit)); });
@@ -993,6 +1006,8 @@
       '<label class="field" style="margin:8px 0">Screen layout<select id="st-layout"><option value="auto">Automatic (phone layout on phones)</option><option value="phone">Phone: tab bar and big camera button</option><option value="tablet">Tablet / computer: full top bar</option></select></label>' +
       '<label class="field" style="margin:8px 0">Phone lite mode<select id="st-lite"><option value="auto">Automatic (on for phones)</option><option value="on">On</option><option value="off">Off</option></select></label>' +
       '<p class="hint" style="margin:-4px 0 8px">Keeps big projects smooth: zoomed out, map pins show as dots and CAD hatching and text are hidden, and fewer background map images are kept in memory. ' + '<b id="st-lite-now">' + (GC.lite() ? 'On for this device now.' : 'Off for this device now.') + '</b></p>' +
+      '<label class="opt"><input type="checkbox" id="st-adv"' + (s.advanced ? ' checked' : '') + '> <b>Advanced mode</b></label>' +
+      '<p class="hint" style="margin:-4px 0 8px">Adds the engineering tools: terrain and ground levels (RL on every card, Terrain from QLD LiDAR), long sections and cross-sections (design levels, pipes and 3D IFC models cut through), and running permits (raise, approve, issue, the register). Off keeps GeoCanvas simple; files of every kind still import, and crew can still open a permit on the map and sign on. This device only.</p>' +
       '<label class="field" style="margin:8px 0">Coordinate format<select id="st-fmt"><option value="dd">Decimal degrees</option><option value="dms">Degrees minutes seconds</option><option value="mga">MGA2020 grid (easting/northing)</option></select></label>' +
       '<div class="pop-title small">Team & cloud</div><div id="st-cloud"></div>' +
       '<div class="pop-title small">Offline maps</div><p class="hint" style="margin:0 0 6px">Select areas of the map to save, so imagery and lot boundaries show with no signal.</p>' +
@@ -1013,6 +1028,12 @@
       };
       if (GC.phone) { q('#st-layout').value = GC.phone.layout(); q('#st-layout').onchange = function () { GC.phone.setLayout(q('#st-layout').value); close(); }; } else q('#st-layout').parentNode.hidden = true;
       q('#st-finger').onchange = function () { s.fingerDraw = q('#st-finger').checked; GC.saveSettings(); };
+      q('#st-adv').onchange = function () {
+        s.advanced = q('#st-adv').checked; GC.saveSettings(); GC.applyAdvanced();
+        if (!s.advanced && GC.section && GC.section.isOpen()) GC.section.close();
+        if (GC.permits) GC.permits.alerts(true);
+        GC.toast(s.advanced ? 'Advanced mode is on: terrain, sections and permits are in the Add menu, on cards and in the top bar.' : 'Advanced mode is off.', null, 6000);
+      };
       q('#st-cross').onchange = function () { s.crosshair = q('#st-cross').checked; $('crosshair').hidden = !s.crosshair; GC.saveSettings(); };
       q('#st-fmt').onchange = function () { s.coordFmt = q('#st-fmt').value; GC.saveSettings(); GC.updateHud(); };
       q('[data-a=ok]').onclick = close;

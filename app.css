@@ -1128,3 +1128,6 @@ body.phone .sec-msg { left: 58px; }
 .pb-sad .field, .pb-sad .opt { margin: 4px 0; }
 .pm-ca-row { display: grid; grid-template-columns: 2fr 2fr 1fr 1fr; gap: 6px; margin-bottom: 6px; }
 @media (max-width: 560px) { .pm-ca-row { grid-template-columns: 1fr 1fr; } .pb-row { flex-wrap: wrap; } .pb-seg { margin-left: 30px; } }
+
+/* Advanced mode (Settings): engineering tools hidden in simple mode */
+body:not(.adv) .adv-only { display: none !important; }

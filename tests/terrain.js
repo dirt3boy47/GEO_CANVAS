@@ -58,7 +58,7 @@ function landxml(E0, N0, opt) {
   {
     const dev = 'iPad Pro 11 landscape';
     const ctx = await b.newContext({ ...devices[dev], acceptDownloads: true });
-    await ctx.addInitScript(() => { localStorage.setItem('gc.welcomed', '1'); localStorage.setItem('gc.layout', 'tablet'); });
+    await ctx.addInitScript(() => { if (!localStorage.getItem('gc.settings')) localStorage.setItem('gc.settings', JSON.stringify({ advanced: true })); localStorage.setItem('gc.welcomed', '1'); localStorage.setItem('gc.layout', 'tablet'); });
     const log = []; await routeLidar(ctx, log);
     const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
     await p.goto(URL); await p.waitForFunction(() => window.GC && GC.project && GC.terrain && GC.section, null, { timeout: 60000 });
@@ -231,7 +231,7 @@ function landxml(E0, N0, opt) {
   {
     const dev = 'iPhone 15 Pro';
     const ctx = await b.newContext({ ...devices[dev] });
-    await ctx.addInitScript(() => { localStorage.setItem('gc.welcomed', '1'); });
+    await ctx.addInitScript(() => { if (!localStorage.getItem('gc.settings')) localStorage.setItem('gc.settings', JSON.stringify({ advanced: true })); localStorage.setItem('gc.welcomed', '1'); });
     const log = []; await routeLidar(ctx, log);
     const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
     await p.goto(URL); await p.waitForFunction(() => window.GC && GC.project && GC.terrain && GC.section, null, { timeout: 60000 });

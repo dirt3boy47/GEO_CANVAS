@@ -5,18 +5,24 @@
   'use strict';
   var Geo = global.Geo, Ink = global.Ink, Store = global.Store;
   var $ = function (id) { return document.getElementById(id); };
-  var GC = global.GC = { $: $, VERSION: '2026-12-11.7' };
+  var GC = global.GC = { $: $, VERSION: '2026-12-11.8' };
   var TOOWOOMBA = [-27.5598, 151.9507];
   GC.TOOWOOMBA = TOOWOOMBA;
 
   // ---------- settings (per device) ----------
   var DEFAULTS = { coordFmt: 'dd', fingerDraw: false, crosshair: true, basemap: 'qld', tools: {}, tool: 'ballpoint', color: '#1e63d6', recent: [],
-    eraserMode: 'object', eraserSize: 24, shapeKind: 'line', fill: false, dashed: false, textSize: 22, lite: 'auto' };
+    eraserMode: 'object', eraserSize: 24, shapeKind: 'line', fill: false, dashed: false, textSize: 22, lite: 'auto', advanced: false };
   GC.settings = (function () { try { return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('gc.settings') || '{}')); } catch (e) { return Object.assign({}, DEFAULTS); } })();
   GC.saveSettings = function () { try { localStorage.setItem('gc.settings', JSON.stringify(GC.settings)); } catch (e) { /* private mode */ } };
   GC.smallScreen = Math.min(global.screen ? global.screen.width : 1024, global.screen ? global.screen.height : 1024) < 600; // a phone
   /** Phone lite mode (Settings): pins as dots and no CAD hatching or text when zoomed out, fewer map images kept. On by default on phones. */
   GC.lite = function () { var v = GC.settings.lite; return v === 'on' || (v !== 'off' && GC.smallScreen); };
+  /** Advanced mode (Settings, off by default, per device): terrain and ground levels, long and cross-sections (also through
+      3D models), and running permits (raise, approve, issue, the register). Off, those stay out of the way; crew can still
+      open a permit on the map and sign on. Elements with class "adv-only" show only in advanced mode (app.css). */
+  GC.advanced = function () { return !!GC.settings.advanced; };
+  GC.applyAdvanced = function () { document.body.classList.toggle('adv', GC.advanced()); };
+  GC.applyAdvanced();
 
   // ---------- small UI helpers ----------
   GC.esc = function (s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
@@ -1079,14 +1085,14 @@
       html += '<label class="custom" style="margin:8px 6px">Layer colour <input type="color" id="lo-color" value="' + (l.color || '#1e63d6') + '"></label>';
     }
     if (l.kind === 'permits') html += '<label class="opt"><input type="checkbox" id="lo-pclosed"' + (l.showClosed ? ' checked' : '') + '> Show closed, cancelled and rejected permits</label><p class="hint">Open the register with the Permits button.</p>';
-    else if (GC.permits && GC.permits.taggable(l)) html += GC.permits.tagFields(l, 'lo');
+    else if (GC.advanced() && GC.permits && GC.permits.taggable(l)) html += GC.permits.tagFields(l, 'lo');
     if (l.warnings && l.warnings.length) html += '<div class="warn" style="margin:8px 6px">' + l.warnings.map(GC.esc).join('<br>') + '</div>';
     var cadSrc = l.kind === 'cad' ? l : l.kind === 'libmap' && GC.mymaps ? GC.mymaps.get(l.ref) : null;
     var keep = GC.shelf && !GC.shelf.canRemove(l); // team workspace: only admins remove or replace shelf layers
     if (GC.shelf) html += GC.shelf.optionsHtml(l);
     html += '<div class="row-btns">' +
       (GC.parcels && cadSrc && cadSrc.kind === 'cad' ? '<button class="btn primary" data-a="parcels">Parcels along the alignment…</button>' : '') +
-      (GC.section && cadSrc && cadSrc.kind === 'cad' ? '<button class="btn" data-a="lsec">Long section of the alignment…</button>' : '') +
+      (GC.section && cadSrc && cadSrc.kind === 'cad' ? '<button class="btn adv-only" data-a="lsec">Long section of the alignment…</button>' : '') +
       (GC.assets && l.kind === 'vector' && l.geojson ? '<button class="btn primary" data-a="assets">Asset table…</button>' : '') +
       '<button class="btn" data-a="zoom">Zoom to layer</button>' +
       '<button class="btn" data-a="up"' + (idx === p.layers.length - 1 ? ' disabled' : '') + '>Move up</button>' +

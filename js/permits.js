@@ -759,6 +759,7 @@
     if ((st === 'raised' || st === 'rejected' || st === 'approved') && canEdit(p)) out.push(['cancel', 'Cancel permit', '']);
     out.push(['note', 'Add note / photo', '']);
     if (!signed) out = out.filter(function (a) { return a[0] === 'note'; });
+    if (!GC.advanced()) out = out.filter(function (a) { return a[0] === 'signon' || a[0] === 'note'; }); // simple mode: crew read and sign on
     return out.filter(function (a) { return !(a[0] === 'edit' || a[0] === 'cancel') || adminOk || mine(p); });
   }
   function rows(p) {
@@ -785,7 +786,7 @@
     log.forEach(function (e) { (e.photos || []).forEach(function (r) { pics.push(r); }); });
     var html = '<div class="pm pm-sheet"><div class="pm-head"><span class="pm-badge" style="--c:' + s.c + '">' + esc(s.n) + '</span><h2>' + esc(p.no) + '</h2></div>' +
       '<p class="pm-title">' + esc(p.title || T.n) + '</p>' +
-      (ro ? '<p class="hint">This permits layer is locked: unlock it in Layers to change permits.</p>' : '<div class="pm-acts">' + acts.map(function (a) { return '<button class="btn ' + a[2] + '" data-act="' + a[0] + '">' + esc(a[1]) + '</button>'; }).join('') + '</div>') +
+      (ro ? '<p class="hint">This permits layer is locked: unlock it in Layers to change permits.</p>' : '<div class="pm-acts">' + acts.map(function (a) { return '<button class="btn ' + a[2] + '" data-act="' + a[0] + '">' + esc(a[1]) + '</button>'; }).join('') + '</div>' + (GC.advanced() ? '' : '<p class="hint">Approving, issuing, suspending and closing permits are in Advanced mode (Settings).</p>')) +
       (s.stage === 'raised' && approveBlock(p) ? '<p class="hint">' + esc(approveBlock(p)) + '</p>' : '') +
       (s.done ? '' : '<h3>Clash check</h3>' + clashHtml(cl)) +
       (function () { var as = assets(p); return '<h3>Assets in and near the area' + (as.length ? ' (' + as.length + ')' : '') + '</h3>' + assetsHtml(as); })() +
@@ -970,7 +971,7 @@
     var btn = $('btn-permits');
     if (btn) { var b = btn.querySelector('.pm-count'); if (!b) { b = document.createElement('i'); b.className = 'pm-count'; btn.appendChild(b); } b.textContent = list.length ? String(list.length) : ''; b.hidden = !list.length; }
     if (GC.phoneBadge) GC.phoneBadge('permits', list.length);
-    if (quiet || !GC.project) return list;
+    if (quiet || !GC.project || !GC.advanced()) return list;
     if (toldProject !== GC.project.id) { told = {}; toldProject = GC.project.id; }
     var fresh = list.filter(function (x) { var k = x.p.id + ':' + x.a; if (told[k]) return false; told[k] = 1; return true; });
     if (fresh.length === 1) GC.toast('Permit ' + fresh[0].p.no + ': ' + fresh[0].a + '.', 'warn', 8000);

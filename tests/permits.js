@@ -4,6 +4,7 @@
 // signature), crew sign-on; tap the area on the map for its card; overlap and no-go clashes; team roles; two devices'
 // logs merge; expiry alert badge; PDF (with QR link), CSV register, GeoJSON export; close out; the QR link opens it.
 // iPhone: More › Permits, the register and a permit sheet fit the screen, a finger signs.
+// Advanced mode off: no Permits button; a permit's sheet offers the crew only Sign on and Add note.
 //   node tests/permits.js [outDir]     (NODE_PATH=/opt/node-tools/node_modules; writes screenshots and the PDF to outDir)
 const { chromium, devices } = require('playwright');
 const fs = require('fs'), path = require('path');
@@ -22,7 +23,7 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
   {
     const dev = 'iPad Pro 11 landscape';
     const ctx = await b.newContext({ ...devices[dev] });
-    await ctx.addInitScript(() => { localStorage.setItem('gc.welcomed', '1'); localStorage.setItem('gc.layout', 'tablet'); });
+    await ctx.addInitScript(() => { if (!localStorage.getItem('gc.settings')) localStorage.setItem('gc.settings', JSON.stringify({ advanced: true })); localStorage.setItem('gc.welcomed', '1'); localStorage.setItem('gc.layout', 'tablet'); });
     await ctx.route(/arcgisonline|openstreetmap|opentopomap|spatial-gis|spatial-img|nominatim|google/, r => r.abort());
     const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
     await p.goto(URL); await p.waitForFunction(() => window.GC && GC.project && GC.permits && GC.measure, null, { timeout: 60000 });
@@ -276,7 +277,7 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
   {
     const dev = 'iPhone 13';
     const ctx = await b.newContext({ ...devices[dev] });
-    await ctx.addInitScript(() => { localStorage.setItem('gc.welcomed', '1'); });
+    await ctx.addInitScript(() => { if (!localStorage.getItem('gc.settings')) localStorage.setItem('gc.settings', JSON.stringify({ advanced: true })); localStorage.setItem('gc.welcomed', '1'); });
     await ctx.route(/arcgisonline|openstreetmap|opentopomap|spatial-gis|spatial-img|nominatim|google/, r => r.abort());
     const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
     await p.goto(URL); await p.waitForFunction(() => window.GC && GC.project && GC.permits, null, { timeout: 60000 });
@@ -319,6 +320,33 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     await p.click('#ms-action'); await p.waitForSelector('#modal .pm-form');
     ok(await fits() && !!(await p.$('#pf-landholder')), dev + ': the land access form opens and fits the screen');
     ok(/No plan sheet/.test(await p.textContent('#modal .sub')), dev + ': without a plan sheet the form offers to add one');
+    ok(errs.length === 0, dev + ': no page errors' + (errs.length ? ': ' + errs.join(' | ') : ''));
+    await ctx.close();
+  }
+  // ---------------- Advanced mode off (crew) ----------------
+  {
+    const dev = 'iPad Pro 11 landscape';
+    const ctx = await b.newContext({ ...devices[dev] });
+    await ctx.addInitScript(() => { localStorage.setItem('gc.welcomed', '1'); localStorage.setItem('gc.layout', 'tablet'); });
+    await ctx.route(/arcgisonline|openstreetmap|opentopomap|spatial-gis|spatial-img|nominatim|google/, r => r.abort());
+    const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
+    await p.goto(URL); await p.waitForFunction(() => window.GC && GC.project && GC.permits, null, { timeout: 60000 });
+    ok(!(await p.evaluate(() => GC.advanced())) && await p.evaluate(() => getComputedStyle(document.getElementById('btn-permits')).display === 'none'), dev + ': without Advanced mode there is no Permits button');
+    await p.evaluate(c => {
+      GC.map.setView(c, 18, { animate: false });
+      const r = [[-60, -50], [60, -50], [60, 50], [-60, 50], [-60, -50]].map(d => { const q = GC.map.containerPointToLatLng(GC.map.latLngToContainerPoint(c).add(d)); return [q.lng, q.lat]; }), t = Date.now();
+      const base = { type: 'ptw', area: { type: 'Polygon', coordinates: [r] }, from: t - 3600e3, to: t + 864e5, f: {}, edited: t };
+      const l = { id: 'pc', name: 'Permits', kind: 'permits', visible: true, opacity: 1, locked: false, permits: [
+        Object.assign({}, base, { id: 'c1', no: 'PTW-CREW-1', title: 'Trenching', log: [{ id: 'a', t: t - 3000, act: 'raise', by: 'X', uid: 'x' }, { id: 'b', t: t - 2000, act: 'approve', by: 'Y', uid: 'y' }, { id: 'c', t: t - 1000, act: 'issue', by: 'Y', uid: 'y', check: [true, true, true, true, true, true] }] }),
+        Object.assign({}, base, { id: 'c2', no: 'PTW-CREW-2', title: 'Hot work', log: [{ id: 'd', t: t - 3000, act: 'raise', by: 'X', uid: 'x' }] })] };
+      GC.insertLayer(l, true); GC.renderLayer(l); GC.applyLayerState(); GC.refreshLayers();
+    }, C);
+    const acts = id => p.evaluate(i => { GC.permits.sheet(i); return [].map.call(document.querySelectorAll('#modal .pm-acts [data-act]'), b => b.getAttribute('data-act')).join(','); }, id);
+    ok((await acts('c1')) === 'signon,note', dev + ': an issued permit offers the crew only Sign on and Add note');
+    ok(/Approving, issuing, suspending and closing permits are in Advanced mode/.test(await p.textContent('#modal')), dev + ': and says where the rest is');
+    await shot(p, 'permit-crew');
+    await p.evaluate(() => GC.closeModal && GC.closeModal());
+    ok((await acts('c2')) === 'note', dev + ': a permit waiting for approval can\'t be approved without Advanced mode');
     ok(errs.length === 0, dev + ': no page errors' + (errs.length ? ': ' + errs.join(' | ') : ''));
     await ctx.close();
   }

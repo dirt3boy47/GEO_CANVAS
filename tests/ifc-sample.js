@@ -1,0 +1,57 @@
+// Writes a small georeferenced IFC4 for the tests: a DN375 pipe (60 m along local Y) and a manhole, placed in MGA zone 56 by IfcMapConversion.
+// o: {E, N, H, rot (radians), mm (default true), noMap}
+module.exports = function (o) {
+  o = o || {}; const E = o.E || 400000, N = o.N || 6960000, H = o.H || 600, rot = o.rot || 0, mm = o.mm !== false, k = mm ? 1000 : 1;
+  const c = Math.cos(rot), s = Math.sin(rot), g = i => ('0' + 'ABCDEFGHIJKLMNOPQRSTUV'.slice(0, 21) + i).slice(-22).padStart(22, 'x');
+  return `ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('ViewDefinition [ReferenceView]'),'2;1');
+FILE_NAME('test.ifc','2026-12-11T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#1=IFCPROJECT('${g(1)}',$,'T2W test',$,$,$,$,(#11),#5);
+#2=IFCSIUNIT(*,.LENGTHUNIT.,${mm ? '.MILLI.' : '$'},.METRE.);
+#3=IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.);
+#5=IFCUNITASSIGNMENT((#2,#3));
+#6=IFCCARTESIANPOINT((0.,0.,0.));
+#7=IFCDIRECTION((0.,0.,1.));
+#8=IFCDIRECTION((1.,0.,0.));
+#9=IFCAXIS2PLACEMENT3D(#6,#7,#8);
+#10=IFCDIRECTION((0.,1.));
+#11=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#9,#10);
+${o.noMap ? '' : `#12=IFCPROJECTEDCRS('EPSG:7856','GDA2020 / MGA zone 56',$,$,$,$,#13);
+#13=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+#14=IFCMAPCONVERSION(#11,#12,${E.toFixed(3)},${N.toFixed(3)},${H.toFixed(3)},${c.toFixed(9)},${s.toFixed(9)},${mm ? '0.001' : '1.'});`}
+#20=IFCSITE('${g(20)}',$,'Site',$,$,#21,$,$,.ELEMENT.,$,$,$,$,$);
+#21=IFCLOCALPLACEMENT($,#9);
+#22=IFCRELAGGREGATES('${g(22)}',$,$,$,#1,(#20));
+#30=IFCPIPESEGMENT('${g(30)}',$,'P1',$,'DN375 RCP',#31,#35,'TAG-P1',.RIGIDSEGMENT.);
+#31=IFCLOCALPLACEMENT(#21,#32);
+#32=IFCAXIS2PLACEMENT3D(#33,$,$);
+#33=IFCCARTESIANPOINT((${0 * k},${-30 * k},${-3 * k}));
+#35=IFCPRODUCTDEFINITIONSHAPE($,$,(#36));
+#36=IFCSHAPEREPRESENTATION(#11,'Body','SweptSolid',(#37));
+#37=IFCEXTRUDEDAREASOLID(#38,#40,#7,${60 * k}.);
+#38=IFCCIRCLEPROFILEDEF(.AREA.,$,#39,${0.1875 * k});
+#39=IFCAXIS2PLACEMENT2D(#42,$);
+#42=IFCCARTESIANPOINT((0.,0.));
+#40=IFCAXIS2PLACEMENT3D(#6,#43,#7);
+#43=IFCDIRECTION((0.,1.,0.));
+#60=IFCDISTRIBUTIONCHAMBERELEMENT('${g(60)}',$,'MH1',$,$,#61,#65,'TAG-MH1',.MANHOLE.);
+#61=IFCLOCALPLACEMENT(#21,#62);
+#62=IFCAXIS2PLACEMENT3D(#63,$,$);
+#63=IFCCARTESIANPOINT((${0 * k},${-32 * k},${-4 * k}));
+#65=IFCPRODUCTDEFINITIONSHAPE($,$,(#66));
+#66=IFCSHAPEREPRESENTATION(#11,'Body','SweptSolid',(#67));
+#67=IFCEXTRUDEDAREASOLID(#68,#9,#7,${4.5 * k});
+#68=IFCCIRCLEPROFILEDEF(.AREA.,$,#39,${0.6 * k});
+#50=IFCRELCONTAINEDINSPATIALSTRUCTURE('${g(50)}',$,$,$,(#30,#60),#20);
+#70=IFCPROPERTYSET('${g(70)}',$,'Pset_Design',$,(#71,#72));
+#71=IFCPROPERTYSINGLEVALUE('Material',$,IFCLABEL('RCP'),$);
+#72=IFCPROPERTYSINGLEVALUE('NominalDiameter',$,IFCPOSITIVELENGTHMEASURE(${0.375 * k}),$);
+#73=IFCRELDEFINESBYPROPERTIES('${g(73)}',$,$,$,(#30),#70);
+ENDSEC;
+END-ISO-10303-21;
+`;
+};
