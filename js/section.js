@@ -42,7 +42,7 @@
     var near = function (q, s) { var dx = s.b[0] - s.a[0], dy = s.b[1] - s.a[1], l2 = dx * dx + dy * dy, t = l2 ? Math.max(0, Math.min(1, ((q[0] - s.a[0]) * dx + (q[1] - s.a[1]) * dy) / l2)) : 0; return Math.hypot(q[0] - s.a[0] - t * dx, q[1] - s.a[1] - t * dy); };
     var onSec = function (q) { var c = cells[key(q[0], q[1])] || []; for (var j = 0; j < c.length; j++) if (near(q, segs[c[j]]) < 0.05) return true; return false; };
     var out = [], llbb = [x0 + bb[0] / kx, y0 + bb[1] / ky, x0 + bb[2] / kx, y0 + bb[3] / ky];
-    var test = function (p, q, name, layer, color) {
+    var test = function (p, q, name, layer, color, dia) {
       if (Math.max(p[0], q[0]) < llbb[0] || Math.min(p[0], q[0]) > llbb[2] || Math.max(p[1], q[1]) < llbb[1] || Math.min(p[1], q[1]) > llbb[3]) return;
       var A = P(p), B = P(q), seen = {};
       [key(A[0], A[1]), key(B[0], B[1]), key((A[0] + B[0]) / 2, (A[1] + B[1]) / 2)].forEach(function (kk) {
@@ -53,26 +53,27 @@
           if (!(t >= 0 && t <= 1 && u >= 0 && u <= 1)) return;
           if (onSec(A) && onSec(B)) return; // the line itself, or a piece lying along it: not a crossing
           var z = p.length > 2 && q.length > 2 && isFinite(p[2]) && isFinite(q[2]) && (p[2] || q[2]) ? p[2] + u * (q[2] - p[2]) : null; // its level there (3D lines)
-          out.push({ ch: (s.s + t * s.L) * scale, name: name, layer: layer, color: color, z: z });
+          out.push({ ch: (s.s + t * s.L) * scale, name: name, layer: layer, color: color, z: z, dia: z != null && dia > 0 ? dia : null });
         });
       });
     };
-    var line = function (cs, name, layer, color) { for (var j = 1; j < cs.length; j++) test(cs[j - 1], cs[j], name, layer, color); };
-    var geom = function (g, name, layer, color) {
+    var line = function (cs, name, layer, color, dia) { for (var j = 1; j < cs.length; j++) test(cs[j - 1], cs[j], name, layer, color, dia); };
+    var geom = function (g, name, layer, color, dia) {
       if (!g) return; var c = g.coordinates;
-      if (g.type === 'LineString') line(c, name, layer, color);
+      if (g.type === 'LineString') line(c, name, layer, color, dia);
       else if (g.type === 'MultiLineString' || g.type === 'Polygon') c.forEach(function (x) { line(x, name, layer, color); });
       else if (g.type === 'MultiPolygon') c.forEach(function (pp) { pp.forEach(function (x) { line(x, name, layer, color); }); });
       else if (g.type === 'GeometryCollection') g.geometries.forEach(function (h) { geom(h, name, layer, color); });
     };
     (GC.project ? GC.project.layers : []).forEach(function (l) {
       if (!l.visible || out.length > 400) return;
+      if (l.kind === 'vector' && l.ifc) return; // 3D models are cut through instead (js/ifc.js)
       if (l.kind === 'vector') {
         var vis = GC.featVisibility ? GC.featVisibility(l) : null;
         (l.geojson.features || []).forEach(function (f, i) {
           if (vis && !vis[i]) return;
           var p = f.properties || {}, nm = p.name != null && p.name !== '' ? p.name : (l.labelField && p[l.labelField] != null ? p[l.labelField] : '');
-          geom(f.geometry, String(nm || l.name), l.name, (l.style && l.style.color) || '#555');
+          geom(f.geometry, String(nm || l.name), l.name, (l.style && l.style.color) || '#555', pipeDia(p));
         });
       } else if (l.kind === 'cad' || (l.kind === 'libmap' && GC.mymaps && (GC.mymaps.get(l.ref) || {}).kind === 'cad')) {
         var cad = l.kind === 'libmap' ? GC.mymaps.get(l.ref).cad : l.cad; if (!cad || !GC.cad || !GC.cad.decode) return;
@@ -91,6 +92,13 @@
     });
     out.sort(function (a, b) { return a.ch - b.ch; });
     return out.filter(function (c, i) { var p = out[i - 1]; return !p || p.name !== c.name || c.ch - p.ch > 0.5; });
+  }
+
+  /** A pipe's diameter in metres from its attributes (LandXML Diameter, GIS DIA_MM, …); mm when over 20. */
+  function pipeDia(p) {
+    var v = NaN;
+    for (var k in p) { if (/^(diameter|dia|dia_?mm|pipe_?dia(meter)?|nom_?dia|size_?mm|nominal_?diameter)$/i.test(k)) { v = parseFloat(p[k]); if (v > 0) { if (/mm/i.test(k) || v > 20) v /= 1000; break; } } }
+    return v > 0 && v < 5 ? v : null;
   }
 
   // ---------- the panel ----------
@@ -159,15 +167,19 @@
   // ---------- computing ----------
   function recompute() {
     var my = ++seq; S.prof = null; S.cross = []; S.cur = null; S.meas = []; head(); draw(); msg('Reading heights…');
-    GC.terrain.profile(S.coords, { step: S.o.step || 0, lidar: S.o.lidar, zName: S.zName }).then(function (p) {
+    S.cuts = [];
+    Promise.all([GC.terrain.profile(S.coords, { step: S.o.step || 0, lidar: S.o.lidar, zName: S.zName }), cutsAlong(S.coords)]).then(function (r) {
+      var p = r[0];
       if (my !== seq || !S) return;
-      S.prof = p; S.cross = S.o.cross ? crossings(S.coords) : [];
+      S.prof = p; S.cross = S.o.cross ? crossings(S.coords) : []; S.cuts = r[1].cuts; p.notes = p.notes.concat(r[1].notes);
       if (S.mode === 'xs' && S.xs) return openXs(S.xs.ch);
       head(); draw(); paintMap(); note(p);
     });
   }
+  /** The 3D model elements (IFC layers shown) the section cuts through. */
+  function cutsAlong(coords) { return GC.ifc && GC.ifc.layers().length ? GC.ifc.cuts(coords).catch(function (e) { return { cuts: [], notes: ['The 3D models could not be cut: ' + e.message] }; }) : Promise.resolve({ cuts: [], notes: [] }); }
   function note(p) {
-    var t = !p.series.length ? 'No heights along this line: switch on a terrain layer (DEM or LandXML surface) or QLD LiDAR in Options' + (navigator.onLine === false ? ' (it needs internet)' : '') + '.' : '';
+    var t = !p.series.length && !(S.mode === 'xs' ? S.xcuts : S.cuts).length ? 'No heights along this line: switch on a terrain layer (DEM or LandXML surface) or QLD LiDAR in Options' + (navigator.onLine === false ? ' (it needs internet)' : '') + '.' : '';
     msg([t].concat(p.notes).filter(Boolean).join(' '));
   }
   function xsLine(ch) {
@@ -179,14 +191,18 @@
     S.mode = 'xs'; S.xs = { ch: Math.max(0, Math.min(S.prof ? S.prof.len : 0, ch)) }; S.cur = null; S.meas = [];
     if (S.standalone) S.xs.ch = 0;
     var x = xsLine(S.xs.ch); S.xs.line = x;
-    S.xd = null; head(); draw(); msg('Reading heights…'); paintMap();
+    S.xd = null; S.xcuts = []; head(); draw(); msg('Reading heights…'); paintMap();
     var step = Math.max(0.25, Math.min(1, S.o.xw / 100));
-    GC.terrain.profile(x.coords, { step: step, lidar: S.o.lidar }).then(function (p) {
+    Promise.all([GC.terrain.profile(x.coords, { step: step, lidar: S.o.lidar }), cutsAlong(x.coords)]).then(function (r) {
+      var p = r[0];
       if (my !== seq || !S) return;
+      S.xcuts = r[1].cuts.map(function (k) { return Object.assign({}, k, { c0: k.c0 - S.o.xw, c1: k.c1 - S.o.xw, rings: k.rings.map(function (rg) { return rg.map(function (q) { return [q[0] - S.o.xw, q[1]]; }); }) }); });
+      p.notes = p.notes.concat(r[1].notes);
       p.ch = p.ch.map(function (c) { return c - S.o.xw; }); // offsets: left negative, right positive
       p.off = true; S.xd = p;
-      var ds = S.prof && S.prof.series.filter(function (s) { return s.kind === 'design'; })[0], dzv = ds ? interp(S.prof, ds, S.xs.ch) : null;
-      p.design = dzv != null ? { z: dzv, name: ds.name } : null; // the line's own level at the centre line S.xcross = S.o.cross ? crossings(x.coords).map(function (c) { return Object.assign({}, c, { ch: c.ch - S.o.xw }); }).filter(function (c) { return Math.abs(c.ch) > 0.05; }) : [];
+      var ds = S.prof && S.prof.series && S.prof.series.filter(function (s) { return s.kind === 'design'; })[0], dzv = ds ? interp(S.prof, ds, S.xs.ch) : null;
+      p.design = dzv != null ? { z: dzv, name: ds.name } : null; // the line's own level at the centre line
+      S.xcross = S.o.cross ? crossings(x.coords).map(function (c) { return Object.assign({}, c, { ch: c.ch - S.o.xw }); }).filter(function (c) { return Math.abs(c.ch) > 0.05; }) : [];
       head(); draw(); paintMap(); note(p);
     });
   }
@@ -199,14 +215,15 @@
   /** Draws the section into a 2D context of w × h CSS pixels. Returns the frame (for picking). */
   function render(x, w, h, o) {
     o = o || {};
-    var d = cur(), xs = S.mode === 'xs', marks = xs ? S.xcross || [] : S.cross || [];
+    var d = cur(), xs = S.mode === 'xs', marks = xs ? S.xcross || [] : S.cross || [], cuts = xs ? S.xcuts || [] : S.cuts || [];
     var F = o.font || 1, M = { l: 62 * F, r: 14 * F, t: 26 * F, b: 34 * F }, pw = w - M.l - M.r, ph = h - M.t - M.b;
     x.save(); x.fillStyle = '#fff'; x.fillRect(0, 0, w, h);
     var font = function (sz, b) { return (b ? '600 ' : '') + Math.round(sz * F) + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'; };
     if (!d) { x.fillStyle = '#5c6862'; x.font = font(13); x.fillText('Reading heights…', M.l, M.t + 20 * F); x.restore(); return null; }
     var c0 = d.ch[0], c1 = d.ch[d.ch.length - 1], zmin = Infinity, zmax = -Infinity;
     d.series.forEach(function (s) { for (var i = 0; i < s.z.length; i++) if (s.z[i] === s.z[i]) { if (s.z[i] < zmin) zmin = s.z[i]; if (s.z[i] > zmax) zmax = s.z[i]; } });
-    var mz = marks.map(function (m) { return m.z; }).concat(xs && d.design ? [d.design.z] : []).filter(function (z) { return z != null && isFinite(z); });
+    var mz = marks.map(function (m) { return m.z; }).concat(marks.map(function (m) { return m.z != null && m.dia ? m.z + m.dia : null; })).concat(xs && d.design ? [d.design.z] : []).filter(function (z) { return z != null && isFinite(z); });
+    cuts.forEach(function (k) { mz.push(k.z0, k.z1); });
     if (isFinite(zmin)) { var lo = zmin - 30, hi = zmax + 30; mz.forEach(function (z) { if (z >= lo && z <= hi) { zmin = Math.min(zmin, z); zmax = Math.max(zmax, z); } }); } // crossing services' levels, within reason
     else if (mz.length) { zmin = Math.min.apply(null, mz); zmax = Math.max.apply(null, mz); }
     if (!isFinite(zmin)) { zmin = 0; zmax = 10; }
@@ -245,6 +262,19 @@
       x.fillStyle = DESIGN; x.beginPath(); x.moveTo(dx0, dy0); x.lineTo(dx0 - tr, dy0 - tr * 1.6); x.lineTo(dx0 + tr, dy0 - tr * 1.6); x.closePath(); x.fill();
       x.font = font(11, true); x.textAlign = 'left'; x.textBaseline = 'bottom'; x.fillText(d.design.z.toFixed(2), dx0 + tr + 3 * F, dy0 - 2 * F);
     }
+    // 3D model elements cut through (IFC): their true shape at the section
+    var lastCut = -1e9;
+    cuts.forEach(function (k) {
+      x.fillStyle = k.color; x.strokeStyle = k.color; x.lineWidth = 1.6 * F; x.lineJoin = 'round';
+      k.rings.forEach(function (rg) {
+        x.beginPath(); rg.forEach(function (q, i) { if (i) x.lineTo(X(q[0]), Y(q[1])); else x.moveTo(X(q[0]), Y(q[1])); });
+        var a = rg[0], b = rg[rg.length - 1], shut = Math.abs(a[0] - b[0]) < 0.01 && Math.abs(a[1] - b[1]) < 0.01;
+        if (shut) { x.closePath(); x.globalAlpha = 0.35; x.fill(); x.globalAlpha = 1; }
+        x.stroke();
+      });
+      var cx = X((k.c0 + k.c1) / 2), ty = Y(k.z1) - 4 * F;
+      if (cx - lastCut > 60 * F) { x.font = font(10, true); x.fillStyle = '#202124'; x.textAlign = 'center'; x.textBaseline = 'bottom'; x.fillText(String(k.name).slice(0, 24), cx, Math.max(M.t + 12 * F, ty)); lastCut = cx; }
+    });
     // lines that cross
     var top = g0, lastLbl = -1e9;
     marks.forEach(function (m) {
@@ -252,8 +282,11 @@
       x.beginPath(); x.moveTo(a, M.t); x.lineTo(a, M.t + ph); x.stroke(); x.setLineDash([]); x.globalAlpha = 1;
       var g = top ? interp(d, top, m.ch) : null;
       if (g != null) { x.fillStyle = m.color || XCOL; x.beginPath(); x.arc(a, Y(g), 3.5 * F, 0, 7); x.fill(); }
-      if (m.z != null) { var yz = Y(m.z); x.fillStyle = '#fff'; x.strokeStyle = m.color || XCOL; x.lineWidth = 2 * F; x.beginPath(); x.moveTo(a, yz - 5 * F); x.lineTo(a + 5 * F, yz); x.lineTo(a, yz + 5 * F); x.lineTo(a - 5 * F, yz); x.closePath(); x.fill(); x.stroke(); } // its own level (a 3D line)
-      if (a - lastLbl > 14 * F) { x.save(); x.translate(a + 3 * F, M.t + 4 * F); x.rotate(Math.PI / 2); x.fillStyle = '#3c4043'; x.font = font(10); x.textAlign = 'left'; x.textBaseline = 'bottom'; x.fillText(String(m.name).slice(0, 28) + (m.z != null ? ' · RL ' + m.z.toFixed(2) : ''), 0, 0); x.restore(); lastLbl = a; }
+      if (m.z != null && m.dia) { // a pipe of known size: its circle, invert at its level
+        var rx = Math.abs(X(m.ch + m.dia / 2) - a), ry = Math.abs(Y(m.z) - Y(m.z + m.dia));
+        x.strokeStyle = m.color || XCOL; x.fillStyle = '#fff'; x.lineWidth = 2 * F; x.beginPath(); x.ellipse(a, Y(m.z + m.dia / 2), Math.max(rx, 2.5 * F), Math.max(ry / 2, 2.5 * F), 0, 0, 7); x.fill(); x.stroke();
+      } else if (m.z != null) { var yz = Y(m.z); x.fillStyle = '#fff'; x.strokeStyle = m.color || XCOL; x.lineWidth = 2 * F; x.beginPath(); x.moveTo(a, yz - 5 * F); x.lineTo(a + 5 * F, yz); x.lineTo(a, yz + 5 * F); x.lineTo(a - 5 * F, yz); x.closePath(); x.fill(); x.stroke(); } // its own level (a 3D line)
+      if (a - lastLbl > 14 * F) { x.save(); x.translate(a + 3 * F, M.t + 4 * F); x.rotate(Math.PI / 2); x.fillStyle = '#3c4043'; x.font = font(10); x.textAlign = 'left'; x.textBaseline = 'bottom'; x.fillText(String(m.name).slice(0, 28) + (m.z != null ? ' · ' + (m.dia ? 'IL ' : 'RL ') + m.z.toFixed(2) : '') + (m.dia ? ' · Ø' + Math.round(m.dia * 1000) : ''), 0, 0); x.restore(); lastLbl = a; }
     });
     // measuring
     if (S.meas.length) {
@@ -322,8 +355,10 @@
       var v0 = f.d.series[0] && interp(f.d, f.d.series[0], S.cur), v1 = f.d.series[1] && interp(f.d, f.d.series[1], S.cur), des = f.d.series[0] && f.d.series[0].kind === 'design';
       if (v0 != null && v1 != null) { var dv = des ? v1 - v0 : v0 - v1; rows.push('<span>' + (des ? 'Ground − line' : 'Δ') + ' <b>' + (dv >= 0 ? '+' : '−') + Math.abs(dv).toFixed(2) + '</b></span>'); }
       var tol = (f.c1 - f.c0) / f.pw * 8, near = (S.mode === 'xs' ? S.xcross || [] : S.cross || []).filter(function (m) { return Math.abs(m.ch - S.cur) <= tol; });
+      var inEl = (S.mode === 'xs' ? S.xcuts || [] : S.cuts || []).filter(function (k) { return S.cur >= k.c0 - tol && S.cur <= k.c1 + tol; });
       html = '<b>' + (S.mode === 'xs' ? (Math.abs(S.cur) < 0.05 ? 'CL' : off(S.cur)) : fmtCh(S.startCh + S.cur, 1)) + '</b> ' + rows.join('') +
-        (near.length ? '<span class="x">Crosses: ' + near.slice(0, 4).map(function (m) { return esc(m.name) + (m.z != null ? ' RL <b>' + m.z.toFixed(2) + '</b>' : '') + (m.layer !== m.name ? ' <small>(' + esc(m.layer) + ')</small>' : ''); }).join(', ') + '</span>' : '');
+        (near.length ? '<span class="x">Crosses: ' + near.slice(0, 4).map(function (m) { return esc(m.name) + (m.z != null ? ' RL <b>' + m.z.toFixed(2) + '</b>' : '') + (m.dia ? ' Ø' + Math.round(m.dia * 1000) : '') + (m.layer !== m.name ? ' <small>(' + esc(m.layer) + ')</small>' : ''); }).join(', ') + '</span>' : '') +
+        (inEl.length ? '<span class="x">Model: ' + inEl.slice(0, 4).map(function (k) { return esc(k.name) + (k.type && k.type !== k.name ? ' <small>(' + esc(k.type) + ')</small>' : '') + ' RL <b>' + k.z0.toFixed(2) + '</b>–<b>' + k.z1.toFixed(2) + '</b>'; }).join(', ') + '</span>' : '');
     }
     r.innerHTML = html; r.hidden = !html;
   }
@@ -372,6 +407,8 @@
     });
     var marks = xs ? S.xcross || [] : S.cross || [];
     if (marks.length) { lines.push(''); lines.push('Lines crossing,' + (xs ? 'Offset (m)' : 'Chainage (m)') + ',Layer,RL of the line (m)'); marks.forEach(function (m) { lines.push([q(m.name), (xs ? m.ch : S.startCh + m.ch).toFixed(2), q(m.layer), m.z != null ? m.z.toFixed(3) : ''].join(',')); }); }
+    var cuts = xs ? S.xcuts || [] : S.cuts || [];
+    if (cuts.length) { lines.push(''); lines.push('Model elements cut,From ' + (xs ? 'offset' : 'chainage') + ' (m),To (m),Layer,Type,Bottom RL (m),Top RL (m)'); cuts.forEach(function (k) { lines.push([q(k.name), (xs ? k.c0 : S.startCh + k.c0).toFixed(2), (xs ? k.c1 : S.startCh + k.c1).toFixed(2), q(k.layer), q(k.type), k.z0.toFixed(3), k.z1.toFixed(3)].join(',')); }); }
     GC.saveBlob(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' }), fileBase() + '.csv');
   }
   function picture(w, h) {
@@ -385,7 +422,7 @@
     var MM = 72 / 25.4, W = 420 * MM, H = 297 * MM, doc = new P.Doc(W, H);
     var m = 12 * MM, d = cur(), xs = S.mode === 'xs', c = picture(3600, 1650), title = head2();
     if (!d) return;
-    var gw = W - 2 * m - 4 * MM, gh = gw * c.height / c.width, marks = xs ? S.xcross || [] : S.cross || [];
+    var gw = W - 2 * m - 4 * MM, gh = gw * c.height / c.width, marks = xs ? S.xcross || [] : S.cross || [], cuts = xs ? S.xcuts || [] : S.cuts || [];
     var who = (GC.settings.cloud && GC.settings.cloud.device) || GC.settings.lastName || '';
     GC.busy('Making the PDF…');
     Promise.all([P.canvasJpeg(c, 0.9), P.logo ? P.logo().catch(function () { return null; }) : null]).then(function (r) {
@@ -397,7 +434,9 @@
       doc.text(bx, y + 7 * MM, title, 15, true);
       doc.text(bx, y + 13 * MM, (xs ? (S.standalone ? '' : '±' + S.o.xw + ' m across ' + S.name + ', looking ahead (left to right)') : fmtCh(S.startCh) + ' to ' + fmtCh(S.startCh + d.len) + ' · ' + GC.fmtDist(d.len)) + (GC.project && GC.project.name ? ' · ' + GC.project.name : ''), 10, false, '#3c4043');
       doc.text(bx, y + 19 * MM, 'Levels: ' + (d.series.length ? d.series.map(function (s) { return s.name; }).join('; ') : 'none'), 9, false, '#3c4043');
-      if (marks.length) doc.text(bx, y + 24 * MM, ('Lines crossing: ' + marks.slice(0, 14).map(function (k) { return k.name + ' ' + (xs ? off(k.ch) : fmtCh(S.startCh + k.ch)) + (k.z != null ? ' (RL ' + k.z.toFixed(2) + ')' : ''); }).join('; ') + (marks.length > 14 ? '; …' : '')).slice(0, 260), 8, false, '#3c4043');
+      var lc = marks.length ? 'Lines crossing: ' + marks.slice(0, 14).map(function (k) { return k.name + ' ' + (xs ? off(k.ch) : fmtCh(S.startCh + k.ch)) + (k.z != null ? ' (' + (k.dia ? 'IL ' : 'RL ') + k.z.toFixed(2) + (k.dia ? ' Ø' + Math.round(k.dia * 1000) : '') + ')' : ''); }).join('; ') + (marks.length > 14 ? '; …' : '') : '';
+      var mc = cuts.length ? 'Model elements: ' + cuts.slice(0, 10).map(function (k) { return k.name + ' RL ' + k.z0.toFixed(2) + '–' + k.z1.toFixed(2); }).join('; ') + (cuts.length > 10 ? '; …' : '') : '';
+      if (lc || mc) doc.text(bx, y + 24 * MM, [lc, mc].filter(Boolean).join(' · ').slice(0, 300), 8, false, '#3c4043');
       doc.text(bx, y + 30 * MM, 'Heights in metres (QLD LiDAR: AHD). Points every ' + d.step.toFixed(d.step < 1 ? 2 : 0) + ' m. ' + new Date().toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' }) + (who ? ' · Prepared by ' + who : '') + ' · GeoCanvas. Not a survey.', 8, false, '#5c6862');
       if (logo) { var lh = 16 * MM, lw = lh * logo.w / logo.h; doc.image(doc.jpeg(logo.bytes, logo.w, logo.h), W - m - lw - 5 * MM, y + 2 * MM, lw, lh); }
       GC.busy(null);
@@ -406,7 +445,7 @@
       GC.saveBlob(blob, name);
     }).catch(function (e) { GC.busy(null); GC.toast('Could not make the PDF: ' + e.message, 'err'); });
   }
-  function head2() { return S.mode === 'xs' ? (S.standalone ? 'Cross-section (west to east)' : 'Cross-section at ' + fmtCh(S.startCh + S.xs.ch, 1)) : 'Long section · ' + S.name; }
+  function head2() { return S.mode === 'xs' ? (S.standalone ? (S.across ? 'Cross-section across ' + S.across : 'Cross-section (west to east)') : 'Cross-section at ' + fmtCh(S.startCh + S.xs.ch, 1)) : 'Long section · ' + S.name; }
 
   // ---------- opening ----------
   function show() {
@@ -474,12 +513,26 @@
       };
     });
   }
-  /** A cross-section through a place (from a terrain layer's card): west to east; Options sets the width. */
-  function crossAt(p) {
+  /** A cross-section through a place (from a terrain layer's card): west to east; Options sets the width.
+      o.across: a feature (a 3D model element) to cut square across: the section looks along its long side. */
+  function crossAt(p, o) {
     if (!GC.terrain) return;
-    S = { name: 'here', coords: [p, GC.terrain.offset(p, 90, 1)], startCh: 0, mode: 'xs', o: opts(), cur: null, meas: [], measuring: false, cross: [], standalone: true, center: p, brg: 0, prof: { len: 0 } };
+    var f = o && o.across, brg = f ? longSide(f.geometry) : null, nm = f && f.properties ? f.properties.Name || f.properties['IFC type'] : null;
+    S = { name: 'here', coords: [p, GC.terrain.offset(p, 90, 1)], startCh: 0, mode: 'xs', o: opts(), cur: null, meas: [], measuring: false, cross: [], standalone: true, center: p, brg: brg == null ? 0 : brg, across: brg == null ? null : nm || 'the element', prof: { len: 0 } };
     show(); openXs(0);
   }
+  /** The bearing (degrees) of the long side of a shape in plan, or null when it has none (round, square). */
+  function longSide(g) {
+    var pts = []; (function walk(c) { if (typeof c[0] === 'number') pts.push(c); else c.forEach(walk); })(g.coordinates || []);
+    if (pts.length < 3) return null;
+    var lat = pts[0][1] * Math.PI / 180, kx = Math.cos(lat), mx = 0, my = 0, sxx = 0, syy = 0, sxy = 0;
+    pts.forEach(function (q) { mx += q[0] * kx; my += q[1]; }); mx /= pts.length; my /= pts.length;
+    pts.forEach(function (q) { var dx = q[0] * kx - mx, dy = q[1] - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; });
+    var tr = sxx + syy, det = sxx * syy - sxy * sxy, l1 = tr / 2 + Math.sqrt(Math.max(0, tr * tr / 4 - det)), l2 = tr - l1;
+    if (!l1 || l2 / l1 > 0.6) return null; // no clear long side
+    var th = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    return (90 - th * 180 / Math.PI + 360) % 360;
+  }
 
-  GC.section = { open: open, forLine: forLine, forCad: forCad, crossAt: crossAt, close: close, isOpen: function () { return !!S; }, _test: { crossings: crossings, fmtCh: fmtCh, parseCh: parseCh, state: function () { return S; } } };
+  GC.section = { open: open, forLine: forLine, forCad: forCad, crossAt: crossAt, close: close, isOpen: function () { return !!S; }, _test: { crossings: crossings, fmtCh: fmtCh, parseCh: parseCh, pipeDia: pipeDia, longSide: longSide, state: function () { return S; } } };
 })(window);

@@ -401,7 +401,7 @@
               parts.forEach(function (pt) { finish(r, parts.length > 1 ? pt.name + ' (' + nm + ')' : pt.name, 'GeoPackage', pt.geojson, pt.epsg && Geo.CRS[pt.epsg] ? pt.epsg : null, false, files, pt.warnings.concat(pt.epsg && !Geo.CRS[pt.epsg] ? ['Its coordinate system (EPSG:' + pt.epsg + ') is not one GeoCanvas knows: choose it below.'] : []), { part: pt.part }); });
             }).catch(function (err) { r.failures.push({ file: e.name, error: /not a database|file is not/i.test(err.message) ? 'The GeoPackage is damaged or is not a SQLite file.' : err.message }); }));
           } else if (!/^(shp|shx|dbf|prj|cpg)$/.test(x)) {
-            r.failures.push({ file: e.name, error: 'Unsupported file type (.' + x + '). GeoCanvas imports KML, KMZ, shapefiles, GeoJSON, GPX, GeoTIFF, GeoPackage, LandXML, 12d Ascii (.12da), CSV survey points, DXF, PDF and ZIP files containing them.' });
+            r.failures.push({ file: e.name, error: 'Unsupported file type (.' + x + '). GeoCanvas imports KML, KMZ, shapefiles, GeoJSON, GPX, GeoTIFF, GeoPackage, LandXML, 12d Ascii (.12da), IFC, CSV survey points, DXF, PDF and ZIP files containing them.' });
           }
         } catch (err) {
           r.failures.push({ file: e.name, error: err instanceof SyntaxError ? 'The file is not valid ' + (x === 'gpx' ? 'GPX' : 'JSON') + '.' : err.message });

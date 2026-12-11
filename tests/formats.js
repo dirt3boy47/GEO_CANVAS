@@ -91,7 +91,7 @@ function dxf(E0, N0) {
   const C = [-27.4600, 151.9500];
   const setup = async (dev) => {
     const ctx = await b.newContext({ ...devices[dev] });
-    await ctx.addInitScript(() => { localStorage.setItem('gc.welcomed', '1'); localStorage.setItem('gc-section-opts', JSON.stringify({ lidar: false })); });
+    await ctx.addInitScript(() => { if (!localStorage.getItem('gc.settings')) localStorage.setItem('gc.settings', JSON.stringify({ advanced: true })); localStorage.setItem('gc.welcomed', '1'); localStorage.setItem('gc-section-opts', JSON.stringify({ lidar: false })); });
     await ctx.route(/arcgisonline|openstreetmap|opentopomap|spatial-gis|spatial-img|nominatim|google/, r => r.abort());
     const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
     await p.goto(URL); await p.waitForFunction(() => window.GC && GC.project && GC.terrain && GC.section && window.Formats, null, { timeout: 60000 });
