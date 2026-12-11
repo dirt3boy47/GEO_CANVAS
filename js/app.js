@@ -5,7 +5,7 @@
   'use strict';
   var Geo = global.Geo, Ink = global.Ink, Store = global.Store;
   var $ = function (id) { return document.getElementById(id); };
-  var GC = global.GC = { $: $, VERSION: '2026-12-10.5' };
+  var GC = global.GC = { $: $, VERSION: '2026-12-10.6' };
   var TOOWOOMBA = [-27.5598, 151.9507];
   GC.TOOWOOMBA = TOOWOOMBA;
 
@@ -615,7 +615,7 @@
     if (l.kind === 'stub') return 'on the team shelf';
     if (l.kind === 'drawing') return l.items.length + (l.items.length === 1 ? ' item' : ' items');
     if (l.kind === 'vector') { var n = (l.geojson.features || []).length; return n + (n === 1 ? ' feature' : ' features'); }
-    if (l.kind === 'raster') return 'Image';
+    if (l.kind === 'raster') return l.dem ? 'RL ' + Math.round(l.dem.min) + '–' + Math.round(l.dem.max) + ' m' : 'Image';
     if (l.kind === 'track') { var d = 0, pts = 0; (l.tracks || []).forEach(function (t) { d += t.distance || 0; pts += t.points.length; }); return (l.tracks || []).length + ' track' + ((l.tracks || []).length === 1 ? '' : 's') + ' · ' + GC.fmtDist(d); }
     if (l.kind === 'waypoints' && l.photoPts && GC.camera) { var wn = (l.waypoints || []).length, ws = l.waypoints.filter(function (w) { return GC.camera.shown(l, w); }).length; return wn + (wn === 1 ? ' photo point' : ' photo points') + (ws < wn ? ' · ' + ws + ' shown' : ''); }
     if (l.kind === 'waypoints') return (l.waypoints || []).length + ' waypoints';
@@ -627,7 +627,7 @@
     return '';
   };
   var KIND = { stub: 'On the team shelf', drawing: 'Annotation', vector: 'GIS', raster: 'Raster', track: 'GPS track', waypoints: 'Waypoints', cad: 'CAD', service: 'Map', geopdf: 'GeoPDF', permits: 'Permits' };
-  GC.kindLabel = function (l) { if (l.kind === 'stub') return GC.kindLabel({ kind: l.stubOf, format: l.format }); if (l.kind === 'libmap') { var s2 = GC.mymaps && GC.mymaps.get(l.ref); return s2 ? GC.kindLabel(s2) : 'Map'; } return (l.kind === 'vector' || l.format === 'Plan') && l.format ? l.format : KIND[l.kind]; };
+  GC.kindLabel = function (l) { if (l.kind === 'stub') return GC.kindLabel({ kind: l.stubOf, format: l.format }); if (l.kind === 'libmap') { var s2 = GC.mymaps && GC.mymaps.get(l.ref); return s2 ? GC.kindLabel(s2) : 'Map'; } if (l.kind === 'raster' && (l.dem || /^(Terrain|LandXML)/.test(l.format || ''))) return 'Terrain'; return (l.kind === 'vector' || l.format === 'Plan') && l.format ? l.format : KIND[l.kind]; };
 
   /** Inserts imported layers below the annotation layers by default. */
   GC.insertLayer = function (l, onTop) {
@@ -1047,6 +1047,8 @@
         '<label class="opt"><input type="checkbox" id="lo-file"' + (st.useFileStyle !== false ? ' checked' : '') + '> Use colours stored in the file (KML/GeoJSON styles)</label>' +
         '<label class="field">Label features by<select id="lo-label"><option value="">No labels</option>' + fields.map(function (f) { return '<option' + (f === l.labelField ? ' selected' : '') + '>' + GC.esc(f) + '</option>'; }).join('') + '</select></label>';
     } else if (l.kind === 'raster') {
+      if (l.dem) html += '<p class="hint">Terrain: ' + (l.dem.type === 'tin' ? 'LandXML surface “' + GC.esc(l.dem.surface) + '”, ' + (l.dem.n || 0).toLocaleString() + ' points' : 'DEM, ' + (l.dem.w || 0).toLocaleString() + ' × ' + (l.dem.h || 0).toLocaleString() + ' heights' + (l.dem.res ? ' every ' + l.dem.res + ' m' : '')) +
+        ' · RL ' + l.dem.min + ' to ' + l.dem.max + ' m · ' + GC.esc(Geo.crsLabel(l.dem.crs)) + '. Tap it for ground levels; long sections use it while it is shown.</p>';
       html += GC.lookHtml(l) + (l.rms != null ? '<p class="hint">Georeferenced on ' + (l.gcps || []).length + ' points, overall error ' + (l.rms < 1 ? (l.rms * 100).toFixed(0) + ' cm' : l.rms.toFixed(2) + ' m') + '.</p>' : '');
     } else if (l.kind === 'cad') {
       html += cadLayersHtml(l.cad, l) + '<label class="opt"><input type="checkbox" id="lo-text"' + (l.showText !== false ? ' checked' : '') + '> Show the drawing’s text</label>' +
@@ -1082,6 +1084,7 @@
     if (GC.shelf) html += GC.shelf.optionsHtml(l);
     html += '<div class="row-btns">' +
       (GC.parcels && cadSrc && cadSrc.kind === 'cad' ? '<button class="btn primary" data-a="parcels">Parcels along the alignment…</button>' : '') +
+      (GC.section && cadSrc && cadSrc.kind === 'cad' ? '<button class="btn" data-a="lsec">Long section of the alignment…</button>' : '') +
       '<button class="btn" data-a="zoom">Zoom to layer</button>' +
       '<button class="btn" data-a="up"' + (idx === p.layers.length - 1 ? ' disabled' : '') + '>Move up</button>' +
       '<button class="btn" data-a="down"' + (idx === 0 ? ' disabled' : '') + '>Move down</button>' +
@@ -1089,7 +1092,7 @@
       '<button class="btn" data-a="export">Export…</button>' +
       (isVec && l.hasSources && !keep ? '<button class="btn" data-a="crs">Change coordinate system…</button>' : '') +
       (l.kind === 'raster' && l.gcps && GC.georef && !keep ? '<button class="btn" data-a="georef">Adjust georeferencing…</button>' : '') +
-      (GC.mymaps && /^(raster|geopdf|cad|service)$/.test(l.kind) && !l.libRef && !keep ? '<button class="btn" data-a="tolib">Save to My maps</button>' : '') +
+      (GC.mymaps && /^(raster|geopdf|cad|service)$/.test(l.kind) && !l.libRef && !l.dem && !keep ? '<button class="btn" data-a="tolib">Save to My maps</button>' : '') +
       (GC.mymaps && (l.kind === 'libmap' || l.libRef) ? '<button class="btn" data-a="inlib">Show in My maps</button>' : '') +
       '</div><div class="actions"><button class="btn danger" data-a="del"' + (keep ? ' disabled title="Only team admins can remove shelf layers"' : '') + '>' + (GC.shelf && GC.shelf.isShelf(l) ? 'Remove from team' : 'Delete layer') + '</button><span class="spacer"></span><button class="btn primary" data-a="done">Done</button></div>';
     GC.modal(html, function (el, close) {
@@ -1124,6 +1127,7 @@
       el.querySelector('[data-a=done]').onclick = function () { q('#lo-name').onchange(); close(); };
       el.querySelector('[data-a=zoom]').onclick = function () { close(); GC.zoomToLayer(l); };
       if (q('[data-a=parcels]')) q('[data-a=parcels]').onclick = function () { close(); GC.parcels.forCad(l); };
+      if (q('[data-a=lsec]')) q('[data-a=lsec]').onclick = function () { close(); GC.section.forCad(l); };
       var move = function (d) { var i = p.layers.indexOf(l), j = i + d; while (p.layers[j] && p.layers[j].kind === 'stub') j += d; if (j < 0 || j >= p.layers.length) return; p.layers.splice(i, 1); p.layers.splice(j, 0, l); normFolders(); GC.applyLayerState(); GC.markDirty(); GC.refreshLayers(); close(); GC.layerOptions(l); };
       el.querySelector('[data-a=up]').onclick = function () { move(1); };
       el.querySelector('[data-a=down]').onclick = function () { move(-1); };

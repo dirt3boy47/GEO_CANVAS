@@ -314,5 +314,5 @@
     });
   }
 
-  GC.parcels = { forLine: forLine, forCad: forCad, run: run, analyse: analyse, classify: classify, CLS: CLS };
+  GC.parcels = { forLine: forLine, forCad: forCad, joinPaths: joinPaths, run: run, analyse: analyse, classify: classify, CLS: CLS };
 })(window);

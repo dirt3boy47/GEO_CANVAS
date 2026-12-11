@@ -224,10 +224,17 @@
       if (code === 32767) code = null;
       var bbox; try { bbox = img.getBoundingBox(); } catch (e) { throw new Error(name + ' has no georeferencing. Georeference it in QGIS first.'); }
       var W = img.getWidth(), H = img.getHeight(), k = Math.max(1, Math.max(W, H) / maxDim), w = Math.round(W / k), h = Math.round(H / k);
-      var nodata = img.getGDALNoData();
+      var nodata = img.getGDALNoData(), fd = img.getFileDirectory() || {};
+      // One band of heights (32-bit floats, or 16/32-bit integers that are not a palette): a terrain model (DEM)
+      var isDem = img.getSamplesPerPixel() === 1 && fd.PhotometricInterpretation !== 3 && (img.getSampleFormat() === 3 || img.getBitsPerSample() >= 16);
       return img.readRasters({ width: w, height: h, resampleMethod: 'nearest', interleave: false }).then(function (bands) {
-        var rgba = new Uint8ClampedArray(w * h * 4), spp = bands.length;
-        if (spp >= 3) {
+        var rgba = new Uint8ClampedArray(w * h * 4), spp = bands.length, dem = null;
+        if (isDem) {
+          var degs = bbox[0] >= -180 && bbox[2] <= 180 && bbox[1] >= -90 && bbox[3] <= 90, lat = (bbox[1] + bbox[3]) / 2;
+          var cx = (bbox[2] - bbox[0]) / w * (degs ? 111320 * Math.cos(lat * Math.PI / 180) : 1), cy = (bbox[3] - bbox[1]) / h * (degs ? 110540 : 1);
+          var rel = relief(bands[0], w, h, nodata, cx, cy); rgba = rel.rgba;
+          dem = { type: 'grid', file: files && files[0] ? files[0].name : name, min: rel.min, max: rel.max, w: W, h: H, res: +((bbox[2] - bbox[0]) / W * (degs ? 111320 * Math.cos(lat * Math.PI / 180) : 1)).toPrecision(3) };
+        } else if (spp >= 3) {
           var sc = bands[0] instanceof Uint16Array ? 1 / 257 : 1;
           for (var i = 0; i < w * h; i++) { rgba[i * 4] = bands[0][i] * sc; rgba[i * 4 + 1] = bands[1][i] * sc; rgba[i * 4 + 2] = bands[2][i] * sc; rgba[i * 4 + 3] = spp > 3 ? bands[3][i] * sc : 255; if (nodata != null && bands[0][i] === nodata && bands[1][i] === nodata) rgba[i * 4 + 3] = 0; }
         } else {
@@ -237,7 +244,7 @@
           var lo = vals[Math.floor(vals.length * 0.02)] || 0, hi = vals[Math.floor(vals.length * 0.98)] || 1, rg = hi > lo ? hi - lo : 1;
           for (var m = 0; m < w * h; m++) { var v = b[m]; if (!isFinite(v) || v === nodata) { rgba[m * 4 + 3] = 0; continue; } var gv = Math.max(0, Math.min(255, (v - lo) / rg * 255)); rgba[m * 4] = rgba[m * 4 + 1] = rgba[m * 4 + 2] = gv; rgba[m * 4 + 3] = 255; }
         }
-        var raw = { rgba: rgba, w: w, h: h, bbox: bbox };
+        var raw = { rgba: rgba, w: w, h: h, bbox: bbox, dem: dem };
         if (!code) {
           var geo = bbox[0] >= -180 && bbox[2] <= 180 && bbox[1] >= -90 && bbox[3] <= 90;
           if (!geo) { r.pending.push({ name: name, format: 'GeoTIFF', raster: raw, files: files, warnings: [], suggestions: Geo.pickerOptions(zoneHint(name)), explanation: name + ' is georeferenced in projected coordinates but does not say which coordinate system. Choose it to continue.' }); return; }
@@ -279,7 +286,34 @@
     var cv = document.createElement('canvas'); cv.width = ow; cv.height = oh;
     cv.getContext('2d').putImageData(new ImageData(out, ow, oh), 0, 0);
     var nw = Geo.unmerc(mb[0], mb[1]), se = Geo.unmerc(mb[2], mb[3]);
-    return { name: name, format: 'GeoTIFF', dataURL: cv.toDataURL('image/png'), bounds: [[se[1], nw[0]], [nw[1], se[0]]], crs: code, warnings: [], files: files };
+    var res = { name: name, format: raw.dem ? 'Terrain (DEM)' : 'GeoTIFF', dataURL: cv.toDataURL('image/png'), bounds: [[se[1], nw[0]], [nw[1], se[0]]], crs: code, warnings: [], files: files };
+    if (raw.dem) res.dem = Object.assign({}, raw.dem, { crs: code });
+    return res;
+  }
+
+  // ---------- terrain ----------
+  var RAMP = [[0, [38, 115, 72]], [0.22, [118, 170, 84]], [0.45, [226, 214, 126]], [0.68, [196, 140, 74]], [0.86, [150, 98, 70]], [1, [245, 245, 245]]];
+  /** Colour relief with hillshade of a height grid (row 0 at the top). cx, cy: cell size in metres. {rgba, min, max} */
+  function relief(z, w, h, nodata, cx, cy) {
+    var vals = [], n = w * h, step = Math.max(1, Math.floor(n / 60000)), ok = function (v) { return v === v && isFinite(v) && v !== nodata && v > -9000 && v < 1e5; };
+    for (var j = 0; j < n; j += step) if (ok(z[j])) vals.push(z[j]);
+    vals.sort(function (a, b) { return a - b; });
+    var lo = vals.length ? vals[Math.floor(vals.length * 0.01)] : 0, hi = vals.length ? vals[Math.floor(vals.length * 0.99)] : 1, rg = hi > lo ? hi - lo : 1;
+    var mn = vals.length ? vals[0] : 0, mx = vals.length ? vals[vals.length - 1] : 0;
+    var rgba = new Uint8ClampedArray(n * 4), az = 135 * Math.PI / 180, alt = 45 * Math.PI / 180, sa = Math.sin(alt), ca = Math.cos(alt);
+    var at = function (x, y) { x = x < 0 ? 0 : x >= w ? w - 1 : x; y = y < 0 ? 0 : y >= h ? h - 1 : y; return z[y * w + x]; };
+    for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) {
+      var i = y * w + x, v = z[i];
+      if (!ok(v)) continue;
+      var t = Math.max(0, Math.min(1, (v - lo) / rg)), k = 1; while (k < RAMP.length - 1 && RAMP[k][0] < t) k++;
+      var a = RAMP[k - 1], b = RAMP[k], f = (t - a[0]) / (b[0] - a[0] || 1);
+      var l = at(x - 1, y), r = at(x + 1, y), u = at(x, y - 1), d = at(x, y + 1);
+      if (!ok(l)) l = v; if (!ok(r)) r = v; if (!ok(u)) u = v; if (!ok(d)) d = v;
+      var dzdx = (r - l) / (2 * cx), dzdy = (d - u) / (2 * cy), slope = Math.atan(Math.sqrt(dzdx * dzdx + dzdy * dzdy)), aspect = Math.atan2(dzdy, -dzdx);
+      var shade = sa * Math.cos(slope) + ca * Math.sin(slope) * Math.cos(az - aspect), s = 0.45 + 0.75 * Math.max(0, shade);
+      rgba[i * 4] = (a[1][0] + (b[1][0] - a[1][0]) * f) * s; rgba[i * 4 + 1] = (a[1][1] + (b[1][1] - a[1][1]) * f) * s; rgba[i * 4 + 2] = (a[1][2] + (b[1][2] - a[1][2]) * f) * s; rgba[i * 4 + 3] = 255;
+    }
+    return { rgba: rgba, min: +mn.toFixed(2), max: +mx.toFixed(2) };
   }
 
   // ---------- main entry ----------
@@ -366,5 +400,5 @@
     return { vectors: [{ name: p.name, format: p.format, geojson: project(p.raw, code), crs: code, chosen: true, warnings: p.warnings, files: p.files }] };
   }
 
-  global.Importers = { importFiles: importFiles, resolvePending: resolvePending, project: project, bounds: bounds, eachCoord: eachCoord, KML_INTERNAL: KML_INTERNAL };
+  global.Importers = { importFiles: importFiles, resolvePending: resolvePending, warpRaster: warpRaster, relief: relief, project: project, bounds: bounds, eachCoord: eachCoord, KML_INTERNAL: KML_INTERNAL };
 })(typeof window !== 'undefined' ? window : global);

@@ -23,6 +23,7 @@
     return Promise.all(files.map(function (f) { return Store.putFile(GC.project.id, l.id, f.name, f.buf); })).catch(function () { l.hasSources = false; });
   }
 
+  GC.storeSources = storeSources;
   function addVector(v) {
     var l = { id: Ink.uid(), name: v.name, kind: 'vector', visible: true, opacity: 1, locked: true, geojson: v.geojson, crs: v.crs, assumed: !!v.assumed, format: v.format,
       warnings: v.warnings || [], style: { color: GC.nextLayerColor(), width: 2, fillOpacity: 0.2, useFileStyle: true }, labelField: v.geojson.features.length <= 300 ? guessLabel(v.geojson) : null, created: Date.now() };
@@ -40,8 +41,9 @@
   }
   function addRaster(r) {
     var l = { id: Ink.uid(), name: r.name, kind: 'raster', visible: true, opacity: 0.85, locked: true, dataURL: r.dataURL, bounds: r.bounds, crs: r.crs, format: r.format || 'GeoTIFF', warnings: r.warnings || [], created: Date.now() };
+    if (r.dem) { l.dem = r.dem; l.opacity = 0.7; } // a terrain model: its heights are read from the stored file (js/terrain.js)
     GC.insertLayer(l);
-    return Promise.resolve(l);
+    return (r.dem ? storeSources(l, r.files) : Promise.resolve()).then(function () { return l; });
   }
   function addOverlay(o) {
     return blobToDataURL(o.blob).then(function (url) {
@@ -74,6 +76,13 @@
   };
 
   function importFiles(files, opts) {
+    // LandXML: surfaces become terrain layers (js/terrain.js), one file at a time.
+    var lxs = GC.terrain ? files.filter(GC.terrain.isLandXML) : [];
+    if (lxs.length) {
+      var others = files.filter(function (f) { return lxs.indexOf(f) < 0; });
+      return lxs.reduce(function (chain, f) { return chain.then(function () { return GC.terrain.importLandXML(f); }); }, Promise.resolve())
+        .then(function () { return others.length ? importFiles(others, opts) : null; });
+    }
     // DXF drawings become reference layers (js/cad.js), one at a time.
     var dxfs = GC.cad ? files.filter(function (f) { return /\.dxf$/i.test(f.name); }) : [];
     if (dxfs.length) {
@@ -188,6 +197,11 @@
     if (g.type === 'Point') rows = rows.concat(posRows(g.coordinates[0], g.coordinates[1]));
     return rows;
   }
+  /** "Long section" in a line's More (js/section.js). */
+  function sectionItem(name, g) {
+    if (!GC.section || !g || !/LineString/.test(g.type)) return [];
+    return [{ label: 'Long section', fn: function () { GC.closeInspector(); GC.section.forLine(name, g); } }];
+  }
   /** Finds what was tapped, honouring the layer order (canvases do not take pointer events). */
   GC.pickAt = function (e) {
     var cp = [e.containerPoint.x, e.containerPoint.y], lp = e.layerPoint, ls = GC.project.layers.slice().reverse();
@@ -215,6 +229,7 @@
         return;
       }
     }
+    if (GC.terrain && GC.terrain.identify(e.latlng)) return; // ground levels, when a terrain layer is showing
     if (GC.library && GC.library.identify(e.latlng)) return; // geology unit, tenement… when a library map is showing
     if (GC.cadastre && GC.cadastre.identify(e.latlng)) return; // a lot, when lot boundaries are on
     GC.closeInspector();
@@ -343,7 +358,8 @@
       target: f.geometry, at: f.geometry && f.geometry.type === 'Point' ? f.geometry.coordinates : [tapAt.lng, tapAt.lat], highlight: f, zoom: GC.folderBounds(l, idx),
       photos: idx < 0 ? null : { refs: refs, onChange: function (left) { l.featPhotos = l.featPhotos || {}; if (left.length) l.featPhotos[idx] = left; else delete l.featPhotos[idx]; GC.markDirty(l.id); GC.refreshLayers(); } },
       note: idx < 0 ? null : { text: (l.featNotes && l.featNotes[idx]) || '', save: function (t) { l.featNotes = l.featNotes || {}; if (t) l.featNotes[idx] = t; else delete l.featNotes[idx]; GC.markDirty(l.id); } },
-      more: [{ label: 'Hide this feature', fn: function () { GC.closeInspector(); l.hiddenFeats = l.hiddenFeats || {}; l.hiddenFeats[idx] = 1; GC.renderLayer(l); GC.markDirty(l.id); GC.refreshLayers(); } }].concat(GC.parcels && f.geometry && /LineString/.test(f.geometry.type) ? [{ label: 'Parcels along this line', fn: function () { GC.closeInspector(); GC.parcels.forLine(name, f.geometry); } }] : []),
+      more: [{ label: 'Hide this feature', fn: function () { GC.closeInspector(); l.hiddenFeats = l.hiddenFeats || {}; l.hiddenFeats[idx] = 1; GC.renderLayer(l); GC.markDirty(l.id); GC.refreshLayers(); } }].concat(GC.parcels && f.geometry && /LineString/.test(f.geometry.type) ? [{ label: 'Parcels along this line', fn: function () { GC.closeInspector(); GC.parcels.forLine(name, f.geometry); } }] : [])
+        .concat(sectionItem(name, f.geometry)),
       onClose: function () { if (GC.selFeat && GC.selFeat.lid === l.id && GC.selFeat.idx === idx) GC.selFeat = null; if (row) row.classList.remove('sel'); }
     });
     if (html) resolveKmz(l, html).then(function (h) { body.querySelector('.gb-html').appendChild(htmlFrame(h, maxW, c.refit)); });
@@ -395,6 +411,7 @@
       GC.closeInspector(); GC.camera.newAction(g ? { geom: g } : { at: pt || [anchor.lng, anchor.lat] });
     } });
     if (GC.parcels && target && target.type === 'LineString') more.push({ label: 'Parcels along this line', fn: function () { GC.closeInspector(); GC.parcels.forLine(title.toLowerCase(), target); } });
+    more = more.concat(sectionItem(title, target));
     if (!l.locked) more.push({ label: 'Delete', danger: true, fn: function () { GC.closeInspector(); GC.editLayer(l.id, function (items) { return items.filter(function (x) { return x.id !== el.id; }); }); GC.toast('Deleted. Undo is available.'); } });
     var first = function (g) { var c = g.coordinates; while (typeof c[0] !== 'number') c = c[0]; return L.latLng(c[1], c[0]); };
     var anchor = at ? L.latLng(at[1], at[0]) : (tapLL || first(target));
@@ -405,7 +422,7 @@
     var dur = t.points.length > 1 ? (t.points[t.points.length - 1][2] - t.points[0][2]) / 1000 : 0, g = { type: 'LineString', coordinates: t.points.map(function (p) { return [p[0], p[1]]; }) };
     var anchor = tapLL || L.latLng(t.points[0][1], t.points[0][0]);
     GC.card.open({ ll: anchor, title: t.name, sub: l.name + ' · GPS track', target: g, highlight: g, zoom: GC.card.boundsOf(g),
-      more: GC.parcels && g.coordinates.length > 1 ? [{ label: 'Parcels along this track', fn: function () { GC.closeInspector(); GC.parcels.forLine(t.name, g); } }] : [],
+      more: (GC.parcels && g.coordinates.length > 1 ? [{ label: 'Parcels along this track', fn: function () { GC.closeInspector(); GC.parcels.forLine(t.name, g); } }] : []).concat(sectionItem(t.name, g)),
       body: rowsHtml([['Distance', GC.fmtDist(t.distance || 0)], ['Points', String(t.points.length)], ['Started', GC.fmtTime(t.points[0] ? t.points[0][2] : Date.now())], ['Duration', Math.floor(dur / 3600) + ' h ' + Math.round(dur / 60) % 60 + ' min']]) });
   };
   GC.inspectWaypoint = function (l, w) {
@@ -421,7 +438,7 @@
       target: shape || null, highlight: w.geom || null,
       photos: { refs: w.photos || [], onChange: l.locked ? null : function (refs) { if (refs.length) w.photos = refs; else delete w.photos; GC.renderLayer(l); GC.markDirty(l.id); } },
       note: l.locked ? null : { text: w.note || '', save: function (t) { w.note = t; GC.renderLayer(l); GC.markDirty(l.id); } },
-      more: (GC.parcels && w.geom && w.geom.type === 'LineString' ? [{ label: 'Parcels along this line', fn: function () { GC.closeInspector(); GC.parcels.forLine(w.name || 'the action line', w.geom); } }] : []).concat(l.locked ? [] : (w.sketch ? [{ label: 'Edit drawing', fn: function () { GC.camera.sketch({ l: l, w: w }); } }] : w.geom ? [] : [
+      more: (GC.parcels && w.geom && w.geom.type === 'LineString' ? [{ label: 'Parcels along this line', fn: function () { GC.closeInspector(); GC.parcels.forLine(w.name || 'the action line', w.geom); } }] : []).concat(sectionItem(w.name || 'Action line', w.geom)).concat(l.locked ? [] : (w.sketch ? [{ label: 'Edit drawing', fn: function () { GC.camera.sketch({ l: l, w: w }); } }] : w.geom ? [] : [
         { label: 'Move pin', fn: function () {
           GC.closeInspector(); GC.toast('Tap the map where “' + (w.name || 'the waypoint') + '” should be.', null, 8000);
           GC.placeOnce = function (p) { w.lat = Math.round(p.lat * 1e7) / 1e7; w.lon = Math.round(p.lng * 1e7) / 1e7; w.acc = null; w.moved = true; GC.renderLayer(l); GC.markDirty(l.id); GC.toast('Moved.'); GC.inspectWaypoint(l, w); };

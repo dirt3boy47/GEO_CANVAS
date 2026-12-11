@@ -81,9 +81,10 @@
     $('ms-undo').disabled = !M.pts.length; $('ms-clear').disabled = !M.pts.length;
     $('ms-save').disabled = $('ms-action').disabled = M.mode === 'area' ? M.pts.length < 3 : M.pts.length < 2;
     $('ms-parcels').hidden = !!M.action || M.mode !== 'line'; $('ms-parcels').disabled = M.pts.length < 2;
+    $('ms-section').hidden = !GC.section || !!M.action || M.mode !== 'line'; $('ms-section').disabled = M.pts.length < 2;
     $('ms-save').hidden = !!M.action || !!M.area; $('ms-title').textContent = M.area ? M.area.title : M.action ? (M.mode === 'area' ? 'Draw the action area' : 'Draw the action line') : 'Measure';
     $('ms-action').textContent = M.area ? M.area.button : 'Create action'; $('ms-mode').hidden = !!M.area;
-    if (M.area) $('ms-parcels').hidden = true;
+    if (M.area) $('ms-parcels').hidden = $('ms-section').hidden = true;
     Array.prototype.forEach.call($('ms-mode').children, function (b) { b.classList.toggle('on', b.getAttribute('data-m') === M.mode); });
     $('ms-free').checked = M.free;
   }
@@ -198,6 +199,7 @@
     M.mode = mode === 'line' ? 'line' : 'area'; M.action = true; open();
     GC.toast(M.mode === 'area' ? 'Tap the corners of the area (or trace it with the Pencil), then Create action.' : 'Tap along the line (or trace it with the Pencil), then Create action.', null, 6000);
   }
+  $('ms-section').onclick = function () { var c = coords(); if (c.length < 2 || !GC.section) return; close(); GC.section.open('the measured line', c); };
   $('ms-parcels').onclick = function () { var c = coords(); if (c.length < 2 || !GC.parcels) return; close(); GC.parcels.forLine('the measured line', { type: 'LineString', coordinates: c }); };
   $('ms-action').onclick = function () {
     var c = coords(), area = M.mode === 'area';
