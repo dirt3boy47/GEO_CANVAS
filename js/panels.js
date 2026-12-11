@@ -148,19 +148,23 @@
         if (b) map.fitBounds(b, { padding: [60, 60], maxZoom: 18 });
         if (document.body.classList.contains('no-sidebar')) document.body.classList.remove('no-sidebar');
       }
-      if (report.failures.length || report.warnings.length || report.skipped.length) showReport(added, report);
-      else if (added.length) GC.toast('Imported ' + added.map(function (l) { return '“' + l.name + '”'; }).join(', ') + (added.some(function (l) { return l.dem; }) ? ': tap a terrain layer for ground levels, or any line › More › Long section.' : added.some(function (l) { return l.part || /LandXML|12d/.test(l.format || ''); }) ? '. Tap a line › More › Long section for its levels.' : '.'), 'ok', 7000);
+      var tag = GC.permits ? added.filter(GC.permits.taggable) : [], tagAct = tag.length ? { label: 'Use in permit checks…', fn: function () { GC.permits.tagDialog(tag); } } : null;
+      if (report.failures.length || report.warnings.length || report.skipped.length) showReport(added, report, tag);
+      else if (added.length) GC.toast('Imported ' + added.map(function (l) { return '“' + l.name + '”'; }).join(', ') + (added.some(function (l) { return l.dem; }) ? ': tap a terrain layer for ground levels, or any line › More › Long section.' : added.some(function (l) { return l.part || /LandXML|12d/.test(l.format || ''); }) ? '. Tap a line › More › Long section for its levels.' : '.'), 'ok', tagAct ? 10000 : 7000, tagAct);
       GC.saveNow();
     }).catch(function (e) { GC.busy(null); GC.toast('Import failed: ' + e.message, 'err'); });
   }
   GC.importFiles = importFiles;
-  function showReport(added, rep) {
+  function showReport(added, rep, tag) {
     var h = '<h2>Import report</h2>';
     if (added.length) h += '<p class="ok">✓ Imported: ' + added.map(function (l) { return esc(l.name); }).join(', ') + '</p>';
     rep.warnings.forEach(function (w) { h += '<div class="warn"><b>' + esc(w.name) + ':</b> ' + w.w.map(esc).join(' ') + '</div>'; });
     rep.skipped.forEach(function (n) { h += '<p class="hint">Skipped (no coordinate system chosen): ' + esc(n) + '</p>'; });
     rep.failures.forEach(function (f) { h += '<p class="fail">✗ <b>' + esc(f.file) + '</b> — ' + esc(f.error) + '</p>'; });
-    GC.modal(h + '<div class="actions"><button class="btn primary" data-a="ok">OK</button></div>', function (el, close) { el.querySelector('[data-a=ok]').onclick = close; });
+    GC.modal(h + '<div class="actions">' + (tag && tag.length ? '<button class="btn" data-a="ptag">Use in permit checks…</button>' : '') + '<button class="btn primary" data-a="ok">OK</button></div>', function (el, close) {
+      el.querySelector('[data-a=ok]').onclick = close;
+      var pt = el.querySelector('[data-a=ptag]'); if (pt) pt.onclick = function () { close(); GC.permits.tagDialog(tag); };
+    });
   }
 
   /** Re-reads a layer's original files in another coordinate system. */

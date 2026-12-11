@@ -472,6 +472,13 @@ body.draw #hud { bottom: calc(82px + var(--safe-b)); }
 .toast { background: var(--panel); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 12px; padding: 10px 14px; box-shadow: var(--shadow); font-weight: 550; pointer-events: auto; }
 .toast.warn { border-left-color: var(--signal); }
 .toast.err { border-left-color: var(--danger); }
+.toast-act { display: block; margin-top: 8px; padding: 6px 12px; min-height: 0; font-size: 13.5px; }
+.ptag { display: inline-flex; align-items: center; gap: 1px; margin-right: 5px; padding: 0 5px; border-radius: 6px; font-size: 11px; line-height: 17px; vertical-align: 1px; background: #fff3e0; color: #8a4b00; border: 1px solid #ffcc80; }
+.ptag small { font-size: 10px; font-weight: 600; }
+.ptag.stop, .ptag.nogo { background: #ffebee; color: #b71c1c; border-color: #ef9a9a; }
+.ptag-more[hidden] { display: none; }
+.ptag-layer { border-top: 1px solid var(--line); padding: 8px 0 2px; }
+.ptag-layer > b { display: block; margin: 0 6px 2px; }
 #busy { position: fixed; z-index: 1500; bottom: calc(80px + var(--safe-b)); left: 50%; -webkit-transform: translateX(-50%); transform: translateX(-50%); padding: 10px 16px; display: flex; gap: 10px; align-items: center; font-weight: 600; }
 .spinner { width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid var(--line); border-top-color: var(--accent); -webkit-animation: spin .8s linear infinite; animation: spin .8s linear infinite; }
 @-webkit-keyframes spin { to { -webkit-transform: rotate(360deg); } }

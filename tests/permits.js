@@ -42,6 +42,41 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     await p.selectOption('#lo-ptag', 'services'); await p.click('#modal [data-a=done]');
     ok(await p.evaluate(() => GC.layerById('wm1').permitTag === 'services'), dev + ': the layer is tagged as underground services');
 
+    // per layer: its own distance and clash level, a badge in the layer list
+    await p.evaluate(c => {
+      const n = c[0] + 100 / 110574, l = { id: 'gas1', name: 'Gas mains', kind: 'vector', visible: true, opacity: 1, locked: false, style: {}, geojson: { type: 'FeatureCollection', features: [
+        { type: 'Feature', properties: { name: 'DN100 gas main' }, geometry: { type: 'LineString', coordinates: [[c[1] - 0.002, n], [c[1] + 0.002, n]] } }] } };
+      GC.insertLayer(l); GC.renderLayer(l); GC.applyLayerState(); GC.refreshLayers(); GC.layerOptions(l);
+    }, C);
+    const probe = () => p.evaluate(c => { const m = 1 / 110574, n = c[0] + 100 * m, kx = 1 / (111320 * Math.cos(c[0] * Math.PI / 180)), s = n - 7 * m, N = s - 8 * m, w = c[1] - 4 * kx, e = c[1] + 4 * kx;
+      return GC.permits.clashes({ id: 'probe', type: 'dig', area: { type: 'Polygon', coordinates: [[[w, N], [e, N], [e, s], [w, s], [w, N]]] }, from: Date.now(), to: Date.now() + 864e5 })
+        .filter(x => /gas/i.test(x.t)).map(x => x.lvl + ':' + x.d); }, C);
+    ok(await p.isHidden('#lo-pmore'), dev + ': the distance and level appear only for underground services');
+    await p.selectOption('#lo-ptag', 'services');
+    ok(await p.isVisible('#lo-pdist') && (await p.inputValue('#lo-pdist')) === '5' && (await p.inputValue('#lo-plvl')) === 'warn', dev + ': underground services: clash within 5 m and warn, by default');
+    ok((await probe()).length === 0, dev + ': a permit area 7 m from the gas main is no clash within 5 m');
+    await p.fill('#lo-pdist', '10'); await p.dispatchEvent('#lo-pdist', 'change');
+    let gc = await probe();
+    ok(gc.length === 1 && /^warn:7(\.\d)? m from the area$/.test(gc[0]), dev + ': within 10 m it is a warning, 7 m away (' + gc + ')');
+    await p.selectOption('#lo-plvl', 'stop');
+    gc = await probe();
+    ok(gc.length === 1 && /^stop:/.test(gc[0]) && /set to stop/.test(gc[0]), dev + ': set to Stop, it is a stop (' + gc + ')');
+    await p.click('#modal [data-a=done]');
+    const badges = await p.evaluate(() => [...document.querySelectorAll('#layer-list .layer, .layer')].map(li => { const b = li.querySelector('.lname .ptag'); return (li.querySelector('.lname') || {}).textContent + '|' + (b ? b.className + '|' + b.title : ''); }));
+    ok(badges.some(t => /Gas mains/.test(t) && /ptag stop/.test(t) && /stops within 10 m/.test(t) && /⚡10m/.test(t)) && badges.some(t => /Water mains/.test(t) && /ptag warn/.test(t) && /warns within 5 m/.test(t)), dev + ': the layer list shows a badge on tagged layers, with distance and level (' + badges.filter(t => /ptag/.test(t)).join(' ; ') + ')');
+    ok(await p.evaluate(() => { const l = GC.layerById('gas1'); return l.permitDist === 10 && l.permitLevel === 'stop'; }), dev + ': the distance and level are kept on the layer');
+
+    // straight after an import: the toast offers Use in permit checks…, for each new layer
+    await p.evaluate(c => GC.importFiles([new File([JSON.stringify({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: { name: 'Heritage site' }, geometry: { type: 'Polygon', coordinates: [[[c[1], c[0] - 0.003], [c[1] + 0.001, c[0] - 0.003], [c[1] + 0.001, c[0] - 0.004], [c[1], c[0] - 0.003]]] } }] })], 'Heritage areas.geojson')]), C);
+    await p.waitForSelector('.toast .toast-act', { timeout: 15000 });
+    ok(/Imported “Heritage areas”/.test(await p.textContent('.toast:has(.toast-act)')) && /Use in permit checks/.test(await p.textContent('.toast .toast-act')), dev + ': after an import the toast offers “Use in permit checks…”');
+    await p.click('.toast .toast-act');
+    await p.waitForSelector('#modal .ptag-layer');
+    ok(/Heritage areas/.test(await p.textContent('#modal .ptag-layer')), dev + ': it lists the imported layer with the permit check choices');
+    await p.selectOption('#modal [id$=-ptag]', 'nogo'); await p.click('#modal [data-a=ok]');
+    ok(await p.evaluate(() => GC.project.layers.find(l => l.name === 'Heritage areas').permitTag === 'nogo'), dev + ': and tags it as a no-go zone');
+    await p.evaluate(() => { GC.removeLayer('gas1'); GC.removeLayer(GC.project.layers.find(l => l.name === 'Heritage areas').id); GC.refreshLayers(); GC.map.setView([-27.5598, 151.9507], 18, { animate: false }); });
+
     // Permits › New permit › Dig
     await p.click('#btn-permits');
     ok(/No permits yet/.test(await p.textContent('#modal')), dev + ': the Permits register opens, empty');
