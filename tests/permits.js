@@ -113,7 +113,7 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     // step 2: draw the area inside it
     await p.waitForSelector('#measure-panel:not([hidden])');
     ok(!(await p.$('#plan-bar')) && await p.evaluate(() => [...document.querySelectorAll('.pm-sheet-tip')].some(t => /Plan sheet · 1:[\d,]+ at A3/.test(t.textContent))), dev + ': Next: the sheet stays on the map as an outline (' + fr + ') while the area is drawn');
-    ok(/Draw the dig area/.test(await p.textContent('#ms-title')) && (await p.textContent('#ms-action')) === 'Use this area' && await p.evaluate(() => document.getElementById('ms-mode').hidden), dev + ': the measure panel asks for the dig area (' + await p.textContent('#ms-title') + ')');
+    ok(/Draw the excavation area/.test(await p.textContent('#ms-title')) && (await p.textContent('#ms-action')) === 'Use this area' && await p.evaluate(() => document.getElementById('ms-mode').hidden), dev + ': the measure panel asks for the excavation area (' + await p.textContent('#ms-title') + ')');
     for (const [dx, dy] of [[-80, -60], [80, -60], [80, 60], [-80, 60]]) { await p.mouse.click(cx + dx, cy + dy); await p.waitForTimeout(120); }
     await p.click('#ms-action');
     await p.waitForSelector('#modal .pm-form');
@@ -124,24 +124,27 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     ok(/No Before You Dig job number/.test(formTxt), dev + ': and flags the missing Before You Dig number');
     await p.fill('#pf-title', 'Trench for new hydrant'); await p.fill('#pf-holder', 'Alex Crew'); await p.fill('#pf-byda', '34567890');
     await p.fill('#pf-bydaDate', new Date().toISOString().slice(0, 10)); await p.dispatchEvent('#pf-bydaDate', 'change');
-    await p.selectOption('#pf-method', 'Vacuum / hydro excavation'); await p.fill('#pf-depth', '1.2');
+    await p.click('#modal [data-a=pb-y]'); // Part B of the Permit to Excavate: all Y (tests/pte.js covers the questionnaire)
     ok(!/Before You Dig/.test(await p.textContent('#pf-clash')), dev + ': with a fresh Before You Dig number the warning goes');
     await shot(p, 'permit-form');
     await p.click('#modal [data-a=ok]');
     await p.waitForSelector('#modal .pm-sheet');
     let sheet = await p.textContent('#modal');
-    const no = (sheet.match(/DIG-\d{6}-[A-Z0-9]{3}/) || [])[0];
+    const no = (sheet.match(/PTE-\d{6}-[A-Z0-9]{3}/) || [])[0];
     ok(!!no && /Awaiting approval/.test(sheet) && /Trench for new hydrant/.test(sheet), dev + ': submitting raises ' + no + ', awaiting approval');
     ok(/Assets in and near the area \(\d+\)/.test(sheet) && /DN150 water main/.test(await p.textContent('#modal .pm-assets')), dev + ': the permit lists the assets in and near its area');
     const lay = await p.evaluate(() => { const l = GC.project.layers.find(x => x.kind === 'permits'); const v = GC.views[l.id]; let n = 0; v.group.eachLayer(x => { if (x._gcPermit) n++; }); return { n, k: GC.kindLabel(l), c: GC.layerCount(l) }; });
     ok(lay.n === 1 && lay.k === 'Permits' && /1 permit · 1 open/.test(lay.c), dev + ': a Permits layer shows its area on the map (' + lay.c + ')');
 
     // approve: the clash review must be ticked
+    const sig = async () => { await p.locator('#modal .pm-sig').scrollIntoViewIfNeeded(); const s = await p.locator('#modal .pm-sig').boundingBox(); await p.mouse.move(s.x + 30, s.y + 80); await p.mouse.down(); for (let i = 1; i <= 12; i++) await p.mouse.move(s.x + 30 + i * 20, s.y + 80 + (i % 2 ? -30 : 25)); await p.mouse.up(); };
     await p.click('#modal [data-act=approve]');
     ok(!!(await p.$('#ps-rev')), dev + ': approving shows the clash check with a “reviewed” tick');
     await p.click('#modal [data-a=ok]');
     ok(/reviewed the clashes/.test(await p.textContent('#ps-err')), dev + ': approving without ticking it is refused');
     await p.check('#ps-rev'); await p.fill('#ps-cond', 'Pothole the main by vacuum before any machine digs.');
+    for (const c of await p.$$('#modal [data-c]')) await c.check(); // Part C
+    await p.fill('#ps-name', 'Jordan Issuer'); await sig();
     await p.click('#modal [data-a=ok]');
     await p.waitForSelector('#modal .pm-sheet');
     sheet = await p.textContent('#modal');
@@ -149,17 +152,13 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
 
     // issue: checklist and signature
     await p.click('#modal [data-act=issue]');
-    const sig = async () => { const s = await p.locator('#modal .pm-sig').boundingBox(); await p.mouse.move(s.x + 30, s.y + 80); await p.mouse.down(); for (let i = 1; i <= 12; i++) await p.mouse.move(s.x + 30 + i * 20, s.y + 80 + (i % 2 ? -30 : 25)); await p.mouse.up(); };
-    await p.click('#modal [data-a=ok]');
-    ok(/Tick every checklist item/.test(await p.textContent('#ps-err')), dev + ': issuing needs every checklist item ticked');
-    for (const c of await p.$$('#modal [data-c]')) await c.check();
     await p.click('#modal [data-a=ok]');
     ok(/signature is needed/.test(await p.textContent('#ps-err')), dev + ': and the receiver’s signature');
     await sig(); await shot(p, 'permit-issue');
     await p.click('#modal [data-a=ok]');
     await p.waitForSelector('#modal .pm-sheet');
     sheet = await p.textContent('#modal');
-    ok(/Active/.test(sheet) && /Checklist at issue/.test(sheet) && /Issued/.test(sheet), dev + ': issued: active, with the checklist recorded');
+    ok(/Active/.test(sheet) && /Issued/.test(sheet), dev + ': issued (Part D accepted): active');
     const issueSig = await p.evaluate(() => { const x = GC.permits.all()[0].p.log.find(e => e.act === 'issue'); return x && x.sig && x.sig.length; });
     ok(issueSig > 500 && issueSig < 40000, dev + ': the signature is kept as a small picture (' + issueSig + ' chars)');
 
@@ -263,6 +262,8 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     await p.click('#modal [data-act=close]');
     for (const c of await p.$$('#modal [data-c]')) await c.check();
     await p.fill('#ps-name', 'Site manager'); await sig();
+    await p.click('#modal [data-a=ok]'); await p.waitForSelector('#modal .pm-step');
+    await p.fill('#ps-name', 'Jordan Issuer'); await sig(); // Part F
     await p.click('#modal [data-a=ok]'); await p.waitForSelector('#modal .pm-sheet');
     ok(/Closed/.test(await p.textContent('#modal .pm-badge')), dev + ': close-out closes the permit');
     const shown = await p.evaluate(() => { const l = GC.permits.all()[0].l, cnt = () => { let n = 0; GC.views[l.id].group.eachLayer(x => { if (x._gcPermit && x._gcPermit.id === GC.permits.all()[0].p.id) n++; }); return n; }; const a = cnt(); l.showClosed = true; GC.renderLayer(l); const b2 = cnt(); l.showClosed = false; GC.renderLayer(l); return [a, b2]; });
