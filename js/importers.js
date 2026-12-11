@@ -10,7 +10,16 @@
   function readFile(file) {
     return new Promise(function (res, rej) { var r = new FileReader(); r.onload = function () { res(r.result); }; r.onerror = function () { rej(new Error('Could not read ' + file.name)); }; r.readAsArrayBuffer(file); });
   }
-  function text(buf) { try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) { return new TextDecoder('windows-1252').decode(buf); } }
+  function text(buf) {
+    // UTF-16 (12d Model 15 and some Windows tools write it), by its byte-order mark or, without one, by its zero bytes
+    var u = new Uint8Array(buf, 0, Math.min(buf.byteLength, 4096)), zo = 0, ze = 0;
+    if (u[0] === 0xff && u[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf);
+    if (u[0] === 0xfe && u[1] === 0xff) return new TextDecoder('utf-16be').decode(buf);
+    for (var i = 0; i + 1 < u.length; i += 2) { if (!u[i]) ze++; if (!u[i + 1]) zo++; }
+    if (u.length >= 8 && zo > u.length / 4 && ze < u.length / 40) return new TextDecoder('utf-16le').decode(buf);
+    if (u.length >= 8 && ze > u.length / 4 && zo < u.length / 40) return new TextDecoder('utf-16be').decode(buf);
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) { return new TextDecoder('windows-1252').decode(buf); }
+  }
 
   // ---------- coordinate walking ----------
   function eachCoord(g, f) {
