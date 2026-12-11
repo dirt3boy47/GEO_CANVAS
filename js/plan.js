@@ -323,6 +323,7 @@
 
     // legend between
     var items = legendOf(lr.drawn), ls = a3 ? 7.5 : 6.8, rowH = ls * 1.55, room = Math.floor((fy - 3 * MM - (y + 9)) / rowH);
+    if (opt.assets && opt.assets.length) room = Math.min(room, Math.max(3, Math.floor(room * 0.4)));
     if (items.length && room > 0) {
       doc.text(ix, y + 6.5, 'LEGEND', 6.5, true, grey); y += 9;
       var shown = items.length > room ? items.slice(0, room - 1) : items;
@@ -336,7 +337,22 @@
         doc.text(sx + swW + 2 * MM, sy + ls * 0.35, nm + (cut ? '…' : ''), ls, false, ink);
         y += rowH;
       });
-      if (shown.length < items.length) { doc.text(ix, y + ls, '+ ' + (items.length - shown.length) + ' more layers', ls, false, grey); }
+      if (shown.length < items.length) { doc.text(ix, y + ls, '+ ' + (items.length - shown.length) + ' more layers', ls, false, grey); y += rowH; }
+    }
+    // assets (a permit's plan sheet): name and type, then chainage and service, as many as fit
+    if (opt.assets && opt.assets.length) {
+      var as = a3 ? 6.8 : 6.2, aH = as * 1.3, left = Math.floor((fy - 3 * MM - (y + 12)) / (aH * 2 + 1.5));
+      if (left > 0) {
+        y += 3; doc.line(x0, y, x0 + bw, y, ink, 0.5); y += 3;
+        doc.text(ix, y + 6.5, 'ASSETS IN AND NEAR THE AREA (' + opt.assets.length + ')', 6.5, true, grey); y += 9;
+        var fitT = function (t, w, sz, b) { var c = false; while (tw(t + (c ? '…' : ''), sz, b) > w && t.length > 4) { t = t.slice(0, -1); c = true; } return t + (c ? '…' : ''); };
+        var showA = opt.assets.length > left ? opt.assets.slice(0, left - 1) : opt.assets;
+        showA.forEach(function (a) {
+          y += aH; doc.text(ix, y, fitT(a.name + (a.type ? ' · ' + a.type : ''), iw, as, true), as, true, ink);
+          y += aH; doc.text(ix, y, fitT([a.ch, a.service].filter(Boolean).join(' · ') || ' ', iw, as), as, false, grey); y += 1.5;
+        });
+        if (showA.length < opt.assets.length) { y += aH; doc.text(ix, y, '+ ' + (opt.assets.length - showA.length) + ' more: see the permit’s asset list', as, false, grey); }
+      }
     }
     doc.line(x0, fy - 2.2 * MM, x0 + bw, fy - 2.2 * MM, ink, 0.5);
     var yy = fy + 1.5 * MM;

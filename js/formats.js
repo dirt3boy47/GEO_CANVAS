@@ -380,6 +380,8 @@
         if (!keys.length) return;
         var vp = { name: String(va[keys.filter(function (k) { return typeof va[k] === 'string'; })[0]] || keys[0]), type: 'vertex', string: pr.name || '' };
         if (pr.model) vp.model = pr.model; if (pr.stroke) vp['marker-color'] = pr.stroke;
+        var acc = isFinite(pr['@ch0']) ? pr['@ch0'] : 0; for (var j = 1; j <= i; j++) acc += Math.hypot(pts[j][0] - pts[j - 1][0], pts[j][1] - pts[j - 1][1]);
+        vp.Chainage = Math.round(acc * 1000) / 1000; // along the string, in the file's own grid metres (as 12d gives it)
         keys.forEach(function (k) { vp[k] = va[k]; });
         feats.push(feat({ type: 'Point', coordinates: pts[i].slice() }, vp));
       });

@@ -66,6 +66,25 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     ok(badges.some(t => /Gas mains/.test(t) && /ptag stop/.test(t) && /stops within 10 m/.test(t) && /⚡10m/.test(t)) && badges.some(t => /Water mains/.test(t) && /ptag warn/.test(t) && /warns within 5 m/.test(t)), dev + ': the layer list shows a badge on tagged layers, with distance and level (' + badges.filter(t => /ptag/.test(t)).join(' ; ') + ')');
     ok(await p.evaluate(() => { const l = GC.layerById('gas1'); return l.permitDist === 10 && l.permitLevel === 'stop'; }), dev + ': the distance and level are kept on the layer');
 
+    // the assets in and near a permit area: name, type from its code, chainage along the design line, service
+    const assetList = await p.evaluate(c => {
+      const lon = c[1], lat = c[0] + 100 / 110574, kx = 1 / (111320 * Math.cos(c[0] * Math.PI / 180)), m = 1 / 110574;
+      const line = [[lon - 50 * kx, lat - 30 * m], [lon + 50 * kx, lat - 30 * m]]; // a design main 30 m south of the gas main, west to east, CH 1000 at its west end
+      GC.insertLayer({ id: 'dm1', name: 'Design water', kind: 'vector', visible: true, opacity: 1, style: {}, geojson: { type: 'FeatureCollection', features: [
+        { type: 'Feature', properties: { name: 'PTW-01 DN600 DICL', '@ch0': 1000 }, geometry: { type: 'LineString', coordinates: line } },
+        { type: 'Feature', properties: { name: 'AV TYPE 1A', string: 'PTW-01 DN600 DICL' }, geometry: { type: 'Point', coordinates: [lon + 10 * kx, lat - 30 * m] } },
+        { type: 'Feature', properties: { name: 'Telstra pit', OWNER: 'Telstra' }, geometry: { type: 'Point', coordinates: [lon, lat - 28 * m] } },
+        { type: 'Feature', properties: { name: 'DN100 gas offtake' }, geometry: { type: 'LineString', coordinates: [[lon - 5 * kx, lat - 20 * m], [lon - 5 * kx, lat - 40 * m]] } }] } });
+      const sq = [[lon - 15 * kx, lat - 40 * m], [lon + 15 * kx, lat - 40 * m], [lon + 15 * kx, lat - 20 * m], [lon - 15 * kx, lat - 20 * m], [lon - 15 * kx, lat - 40 * m]];
+      const r = GC.permits.assets({ id: 'pa', type: 'dig', area: { type: 'Polygon', coordinates: [sq] } }).map(a => [a.name, a.type, GC.permits.assetCh(a), GC.permits.assetService(a)].join(' | '));
+      GC.removeLayer('dm1'); return r;
+    }, C);
+    const al = n => assetList.find(t => t.indexOf(n) === 0) || '';
+    ok(/\| Air valve \| CH 1\+060\.0 \| Water/.test(al('AV TYPE 1A')), dev + ': a permit’s assets: the air valve by its code, at its chainage along the main (' + al('AV TYPE 1A') + ')');
+    ok(/\| Pit \| CH 1\+050\.0 · 2(\.0)? m L of PTW-01 DN600 DICL \| Telecommunications · Telstra/.test(al('Telstra pit')), dev + ': a pit off the main: chainage and offset, its service and owner (' + al('Telstra pit') + ')');
+    ok(/\| Gas pipe DN100 \| crosses at CH 1\+045\.0 of PTW-01/.test(al('DN100 gas offtake')), dev + ': a gas line where it crosses the main (' + al('DN100 gas offtake') + ')');
+    ok(/\| Water pipe DN600 DICL \| CH 1\+030\.0 to 1\+070\.0/.test(al('PTW-01')), dev + ': the main itself with the chainages within reach of the area (' + al('PTW-01') + ')');
+
     // straight after an import: the toast offers Use in permit checks…, for each new layer
     await p.evaluate(c => GC.importFiles([new File([JSON.stringify({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: { name: 'Heritage site' }, geometry: { type: 'Polygon', coordinates: [[[c[1], c[0] - 0.003], [c[1] + 0.001, c[0] - 0.003], [c[1] + 0.001, c[0] - 0.004], [c[1], c[0] - 0.003]]] } }] })], 'Heritage areas.geojson')]), C);
     await p.waitForSelector('.toast .toast-act', { timeout: 15000 });
@@ -113,6 +132,7 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     let sheet = await p.textContent('#modal');
     const no = (sheet.match(/DIG-\d{6}-[A-Z0-9]{3}/) || [])[0];
     ok(!!no && /Awaiting approval/.test(sheet) && /Trench for new hydrant/.test(sheet), dev + ': submitting raises ' + no + ', awaiting approval');
+    ok(/Assets in and near the area \(\d+\)/.test(sheet) && /DN150 water main/.test(await p.textContent('#modal .pm-assets')), dev + ': the permit lists the assets in and near its area');
     const lay = await p.evaluate(() => { const l = GC.project.layers.find(x => x.kind === 'permits'); const v = GC.views[l.id]; let n = 0; v.group.eachLayer(x => { if (x._gcPermit) n++; }); return { n, k: GC.kindLabel(l), c: GC.layerCount(l) }; });
     ok(lay.n === 1 && lay.k === 'Permits' && /1 permit · 1 open/.test(lay.c), dev + ': a Permits layer shows its area on the map (' + lay.c + ')');
 

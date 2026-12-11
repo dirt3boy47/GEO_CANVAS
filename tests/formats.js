@@ -254,6 +254,16 @@ function dxf(E0, N0) {
     ok(pipe15 && pipe15.c.length === 3 && near(pipe15.c[2][2], 639, 1e-6) && pipe15.p.model === 'WATER DESIGN' && pipe15.p['pipe size (DN)'] === 600 && pipe15.p['Alignment Name'] === 'PTW-01' && pipe15.p['Pipe diameter (m)'] === 0.636 && pipe15.p.stroke === '#ffff00',
       dev + ': a UTF-16 12d Model 15 super string (data_3d) imports with its levels, model, attributes and AutoCAD colour (' + (pipe15 ? JSON.stringify(pipe15.p) : 'none') + ')');
     ok(valve15 && valve15.p.name === 'SCV TYPE 1B' && near(valve15.c[2], 639.5, 1e-6), dev + ': a valve on one of its vertices is a point of its own');
+    ok(valve15 && valve15.p.Chainage === 50, dev + ': with its chainage along the string (' + (valve15 && valve15.p.Chainage) + ')');
+    // its asset table: search, filter by type, a tap goes to the asset
+    await p.evaluate(() => GC.layerOptions(GC.project.layers.find(l => /^v15 export/.test(l.name))));
+    await p.click('#modal [data-a=assets]'); await p.waitForSelector('.at-t tbody tr[data-i]');
+    const at0 = await p.textContent('#at-n');
+    await p.fill('#at-q', 'scv'); const at1 = await p.textContent('#at-n'), atRow = await p.textContent('.at-t tbody tr[data-i]');
+    await p.fill('#at-q', ''); await p.selectOption('#at-type', 'Scour valve'); const at2 = await p.textContent('#at-n');
+    ok(at0 === '2 assets' && at1 === '1 of 2 assets' && /SCV TYPE 1B/.test(atRow) && /Scour valve/.test(atRow) && /CH 0\+050\.0/.test(atRow) && at2 === '1 of 2 assets', dev + ': the asset table lists them with type and chainage, searches and filters by type (' + [at0, at1, at2, atRow].join(' / ') + ')');
+    await p.click('.at-t tbody tr[data-i]');
+    ok(await p.evaluate(() => !document.querySelector('.at')), dev + ': tapping a row closes the table and goes to the asset');
 
     // ---- GeoPackage
     const g64 = await gpkg(E0, N0);

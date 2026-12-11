@@ -199,10 +199,10 @@
   /** The points, lines and areas of a layer near a box, in mercator: [{ name, kind, m }]. */
   function shapesOf(l, near) {
     var out = [], mc = function (cs) { return cs.map(function (c) { return Geo.merc(c[0], c[1]); }); };
-    var add = function (name, kind, m) { if (m.length && boxHit(bbox(m), near)) out.push({ name: name, kind: kind, m: m }); };
+    var add = function (name, kind, m, pr, ll) { if (m.length && boxHit(bbox(m), near)) out.push({ name: name, kind: kind, m: m, pr: pr || null, ll: ll || null }); };
     if (l.kind === 'vector') {
       var vis = GC.featVisibility ? GC.featVisibility(l) : null;
-      (l.geojson.features || []).forEach(function (f, i) { if (vis && !vis[i]) return; parts(f.geometry, []).forEach(function (g) { add(featName(l, f), g.kind, mc(g.c)); }); });
+      (l.geojson.features || []).forEach(function (f, i) { if (vis && !vis[i]) return; parts(f.geometry, []).forEach(function (g) { add(featName(l, f), g.kind, mc(g.c), f.properties, g.c); }); });
     } else if (l.kind === 'drawing') {
       (l.items || []).forEach(function (el) {
         if (el.type === 'text' || el.type === 'callout') return;
@@ -227,6 +227,140 @@
     }
     return out;
   }
+  // ---------- assets in and near a permit area: name, type, chainage, service ----------
+  // Types from common water and utility codes in the name (SCV TYPE 1B → Scour valve), else from the feature's type column.
+  var CODES = [[/\b(AV|ARV)\b|AIR\s*VALVE/, 'Air valve'], [/\b(SCV|SV|SCOUR)\b|SCOUR/, 'Scour valve'], [/\bIV\b|ISOLAT/, 'Isolating valve'], [/\bGV\b|GATE\s*VALVE/, 'Gate valve'],
+    [/\bBFV\b|BUTTERFLY/, 'Butterfly valve'], [/\bPRV\b|PRESSURE\s*REDUC/, 'Pressure reducing valve'], [/\bPSV\b|PRESSURE\s*SUSTAIN/, 'Pressure sustaining valve'], [/\bNRV\b|NON[\s-]*RETURN|CHECK\s*VALVE/, 'Non-return valve'],
+    [/\b(HYD|FH)\b|HYDRANT/, 'Hydrant'], [/PIGGING|\bPIG\b|\bPS\b/, 'Pigging station'], [/\bFM\b|FLOW\s*METER|\bMETER\b/, 'Flow meter'], [/\bMH\b|MANHOLE|MAINTENANCE\s*HOLE/, 'Maintenance hole'],
+    [/\bTB\b|THRUST\s*BLOCK/, 'Thrust block'], [/\bBEND\b/, 'Bend'], [/\bTEE\b/, 'Tee'], [/REDUCER/, 'Reducer'], [/\bPIT\b/, 'Pit'], [/\bVALVE\b/, 'Valve']];
+  var SERVICE = [[/\bGAS\b|APA\b|JEMENA|ALLGAS/, 'Gas'], [/FIBRE|FIBER|OPTIC|TELSTRA|\bNBN\b|OPTUS|TELCO|COMMS|COMMUNICATION|TELECOM/, 'Telecommunications'], [/ENERGEX|ERGON|POWERLINK|\bHV\b|\bLV\b|ELECTRIC|POWER|CABLE/, 'Electrical'],
+    [/SEWER|\bSEW\b|\bSWR\b|RISING\s*MAIN/, 'Sewer'], [/STORM|DRAIN|CULVERT/, 'Stormwater'], [/WATER|\bWM\b|\bPTW\b|POTABLE|RECYCLED/, 'Water']];
+  var TYPECOL = ['VALVE', 'ASSET_TYPE', 'AssetType', 'asset_type', 'FEATURE_TYPE', 'Feature', 'FEATURE', 'TYPE', 'Type', 'CLASS', 'Class', 'SERVICE', 'Service', 'UTILITY', 'Utility', 'DESCRIPTION', 'Description', 'Code', 'CODE'];
+  var OWNERCOL = ['OWNER', 'Owner', 'owner', 'ASSET_OWNER', 'AssetOwner', 'AUTHORITY', 'Authority', 'UTILITY_OWNER', 'OPERATOR', 'Operator', 'Company', 'COMPANY'];
+  function pick(pr, cols) { if (!pr) return ''; for (var i = 0; i < cols.length; i++) { var v = pr[cols[i]]; if (v != null && v !== '' && typeof v !== 'object') return String(v); } return ''; }
+  function assetType(name, pr, kind) {
+    var col = pick(pr, TYPECOL), txt = (name + ' ' + col).toUpperCase(), out = [];
+    CODES.forEach(function (c) { if (c[0].test(txt) && out.indexOf(c[1]) < 0 && !(c[1] === 'Valve' && out.length)) out.push(c[1]); });
+    if (out.length) return out.join(' + ');
+    if (kind !== 'pt') {
+      var dn = /\bDN\s?(\d{2,4})\b/.exec(txt), mat = /\b(DICL|MSCL|PE100|HDPE|PE|PVC-?[OUM]?|GRP|VC|AC|CICL|CI|DI|STEEL|RCP|CONC)\b/.exec(txt), sv = '';
+      SERVICE.some(function (c) { if (c[0].test(txt)) { sv = c[1]; return true; } return false; });
+      if (dn || mat) return ((sv && sv !== 'Water' ? sv + ' ' : sv ? 'Water ' : '') + 'pipe ' + (dn ? 'DN' + dn[1] : '') + (mat ? ' ' + mat[1] : '')).replace(/\s+/g, ' ').trim();
+      if (sv) return sv;
+    }
+    return col && col.length < 40 && col !== name ? col : '';
+  }
+  /** A line with a start chainage (12d strings, LandXML alignments) in grid metres (MGA), for chainages. */
+  function chainLines() {
+    var out = [];
+    GC.project.layers.forEach(function (l) {
+      if (l.kind !== 'vector' || !l.visible || !l.geojson) return;
+      var vis = GC.featVisibility ? GC.featVisibility(l) : null;
+      (l.geojson.features || []).forEach(function (f, i) {
+        var pr = f.properties || {}, ch0 = +(pr['@ch0'] != null ? pr['@ch0'] : pr['Start CH']); if (!isFinite(ch0) || (vis && !vis[i])) return;
+        parts(f.geometry, []).forEach(function (g) { if (g.kind === 'line' && g.c.length > 1) out.push({ name: featName(l, f), layer: l.name, ch0: ch0, ll: g.c }); });
+      });
+    });
+    return out;
+  }
+  function gridCode(lon) { var z = Math.floor((lon + 180) / 6) + 1, c = 7800 + z; return Geo.CRS[c] ? c : null; }
+  function toGrid(code, cs) { return cs.map(function (c) { return Geo.fromWGS84(code, c); }); }
+  /** Chainage and offset (right +) of point q (grid) along a grid polyline, or null. */
+  function along(E, q, ch0) {
+    var best = null, acc = 0;
+    for (var i = 1; i < E.length; i++) {
+      var a = E[i - 1], b = E[i], dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy, Ls = Math.sqrt(L2);
+      var t = L2 ? Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / L2)) : 0, px = a[0] + t * dx, py = a[1] + t * dy, d = Math.hypot(q[0] - px, q[1] - py);
+      if (!best || d < best.d) best = { d: d, ch: ch0 + acc + t * Ls, off: Ls ? ((q[0] - a[0]) * dy - (q[1] - a[1]) * dx) / Ls : 0 };
+      acc += Ls;
+    }
+    return best;
+  }
+  function fmtCh(v) { var r = Math.round(Math.abs(v) * 10) / 10, k = Math.floor(r / 1000 + 1e-9), m = (r - k * 1000).toFixed(1); return 'CH ' + (v < 0 ? '-' : '') + k + '+' + (m.length < 5 ? '000'.slice(0, 5 - m.length) : '') + m; }
+  /** Every asset of the layers shown inside the permit area or within reach of it (a tagged services layer's own distance,
+      5 m for the others): [{ name, type, ch, off, on, service, owner, layer, m (metres from the area), kind }], by chainage. */
+  function assets(p) {
+    var out = [], R = mring(p); if (R.length < 3 || !GC.project) return out;
+    var k = kOf(p), bb = bbox(R), refs = null, code = gridCode(ring(p)[0][0]), grid = {};
+    var gridOf = function (ref) { if (!grid[ref.i]) grid[ref.i] = toGrid(code, ref.ll); return grid[ref.i]; };
+    GC.project.layers.forEach(function (l) {
+      if (!l.visible || !taggable(l) || l.permitTag === 'nogo') return;
+      var lim = (l.permitTag === 'services' ? tagDist(l) : BUFFER) / k, near = [bb[0] - lim, bb[1] - lim, bb[2] + lim, bb[3] + lim], shapes;
+      try { shapes = shapesOf(l, near); } catch (e) { return; }
+      shapes.forEach(function (sh) {
+        var d = distTo(sh, R); if (d > lim) return;
+        var pr = sh.pr || {}, a = { name: sh.name, kind: sh.kind, type: assetType(sh.name, pr, sh.kind), owner: pick(pr, OWNERCOL), layer: l.name, m: d * k, service: '' };
+        if (pr.string) a.service = String(pr.string);
+        var sv = ''; SERVICE.some(function (c) { if (c[0].test((sh.name + ' ' + pick(pr, TYPECOL) + ' ' + a.owner + ' ' + (pr.string || '') + ' ' + l.name).toUpperCase())) { sv = c[1]; return true; } return false; });
+        a.kindOf = sv;
+        if (refs === null) { refs = chainLines(); refs.forEach(function (r, i) { r.i = i; }); }
+        if (!code) { out.push(a); return; }
+        var own = +(pr.Chainage != null ? pr.Chainage : pr.CHAINAGE != null ? pr.CHAINAGE : pr.CH);
+        if (sh.kind === 'pt' && sh.ll) {
+          var q = Geo.fromWGS84(code, sh.ll[0]), bestR = null, cand = pr.string ? refs.filter(function (r) { return r.name === pr.string; }) : [];
+          (cand.length ? cand : refs).forEach(function (r) { var h = along(gridOf(r), q, r.ch0); if (h && h.d <= 30 && (!bestR || h.d < bestR.h.d)) bestR = { r: r, h: h }; });
+          if (isFinite(own)) a.ch = own; else if (bestR) a.ch = bestR.h.ch;
+          if (bestR) { a.off = bestR.h.d < 0.05 ? 0 : bestR.h.off; if (bestR.r.name !== pr.string && bestR.r.name !== a.name) a.on = bestR.r.name; }
+        } else if (sh.kind === 'line' && sh.ll && isFinite(+(pr['@ch0'] != null ? pr['@ch0'] : pr['Start CH']))) {
+          // the chainages of the stretch within reach of the area
+          var ch0 = +(pr['@ch0'] != null ? pr['@ch0'] : pr['Start CH']), E = toGrid(code, sh.ll), acc = 0, lo = Infinity, hi = -Infinity;
+          for (var i = 1; i < E.length; i++) {
+            var Ls = Math.hypot(E[i][0] - E[i - 1][0], E[i][1] - E[i - 1][1]), n = Math.max(1, Math.min(400, Math.ceil(Ls)));
+            var A0 = sh.m[i - 1], A1 = sh.m[i], inR = function (t) { return distTo({ kind: 'pt', m: [[A0[0] + t * (A1[0] - A0[0]), A0[1] + t * (A1[1] - A0[1])]] }, R) <= lim; }, was = null;
+            for (var j = 0; j <= n; j++) {
+              var t = j / n, isIn = inR(t), te = t;
+              if (was !== null && isIn !== was) { var ta = (j - 1) / n, tb = t; for (var b2 = 0; b2 < 14; b2++) { var tm = (ta + tb) / 2; if (inR(tm) === isIn) tb = tm; else ta = tm; } te = tb; } // the edge of reach, exactly
+              if (isIn || (was && !isIn)) { var c = ch0 + acc + (isIn ? te : ta) * Ls; if (c < lo) lo = c; if (c > hi) hi = c; if (isIn && te !== t) { c = ch0 + acc + t * Ls; if (c > hi) hi = c; } }
+              was = isIn;
+            }
+            acc += Ls;
+          }
+          if (isFinite(lo)) { a.ch = lo; a.ch1 = hi; }
+        } else if (sh.kind !== 'pt' && sh.ll && refs.length) {
+          // a service without chainages of its own: where it crosses (or comes closest to) a design line, within reach of the area
+          var G = toGrid(code, sh.ll), bestX = null, nn = sh.kind === 'poly' ? G.length : G.length - 1, prev = {};
+          for (var s2 = 0; s2 < nn; s2++) {
+            var g0 = G[s2], g1 = G[(s2 + 1) % G.length], m0 = sh.m[s2], m1 = sh.m[(s2 + 1) % sh.m.length], ns = Math.max(1, Math.min(400, Math.ceil(Math.hypot(g1[0] - g0[0], g1[1] - g0[1]))));
+            for (var j2 = 0; j2 <= ns; j2++) {
+              var t2 = j2 / ns, mq2 = [m0[0] + t2 * (m1[0] - m0[0]), m0[1] + t2 * (m1[1] - m0[1])];
+              if (distTo({ kind: 'pt', m: [mq2] }, R) > lim) { prev = {}; continue; }
+              var q2 = [g0[0] + t2 * (g1[0] - g0[0]), g0[1] + t2 * (g1[1] - g0[1])];
+              refs.forEach(function (r) {
+                var h = along(gridOf(r), q2, r.ch0), pv = prev[r.i]; if (!h) return;
+                if (pv && pv.off * h.off < 0 && Math.abs(h.ch - pv.ch) < 5 && h.d < 5) { var f = Math.abs(pv.off) / (Math.abs(pv.off) + Math.abs(h.off)); h = { d: 0, off: 0, ch: pv.ch + f * (h.ch - pv.ch) }; } // it crosses between the two
+                prev[r.i] = h;
+                if (h.d <= 30 && (!bestX || h.d < bestX.h.d)) bestX = { r: r, h: h };
+              });
+            }
+          }
+          if (bestX) { a.ch = bestX.h.ch; a.on = bestX.r.name; a.off = bestX.h.d < 0.05 ? 0 : bestX.h.off; a.cross = bestX.h.d < 0.05; }
+        }
+        out.push(a);
+      });
+    });
+    // one row per asset: the same name and type in the same layer at the same place is one
+    var seen = {};
+    out = out.filter(function (a) { var key = a.layer + '|' + a.name + '|' + a.type + '|' + (a.ch != null ? a.ch.toFixed(1) : a.m.toFixed(1)); if (seen[key]) return false; seen[key] = 1; return true; });
+    return out.sort(function (a, b) { return (a.kind === 'pt' ? 0 : 1) - (b.kind === 'pt' ? 0 : 1) || (a.ch != null ? a.ch : 1e12) - (b.ch != null ? b.ch : 1e12) || a.name.localeCompare(b.name); });
+  }
+  /** The asset's chainage as text: CH 3+215.4 (or a range for a line), with the offset when it is off the line. */
+  function assetCh(a) {
+    if (a.ch == null) return '';
+    var t = a.ch1 != null && a.ch1 - a.ch > 0.5 ? fmtCh(a.ch) + ' to ' + fmtCh(a.ch1).slice(3) : fmtCh(a.ch);
+    if (a.cross) t = 'crosses at ' + t;
+    else if (a.off) t += ' · ' + (Math.round(Math.abs(a.off) * 10) / 10) + ' m ' + (a.off > 0 ? 'R' : 'L');
+    if (a.on) t += ' of ' + a.on;
+    return t;
+  }
+  function assetService(a) { return [a.kindOf, a.service && a.service !== a.name ? a.service : '', a.owner, a.layer].filter(Boolean).filter(function (v, i, arr) { return arr.indexOf(v) === i; }).join(' · '); }
+  function assetWhere(a) { return a.m < 0.05 ? 'inside' : (Math.round(a.m * 10) / 10) + ' m away'; }
+  function assetsHtml(list) {
+    if (!list.length) return '<p class="hint">No assets of the layers shown are in or near this area.</p>';
+    return '<div class="pm-assets"><table class="gb-data"><thead><tr><th>Asset</th><th>Type</th><th>Chainage</th><th>Service / layer</th></tr></thead><tbody>' +
+      list.map(function (a) { return '<tr><td><b>' + esc(a.name) + '</b>' + (a.m >= 0.05 ? '<small> ' + esc(assetWhere(a)) + '</small>' : '') + '</td><td>' + esc(a.type || '—') + '</td><td>' + esc(assetCh(a) || '—') + '</td><td>' + esc(assetService(a)) + '</td></tr>'; }).join('') +
+      '</tbody></table></div><p class="hint">From the layers shown, inside the area or within reach of it (a tagged services layer’s distance, otherwise 5 m). Chainage along the design line it is on (12d / LandXML).</p>';
+  }
+
   function span(p) { return (p.from ? fmtDay(p.from) : 'now') + ' to ' + (p.to ? fmtDay(p.to) : 'open-ended'); }
   function timesOverlap(a, b) { var af = a.from || 0, at = a.to || Infinity, bf = b.from || 0, bt = b.to || Infinity; return af <= bt && bf <= at; }
   /** Everything this permit's area runs into: [{ lvl: 'stop'|'warn', kind, t, d, ref }]. */
@@ -625,6 +759,7 @@
       (ro ? '<p class="hint">This permits layer is locked: unlock it in Layers to change permits.</p>' : '<div class="pm-acts">' + acts.map(function (a) { return '<button class="btn ' + a[2] + '" data-act="' + a[0] + '">' + esc(a[1]) + '</button>'; }).join('') + '</div>') +
       (s.stage === 'raised' && approveBlock(p) ? '<p class="hint">' + esc(approveBlock(p)) + '</p>' : '') +
       (s.done ? '' : '<h3>Clash check</h3>' + clashHtml(cl)) +
+      (function () { var as = assets(p); return '<h3>Assets in and near the area' + (as.length ? ' (' + as.length + ')' : '') + '</h3>' + assetsHtml(as); })() +
       '<h3>Details</h3><table class="gb-data pm-rows">' + rows(p).map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>' +
       (p.scope ? '<h3>' + (p.type === 'nogo' ? 'Description' : 'Work to be done') + '</h3><p class="pm-text">' + esc(p.scope) + '</p>' : '') +
       (p.conditions ? '<h3>Conditions / controls</h3><p class="pm-text">' + esc(p.conditions) + '</p>' : '') +
@@ -795,6 +930,7 @@
     return GC.plan.build({ doc: doc, paper: p.sheet.paper, scale: p.sheet.scale, ll: L.latLng(p.sheet.lat, p.sheet.lon),
       title: p.no + ' · ' + (p.title || T.n), notes: (T.n + (p.type === 'nogo' ? '' : ' permit') + ' · ' + s.n + ' · ' + span(p) + (p.scope ? '\n' + p.scope : '')).slice(0, 600),
       by: p.holder || (raised && raised.by) || '', logo: true, grid: true, printText: true,
+      assets: assets(p).map(function (a) { return { name: a.name, type: a.type, ch: assetCh(a), service: assetService(a) }; }),
       overlay: function (x, v) {
         var R = ring(p); if (R.length < 3) return;
         x.save(); x.beginPath();
@@ -856,6 +992,19 @@
         heading('Clash check at print (' + (cl.length ? cl.length + ' found' : 'none found') + ')');
         if (!cl.length) para('No clashes with other permits, tagged services or no-go zones.', 9, false, grey);
         cl.forEach(function (c) { para((c.lvl === 'stop' ? 'STOP  ' : '!  ') + c.t + ' - ' + (c.d || ''), 9, c.lvl === 'stop', c.lvl === 'stop' ? '#b71c1c' : ink); });
+        var as = assets(p);
+        heading('Assets in and near the area (' + (as.length || 'none') + ')');
+        if (!as.length) para('No assets of the layers shown are in or near this area.', 9, false, grey);
+        else {
+          var cols = [[0, 'Asset'], [150, 'Type'], [255, 'Chainage'], [365, 'Service / layer']], aw = [146, 101, 106, cw - 365];
+          need(16); cols.forEach(function (c) { doc.text(M + c[0], y + 10, c[1], 8, true, grey); }); y += 13;
+          as.forEach(function (a) {
+            var cells = [a.name + (a.m >= 0.05 ? ' (' + assetWhere(a) + ')' : ''), a.type || '-', assetCh(a) || '-', assetService(a)].map(function (t, i) { return D.wrap(t, 8.5, i === 0, aw[i]); });
+            var nl = Math.max.apply(null, cells.map(function (c) { return c.length; })); need(nl * 11 + 3);
+            cells.forEach(function (c, i) { c.forEach(function (ln, j) { doc.text(M + cols[i][0], y + 10 + j * 11, ln, 8.5, i === 0, ink); }); });
+            y += nl * 11 + 3; doc.line(M, y, M + cw, y, '#e3e8e4', 0.4);
+          });
+        }
         var is = last(p, 'issue');
         if (T.check.length) {
           heading(is ? 'Checklist at issue' : 'Checklist (ticked at issue)');
@@ -921,7 +1070,7 @@
 
   if ($('btn-permits')) $('btn-permits').onclick = open;
 
-  GC.permits = { taggable: taggable, tagFields: tagFields, tagBind: tagBind, tagRead: tagRead, tagInfo: tagInfo, tagBadge: tagBadge, tagDialog: tagDialog, tagDist: tagDist, open: open, create: create, sheet: sheet, act: act, render: render, paint: paint, inspect: inspect, status: status, clashes: clashes, all: all, find: find, alerts: alerts, pdf: pdf, csv: csv,
+  GC.permits = { assets: assets, assetService: assetService, assetType: assetType, assetCh: assetCh, taggable: taggable, tagFields: tagFields, tagBind: tagBind, tagRead: tagRead, tagInfo: tagInfo, tagBadge: tagBadge, tagDialog: tagDialog, tagDist: tagDist, open: open, create: create, sheet: sheet, act: act, render: render, paint: paint, inspect: inspect, status: status, clashes: clashes, all: all, find: find, alerts: alerts, pdf: pdf, csv: csv,
     combine: function (a, b) { // the same permit changed on two devices: the newer details, both logs
       var w = (b.edited || 0) > (a.edited || 0) ? b : a, seen = {}, log = [];
       (a.log || []).concat(b.log || []).forEach(function (e) { if (e && !seen[e.id]) { seen[e.id] = 1; log.push(e); } });
