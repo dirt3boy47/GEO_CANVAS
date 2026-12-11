@@ -242,6 +242,19 @@ function dxf(E0, N0) {
     const tz = await layer(p, /^zipped strings/);
     ok(tz && tz.format === '12d Ascii' && tz.feats.some(f => f.p.name === 'CL Road'), dev + ': a compressed 12d Ascii file (.12daz) imports its strings');
 
+    // ---- 12d Model 15 export: UTF-16 with a byte-order mark, a bare model line, data_3d, attributes and a valve on a vertex
+    const v15 = '// archive_version "15.01.08.60"\r\nmodel "WATER DESIGN"\r\nstring super {\r\n  name "PTW-01 DN600"\r\n  colour "acad 050"\r\n  attributes {\r\n    group {\r\n      name "Design"\r\n      attributes {\r\n        text "Alignment Name" "PTW-01"\r\n      }\r\n    }\r\n    real "pipe size (DN)" 600\r\n  }\r\n  closed 0\r\n  data_3d {\r\n' +
+      [[0, 640], [50, 639.5], [100, 639]].map(([d, z]) => `    ${(E0 + d).toFixed(3)} ${N0.toFixed(3)} ${z}\r\n`).join('') +
+      '  }\r\n  pipe_value {\r\n    diameter 0.636\r\n  }\r\n  vertex_attribute_data {\r\n    attributes {\r\n    }\r\n    attributes {\r\n      text "VALVE" "SCV TYPE 1B"\r\n    }\r\n    attributes {\r\n    }\r\n  }\r\n}\r\n';
+    await p.evaluate(x => { const u = new Uint8Array(2 + x.length * 2); u[0] = 0xff; u[1] = 0xfe; for (let i = 0; i < x.length; i++) { u[2 + 2 * i] = x.charCodeAt(i) & 255; u[3 + 2 * i] = x.charCodeAt(i) >> 8; } GC.importFiles([new File([u], 'v15 export.12da')]); }, v15);
+    await pick(p, 7856, dev, 'a UTF-16 12d Model 15 file');
+    await closeReport(p);
+    const t15 = await layer(p, /^v15 export/);
+    const pipe15 = t15 && t15.feats.find(f => f.t === 'LineString'), valve15 = t15 && t15.feats.find(f => f.t === 'Point');
+    ok(pipe15 && pipe15.c.length === 3 && near(pipe15.c[2][2], 639, 1e-6) && pipe15.p.model === 'WATER DESIGN' && pipe15.p['pipe size (DN)'] === 600 && pipe15.p['Alignment Name'] === 'PTW-01' && pipe15.p['Pipe diameter (m)'] === 0.636 && pipe15.p.stroke === '#ffff00',
+      dev + ': a UTF-16 12d Model 15 super string (data_3d) imports with its levels, model, attributes and AutoCAD colour (' + (pipe15 ? JSON.stringify(pipe15.p) : 'none') + ')');
+    ok(valve15 && valve15.p.name === 'SCV TYPE 1B' && near(valve15.c[2], 639.5, 1e-6), dev + ': a valve on one of its vertices is a point of its own');
+
     // ---- GeoPackage
     const g64 = await gpkg(E0, N0);
     await p.evaluate(x => { const s = atob(x), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); GC.importFiles([new File([u], 'assets.gpkg')]); }, g64);
