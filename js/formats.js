@@ -304,7 +304,12 @@
       if (c === '/' && text[i + 1] === '/') { while (i < n && text[i] !== '\n') i++; continue; }
       if (c === '\n' || c === '\r') { flush(); i++; continue; }
       if (c === ' ' || c === '\t' || c === ',') { i++; continue; }
-      if (c === '{') { var b = { head: line, lines: [], kids: [] }; line = []; stack[stack.length - 1].kids.push(b); stack.push(b); i++; continue; }
+      if (c === '{') {
+        var top = stack[stack.length - 1], b = { head: line, lines: [], kids: [] }; line = [];
+        // a bare model "name" line (12d Model 15) names the model of the strings that follow it
+        for (var q = top.lines.length - 1; q >= 0; q--) if (top.lines[q][0] === 'model' && top.lines[q].length === 2) { b.model = tv(top.lines[q][1]); break; }
+        top.kids.push(b); stack.push(b); i++; continue;
+      }
       if (c === '}') { flush(); if (stack.length > 1) stack.pop(); i++; continue; }
       if (c === '"') { var j = i + 1, s = ''; while (j < n && text[j] !== '"') { if (text[j] === '\\' && j + 1 < n) j++; s += text[j++]; } line.push({ q: s }); i = j + 1; continue; }
       var k = i; while (k < n && !/[\s{}",]/.test(text[k])) k++;
@@ -322,7 +327,7 @@
       b.kids.forEach(function (k) {
         var h = headName(k);
         if (/^model\b/.test(h)) return walk(k, tv(k.head[1]) || model);
-        if (/^string\b/.test(h)) return str(k, h.replace(/^string\s*/, ''), model);
+        if (/^string\b/.test(h)) return str(k, h.replace(/^string\s*/, ''), k.model || model);
         if (/^(tin|trimesh|super_tin|triangle)/.test(h)) { skipped[h.split(' ')[0]] = (skipped[h.split(' ')[0]] || 0) + 1; return; }
         walk(k, model);
       });
@@ -330,7 +335,19 @@
     var str = function (b, type, model) {
       var kv = {};
       b.lines.forEach(function (l) { if (l.length >= 2 && typeof l[0] === 'string') kv[l[0].toLowerCase()] = l.slice(1).map(tv).join(' '); else if (l.length === 1 && typeof l[0] === 'string') kv[l[0].toLowerCase()] = true; });
-      var zc = kv.z != null ? num(kv.z) : NaN, pts = [];
+      var zc = kv.z != null ? num(kv.z) : NaN, pts = [], vat = null, atts = {};
+      // attributes: text/real/integer "name" value lines, also inside named groups
+      var readAtts = function (blk, into) {
+        blk.lines.forEach(function (l) { if (l.length >= 3 && typeof l[0] === 'string' && /^(text|real|integer|int|uid|attribute)$/i.test(l[0]) && typeof l[1] === 'object' && !(l[1].q in into)) { var v = tv(l[2]); into[l[1].q] = typeof l[2] === 'string' && isFinite(+v) && v !== '' ? +v : v; } });
+        blk.kids.forEach(function (g) { readAtts(g, into); });
+        return into;
+      };
+      b.kids.forEach(function (k) {
+        var h = headName(k);
+        if (h === 'attributes') readAtts(k, atts);
+        else if (h === 'vertex_attribute_data') vat = k.kids.filter(function (a) { return headName(a) === 'attributes'; });
+        else if (h === 'pipe_value') k.lines.forEach(function (l) { if (l[0] === 'diameter' && isFinite(+tv(l[1]))) atts['Pipe diameter (m)'] = +tv(l[1]); });
+      });
       var take = function (blk, kind) {
         blk.lines.forEach(function (l) {
           var v = l.map(tv).filter(function (t) { return t !== '' && isFinite(+t); }).map(Number);
@@ -343,18 +360,29 @@
         blk.kids.forEach(function (k) {
           var h = headName(k);
           if (/(radius|bulge|arc|point_id|id_data|text|attribute|visib|tinable|diameter|pipe|colour|segment|style|symbol|null|chainage)/.test(h) && !/^(3d|2d|4d|5d)?_?data$/.test(h)) return;
-          if (/^(data|3d_data|2d_data|4d_data|5d_data|xyz|xy|3d|2d|4d|points?)$/.test(h)) take(k, /2d|xy\b/.test(h) || (h === 'data' && /^2d/.test(type)) ? '2d' : '3d');
+          if (/^(data|(3d|2d|4d|5d)_data|data_(3d|2d|4d|5d)|xyz|xy|3d|2d|4d|points?)$/.test(h)) take(k, /2d|xy\b/.test(h) || (h === 'data' && /^2d/.test(type)) ? '2d' : '3d');
           dig(k);
         });
       };
       dig(b);
       if (!pts.length) return;
       var pr = { name: kv.name || '', type: type || 'string' }; if (model || kv.model) pr.model = kv.model || model;
-      if (kv.colour || kv.color) { var cn = String(kv.colour || kv.color).toLowerCase(); pr.colour = cn; if (COL12[cn]) pr.stroke = pr['marker-color'] = COL12[cn]; }
+      if (kv.colour || kv.color) { var cn = String(kv.colour || kv.color).toLowerCase(); pr.colour = cn; var aci = /^acad\s*0*(\d+)$/.exec(cn), tbl = global.GC && GC.cad && GC.cad.ACI;
+        if (COL12[cn]) pr.stroke = pr['marker-color'] = COL12[cn]; else if (aci && tbl && tbl[+aci[1]]) pr.stroke = pr['marker-color'] = tbl[+aci[1]]; }
       if (kv.chainage != null && isFinite(num(kv.chainage))) { pr['Start CH'] = num(kv.chainage); pr['@ch0'] = num(kv.chainage); }
       var has3 = pts.length > 1 && pts.every(function (p) { return p.length > 2; });
       if (has3) pr['@zname'] = 'Levels · ' + (pr.name || 'string');
       var closed = kv.closed === true || kv.closed === '1' || kv.closed === 'true';
+      Object.keys(atts).forEach(function (k) { if (!(k in pr) && !/^@/.test(k)) pr[k] = atts[k]; });
+      // vertices with their own attributes (valves, fittings…) as points of their own, named by their first text value
+      if (vat && vat.length === pts.length) vat.forEach(function (a, i) {
+        var va = readAtts(a, {}), keys = Object.keys(va).filter(function (k) { return !/ifcglobalid|^segment \d|bearing/i.test(k); });
+        if (!keys.length) return;
+        var vp = { name: String(va[keys.filter(function (k) { return typeof va[k] === 'string'; })[0]] || keys[0]), type: 'vertex', string: pr.name || '' };
+        if (pr.model) vp.model = pr.model; if (pr.stroke) vp['marker-color'] = pr.stroke;
+        keys.forEach(function (k) { vp[k] = va[k]; });
+        feats.push(feat({ type: 'Point', coordinates: pts[i].slice() }, vp));
+      });
       if (/point/.test(type) || /point/.test(String(kv.breakline || '')) || pts.length === 1) pts.forEach(function (p) { feats.push(feat({ type: 'Point', coordinates: p }, Object.assign({}, pr))); });
       else {
         if (closed && (pts[0][0] !== pts[pts.length - 1][0] || pts[0][1] !== pts[pts.length - 1][1])) pts.push(pts[0].slice());

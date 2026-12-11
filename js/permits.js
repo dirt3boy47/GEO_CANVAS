@@ -244,13 +244,13 @@
     GC.project.layers.forEach(function (l) {
       if (!l.permitTag || (l.permitTag === 'services' && p.type === 'nogo')) return;
       if (l.kind === 'stub') { out.push({ lvl: 'warn', kind: l.permitTag === 'nogo' ? 'nogo' : 'service', t: l.name + ' is not on this device', d: 'it is on the team shelf: switch it on (Layers › Team shelf) to check this permit against it' }); return; }
-      var hits = {}, lim = l.permitTag === 'services' ? buf : 0;
+      var hits = {}, lim = l.permitTag === 'services' ? tagDist(l) / k : 0, nearL = [bb[0] - lim, bb[1] - lim, bb[2] + lim, bb[3] + lim];
       try {
-        shapesOf(l, near).forEach(function (sh) { var d = distTo(sh, R); if (d <= lim && (hits[sh.name] == null || d < hits[sh.name])) hits[sh.name] = d; });
+        shapesOf(l, nearL).forEach(function (sh) { var d = distTo(sh, R); if (d <= lim && (hits[sh.name] == null || d < hits[sh.name])) hits[sh.name] = d; });
       } catch (e) { return; }
       Object.keys(hits).slice(0, 25).forEach(function (nm) {
         var m = hits[nm] * k;
-        if (l.permitTag === 'services') out.push({ lvl: 'warn', kind: 'service', t: nm + (nm !== l.name ? ' (' + l.name + ')' : ''), d: m < 0.05 ? 'runs through the area' : (Math.round(m * 10) / 10) + ' m from the area' });
+        if (l.permitTag === 'services') out.push({ lvl: l.permitLevel === 'stop' ? 'stop' : 'warn', kind: 'service', t: nm + (nm !== l.name ? ' (' + l.name + ')' : ''), d: (m < 0.05 ? 'runs through the area' : (Math.round(m * 10) / 10) + ' m from the area') + (l.permitLevel === 'stop' ? ' (layer set to stop permits)' : '') });
         else out.push({ lvl: 'stop', kind: 'nogo', t: nm + (nm !== l.name ? ' (' + l.name + ')' : ''), d: 'no-go area (layer tagged No-go zone)' });
       });
     });
@@ -262,6 +262,76 @@
     return out.sort(function (a, b) { return (a.lvl === 'stop' ? 0 : 1) - (b.lvl === 'stop' ? 0 : 1); });
   }
   var KIND_ICON = { nogo: '⛔', permit: '▦', service: '⚡', byda: '📄' };
+
+  // ---------- layers used in permit checks: a layer's options, the import report and the layer list's badge ----------
+  // l.permitTag: 'services' (lines and points near a permit area are clashes) or 'nogo' (areas a permit may not overlap);
+  // for services, l.permitDist (metres, default 5) and l.permitLevel ('warn', the default, or 'stop').
+  var TAGGABLE = /^(vector|drawing|cad|libmap|track|waypoints)$/;
+  function taggable(l) { return !!l && TAGGABLE.test(l.kind); }
+  function tagDist(l) { var d = +l.permitDist; return l.permitDist != null && isFinite(d) && d >= 0 ? d : BUFFER; }
+  function fmtM(m) { return (Math.round(m * 10) / 10) + ' m'; }
+  /** {icon, cls, text} describing how permits use the layer, or null. */
+  function tagInfo(l) {
+    if (!l || !l.permitTag) return null;
+    if (l.permitTag === 'nogo') return { icon: '⛔', cls: 'nogo', text: 'Permit checks: no-go zones (stops permits that overlap)' };
+    var st = l.permitLevel === 'stop', d = tagDist(l);
+    return { icon: '⚡', cls: st ? 'stop' : 'warn', text: 'Permit checks: underground services, ' + (st ? 'stops' : 'warns') + ' ' + (d ? 'within ' + fmtM(d) : 'when it runs through the area') };
+  }
+  function tagBadge(l) { var t = tagInfo(l); return t ? '<span class="ptag ' + t.cls + '" title="' + esc(t.text) + '" aria-label="' + esc(t.text) + '">' + t.icon + (t.cls === 'nogo' ? '' : '<small>' + esc(fmtM(tagDist(l)).replace(' ', '')) + '</small>') + '</span>' : ''; }
+  /** The fields for one layer; ids start with pre. */
+  function tagFields(l, pre) {
+    var t = l.permitTag || '', d = tagDist(l), lv = l.permitLevel === 'stop' ? 'stop' : 'warn';
+    return '<label class="field">Use in permit checks<select id="' + pre + '-ptag"><option value="">No</option>' +
+      '<option value="services"' + (t === 'services' ? ' selected' : '') + '>Underground services: lines and points near a permit area</option>' +
+      '<option value="nogo"' + (t === 'nogo' ? ' selected' : '') + '>No-go zones: stop permits that overlap its areas</option></select></label>' +
+      '<div class="ptag-more" id="' + pre + '-pmore"' + (t === 'services' ? '' : ' hidden') + '>' +
+      '<label class="field">Clash within (m)<input type="number" id="' + pre + '-pdist" min="0" max="200" step="0.5" inputmode="decimal" value="' + d + '"></label>' +
+      '<label class="field">When a permit is that close<select id="' + pre + '-plvl">' +
+      '<option value="warn"' + (lv === 'warn' ? ' selected' : '') + '>Warn: a clash to review before approving</option>' +
+      '<option value="stop"' + (lv === 'stop' ? ' selected' : '') + '>Stop: shown in red as a stop, like a no-go zone</option></select></label></div>';
+  }
+  /** Reads the fields into the layer; returns true when anything changed. */
+  function tagRead(root, pre, l) {
+    var g = function (x) { return root.querySelector('#' + pre + '-' + x); };
+    if (!g('ptag')) return false;
+    var before = JSON.stringify([l.permitTag, l.permitDist, l.permitLevel]), t = g('ptag').value;
+    g('pmore').hidden = t !== 'services';
+    if (t) l.permitTag = t; else delete l.permitTag;
+    if (t === 'services') {
+      var d = parseFloat(g('pdist').value);
+      if (isFinite(d) && d >= 0) { d = Math.min(200, d); if (d === BUFFER) delete l.permitDist; else l.permitDist = d; }
+      if (g('plvl').value === 'stop') l.permitLevel = 'stop'; else delete l.permitLevel;
+    } else { delete l.permitDist; delete l.permitLevel; }
+    var changed = JSON.stringify([l.permitTag, l.permitDist, l.permitLevel]) !== before;
+    if (changed) GC.markDirty(l.id);
+    return changed;
+  }
+  /** Updates the layer as its fields change (layer options). */
+  function tagBind(root, pre, l) {
+    ['ptag', 'pdist', 'plvl'].forEach(function (x) {
+      var e = root.querySelector('#' + pre + '-' + x); if (!e) return;
+      e.addEventListener('change', function () {
+        if (!tagRead(root, pre, l)) return;
+        var t = tagInfo(l); GC.toast(t ? '“' + l.name + '”: ' + t.text.replace(/^Permit checks: /, '') + '. Every permit is checked against it.' : '“' + l.name + '” is no longer used in permit checks.', null, 5000);
+        GC.refreshLayers();
+      });
+    });
+  }
+  /** After an import: choose, for each new layer, whether permits are checked against it. */
+  function tagDialog(layers) {
+    layers = (layers || []).filter(taggable); if (!layers.length) return;
+    GC.modal('<h2>Use in permit checks</h2><p class="sub">Permits are checked against layers marked here: ⚡ underground services warn (or stop) when a permit area comes within the distance you set; ⛔ no-go zones stop any permit that overlaps them. You can change this later in the layer’s options (⋯).</p>' +
+      layers.map(function (l, i) { return '<div class="ptag-layer"><b>' + esc(l.name) + '</b>' + tagFields(l, 'ptd' + i) + '</div>'; }).join('') +
+      '<div class="actions"><button class="btn" data-a="no">Not now</button><button class="btn primary" data-a="ok">Done</button></div>', function (el, close) {
+      layers.forEach(function (l, i) { var t = el.querySelector('#ptd' + i + '-ptag'); if (t) t.onchange = function () { el.querySelector('#ptd' + i + '-pmore').hidden = t.value !== 'services'; }; });
+      el.querySelector('[data-a=no]').onclick = close;
+      el.querySelector('[data-a=ok]').onclick = function () {
+        var n = 0; layers.forEach(function (l, i) { tagRead(el, 'ptd' + i, l); if (l.permitTag) n++; });
+        close(); GC.refreshLayers(); GC.saveNow();
+        if (n) GC.toast(n + (n === 1 ? ' layer is' : ' layers are') + ' now used in permit checks.', 'ok', 5000);
+      };
+    });
+  }
   function clashHtml(list, empty) {
     if (!list.length) return '<div class="pm-ok">✓ ' + esc(empty || 'No clashes with other permits, tagged services or no-go zones.') + '</div>';
     return '<ul class="pm-clash">' + list.map(function (c) { return '<li class="' + c.lvl + '"' + (c.ref ? ' data-ref="' + esc(c.ref) + '"' : '') + '><span>' + (KIND_ICON[c.kind] || '•') + '</span><div><b>' + esc(c.t) + '</b><small>' + esc(c.d || '') + '</small></div></li>'; }).join('') + '</ul>' +
@@ -852,7 +922,7 @@
 
   if ($('btn-permits')) $('btn-permits').onclick = open;
 
-  GC.permits = { open: open, create: create, sheet: sheet, act: act, render: render, paint: paint, inspect: inspect, status: status, clashes: clashes, all: all, find: find, alerts: alerts, pdf: pdf, csv: csv,
+  GC.permits = { taggable: taggable, tagFields: tagFields, tagBind: tagBind, tagRead: tagRead, tagInfo: tagInfo, tagBadge: tagBadge, tagDialog: tagDialog, tagDist: tagDist, open: open, create: create, sheet: sheet, act: act, render: render, paint: paint, inspect: inspect, status: status, clashes: clashes, all: all, find: find, alerts: alerts, pdf: pdf, csv: csv,
     combine: function (a, b) { // the same permit changed on two devices: the newer details, both logs
       var w = (b.edited || 0) > (a.edited || 0) ? b : a, seen = {}, log = [];
       (a.log || []).concat(b.log || []).forEach(function (e) { if (e && !seen[e.id]) { seen[e.id] = 1; log.push(e); } });
