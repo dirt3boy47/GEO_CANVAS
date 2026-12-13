@@ -5,13 +5,13 @@
   'use strict';
   var Geo = global.Geo, Ink = global.Ink, Store = global.Store;
   var $ = function (id) { return document.getElementById(id); };
-  var GC = global.GC = { $: $, VERSION: '2026-12-11.8' };
+  var GC = global.GC = { $: $, VERSION: '2026-12-13.1' };
   var TOOWOOMBA = [-27.5598, 151.9507];
   GC.TOOWOOMBA = TOOWOOMBA;
 
   // ---------- settings (per device) ----------
   var DEFAULTS = { coordFmt: 'dd', fingerDraw: false, crosshair: true, basemap: 'qld', tools: {}, tool: 'ballpoint', color: '#1e63d6', recent: [],
-    eraserMode: 'object', eraserSize: 24, shapeKind: 'line', fill: false, dashed: false, textSize: 22, lite: 'auto', advanced: false };
+    eraserMode: 'object', eraserSize: 24, shapeKind: 'line', fill: false, dashed: false, textSize: 22, lite: 'auto', advanced: false, insp: false };
   GC.settings = (function () { try { return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('gc.settings') || '{}')); } catch (e) { return Object.assign({}, DEFAULTS); } })();
   GC.saveSettings = function () { try { localStorage.setItem('gc.settings', JSON.stringify(GC.settings)); } catch (e) { /* private mode */ } };
   GC.smallScreen = Math.min(global.screen ? global.screen.width : 1024, global.screen ? global.screen.height : 1024) < 600; // a phone

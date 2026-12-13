@@ -1173,7 +1173,7 @@
 
   if ($('btn-permits')) $('btn-permits').onclick = open;
 
-  GC.permits = { assets: assets, assetService: assetService, assetType: assetType, assetCh: assetCh, taggable: taggable, tagFields: tagFields, tagBind: tagBind, tagRead: tagRead, tagInfo: tagInfo, tagBadge: tagBadge, tagDialog: tagDialog, tagDist: tagDist, open: open, create: create, sheet: sheet, act: act, render: render, paint: paint, inspect: inspect, status: status, clashes: clashes, all: all, find: find, alerts: alerts, pdf: pdf, csv: csv,
+  GC.permits = { sigPad: sigPad, assets: assets, assetService: assetService, assetType: assetType, assetCh: assetCh, taggable: taggable, tagFields: tagFields, tagBind: tagBind, tagRead: tagRead, tagInfo: tagInfo, tagBadge: tagBadge, tagDialog: tagDialog, tagDist: tagDist, open: open, create: create, sheet: sheet, act: act, render: render, paint: paint, inspect: inspect, status: status, clashes: clashes, all: all, find: find, alerts: alerts, pdf: pdf, csv: csv,
     combine: function (a, b) { // the same permit changed on two devices: the newer details, both logs
       var w = (b.edited || 0) > (a.edited || 0) ? b : a, seen = {}, log = [];
       (a.log || []).concat(b.log || []).forEach(function (e) { if (e && !seen[e.id]) { seen[e.id] = 1; log.push(e); } });

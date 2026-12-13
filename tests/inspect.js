@@ -1,0 +1,198 @@
+// GeoCanvas Inspections, on an emulated iPad (landscape) and an iPhone.
+// Off by default; Settings › Inspections switches it on. Example forms; a custom form built in the form builder
+// (Pass/Fail, Yes/No, a number with an allowed range, a pick-one list with a failing option, a required signature);
+// an inspection filled in through the UI: required questions stop Complete, failed answers flag it (red pin, "Failed items"),
+// the register lists and exports it (CSV with a column per question), its card opens it, a PDF is made; a changed form
+// is a new version and past inspections keep theirs; a draft; a form filled in on an existing action; forms exported and
+// imported as .json; everything is still there after reopening the app; on an iPhone it is in More and fits the screen.
+//   node tests/inspect.js [outDir]     (NODE_PATH=/opt/node-tools/node_modules; writes screenshots and the PDF to outDir)
+const { chromium, devices } = require('playwright');
+const fs = require('fs'), path = require('path');
+const serve = require('./serve');
+let fails = 0;
+const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
+const out = process.argv[2];
+const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out, n + '.png') }); };
+
+(async () => {
+  const srv = await serve(), URL = 'http://127.0.0.1:' + srv.address().port + '/';
+  const b = await chromium.launch();
+  const C = [-27.5598, 151.9507];
+  const setup = async (dev, layout) => {
+    const ctx = await b.newContext({ ...devices[dev] });
+    await ctx.addInitScript(t => { localStorage.setItem('gc.welcomed', '1'); if (t) localStorage.setItem('gc.layout', t); }, layout || null);
+    await ctx.route(/arcgisonline|openstreetmap|opentopomap|spatial-gis|spatial-img|nominatim|google/, r => r.abort());
+    const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
+    await p.goto(URL); await p.waitForFunction(() => window.GC && GC.project && GC.insp && GC.camera, null, { timeout: 60000 });
+    await p.evaluate(c => GC.map.setView(c, 18, { animate: false }), C);
+    return { ctx, p, errs };
+  };
+  const vis = (p, sel) => p.evaluate(s => { const e = document.querySelector(s); return !!e && getComputedStyle(e).display !== 'none'; }, sel);
+  const toasts = p => p.evaluate(() => [].map.call(document.querySelectorAll('.toast'), t => t.textContent).join(' | '));
+  const grab = p => p.evaluate(() => { window.__saved = null; const o = GC.saveBlob; GC.saveBlob = (bl, name) => { window.__saved = { bl, name }; GC.saveBlob = o; }; });
+  const saved = async p => { await p.waitForFunction(() => window.__saved, null, { timeout: 30000 }); return p.evaluate(async () => { const s = window.__saved, u = new Uint8Array(await s.bl.arrayBuffer()); let t = ''; for (let i = 0; i < u.length; i++) t += String.fromCharCode(u[i]); return { name: s.name, size: u.length, text: t, utf: await s.bl.text() }; }); };
+  const sign = async (p, sel) => { const bb = await p.locator(sel + ' canvas').boundingBox(); await p.mouse.move(bb.x + 20, bb.y + bb.height / 2); await p.mouse.down(); for (let i = 1; i <= 8; i++) await p.mouse.move(bb.x + 20 + i * 25, bb.y + bb.height / 2 + (i % 2 ? -15 : 15)); await p.mouse.up(); };
+  const insp = p => p.evaluate(() => GC.insp.all().map(x => ({ name: x.w.name, f: x.w.insp.fn, v: x.w.insp.v, st: x.w.insp.st, fails: x.w.insp.fails, a: x.w.insp.a, c: x.w.insp.c, n: x.w.insp.items.length, cat: x.w.cat, lat: x.w.lat })));
+
+  // ================= iPad =================
+  {
+    const dev = 'iPad Pro 11 landscape';
+    const { ctx, p, errs } = await setup(dev, 'tablet');
+    ok(!(await p.evaluate(() => GC.insp.on())) && !(await vis(p, '#btn-insp')), dev + ': Inspections is off by default (no button)');
+    // an action's card has no "Fill in a form…" while it is off
+    await p.evaluate(() => { const l = GC.camera.layer(true); l.waypoints.push({ lat: -27.5597, lon: 151.9509, time: 1700000000000, taken: 1700000000000, name: 'Pit lid', note: '', cat: 'def', imp: 2 }); GC.renderLayer(l); GC.inspectWaypoint(l, l.waypoints[0]); });
+    await p.click('.gc-card [data-a=more]');
+    ok(!/Fill in a form/.test(await p.textContent('.gc-card .gc-more')), dev + ': no Fill in a form… on cards while off');
+    await p.evaluate(() => GC.closeInspector());
+    // Settings
+    await p.click('#btn-settings'); await p.waitForSelector('#st-insp');
+    await p.click('#st-insp');
+    ok(await p.evaluate(() => GC.insp.on() && JSON.parse(localStorage.getItem('gc.settings')).insp === true) && await vis(p, '#btn-insp'), dev + ': Settings › Inspections switches it on, keeps it and shows the button');
+    await p.evaluate(() => GC.closeModal());
+
+    // --- forms: examples, then build one
+    await p.click('#btn-insp'); await p.waitForSelector('.in-reg');
+    ok(/No forms yet/.test(await p.textContent('.in-reg')), dev + ': with no forms the register says how to start');
+    await p.click('.in-tabs [data-t=forms]'); await p.click('[data-a=ex]');
+    ok((await p.evaluate(() => GC.insp.forms().map(f => f.name).join('|'))) === 'Daily site inspection|Excavation inspection|Environmental inspection', dev + ': three example forms added');
+    await p.click('.in-bar [data-a=new]'); await p.waitForSelector('.in-edit');
+    await p.fill('#fe-name', 'Pump station check'); await p.fill('#fe-desc', 'Monthly');
+    const addQ = async (t, q) => { await p.selectOption('#fe-type', t); await p.click('.in-add [data-a=add]'); await p.fill('.in-it:last-child [data-f=q]', q); };
+    await p.click('.in-add [data-a=sec]'); await p.fill('.in-it:last-child [data-f=q]', 'Pumps');
+    await addQ('pf', 'Duty pump running'); await p.check('.in-it:last-child [data-f=req]');
+    await addQ('yn', 'Free of leaks?');
+    await addQ('num', 'Discharge pressure'); await p.fill('.in-it:last-child [data-f=unit]', 'kPa'); await p.fill('.in-it:last-child [data-f=min]', '200'); await p.fill('.in-it:last-child [data-f=max]', '600');
+    await addQ('choice', 'Kiosk condition'); await p.fill('.in-it:last-child [data-f=opts]', 'Good\nFair\n! Damaged');
+    await addQ('text', 'Hour meter');
+    await addQ('sig', 'Operator'); await p.check('.in-it:last-child [data-f=req]');
+    // move "Hour meter" above the signature and check the order sticks
+    await p.click('.in-it:nth-last-child(2) [data-mv="1"]');
+    const order = await p.evaluate(() => [].map.call(document.querySelectorAll('.in-it [data-f=q]'), i => i.value).join('|'));
+    ok(order === 'Pumps|Duty pump running|Free of leaks?|Discharge pressure|Kiosk condition|Operator|Hour meter', dev + ': questions are added and reordered (' + order + ')');
+    await p.click('.in-it:last-child [data-mv="-1"]');
+    await shot(p, 'insp-builder');
+    await p.click('.in-edit [data-a=ok]');
+    const F = await p.evaluate(() => GC.insp.forms().find(f => f.name === 'Pump station check'));
+    ok(F && F.v === 1 && F.items.length === 7 && F.items[3].unit === 'kPa' && F.items[3].min === 200 && F.items[3].max === 600 && F.items[4].opts[2] === '! Damaged' && F.items[6].t === 'sig' && F.items[6].req, dev + ': the form is saved with its question kinds, range, options and required flags');
+    ok(await p.evaluate(() => GC.camera.layer(false).forms.length === 4), dev + ': forms are kept on the Photo points layer (they sync with the project)');
+
+    // --- fill one in
+    await p.waitForSelector('.in-reg'); await p.click('.in-tabs [data-t=insp]');
+    await p.click('.in-bar [data-a=new]'); await p.waitForSelector('.in-pick');
+    await p.click('.in-pick .item:has-text("Pump station check")'); await p.waitForSelector('.in-fill');
+    await p.fill('#if-name', 'PS3 Wellcamp');
+    await p.locator('.in-q', { hasText: 'Duty pump running' }).locator('.pass').click();
+    await p.locator('.in-q', { hasText: 'Free of leaks?' }).locator('.no').click();
+    ok(await p.locator('.in-q', { hasText: 'Free of leaks?' }).evaluate(d => d.classList.contains('fail') && !d.querySelector('.in-cmt').hidden), dev + ': “No” is a failed item and opens the comment box');
+    await p.locator('.in-q', { hasText: 'Free of leaks?' }).locator('.in-cmt').fill('Weeping gland on pump 2');
+    await p.locator('.in-q', { hasText: 'Discharge pressure' }).locator('input').fill('650');
+    await p.locator('.in-q', { hasText: 'Kiosk condition' }).locator('button:has-text("Fair")').click();
+    await p.locator('.in-q', { hasText: 'Hour meter' }).locator('input').fill('12034');
+    ok(/5 of 6 answered · 2 failed/.test(await p.textContent('.in-prog')), dev + ': progress counts answers and failed items: ' + await p.textContent('.in-prog'));
+    await p.click('.in-fill [data-a=done]');
+    ok(/Answer the required questions first: Operator/.test(await p.textContent('#if-err')) && (await insp(p)).length === 0, dev + ': Complete is stopped by an unsigned required signature');
+    await sign(p, '.in-sig');
+    await shot(p, 'insp-fill');
+    await p.click('.in-fill [data-a=done]');
+    let I = await insp(p);
+    ok(I.length === 1 && I[0].st === 'done' && I[0].fails === 2 && I[0].name === 'PS3 Wellcamp' && I[0].cat === 'insp' && /^data:image\/png/.test(I[0].a[F.items[6].id]) && I[0].c[F.items[2].id] === 'Weeping gland on pump 2', dev + ': completed with 2 failed items, its comment and signature, as an Inspection action');
+    ok(/“PS3 Wellcamp” complete: 2 failed items flagged/.test(await toasts(p)), dev + ': the message says what failed');
+    ok(await p.evaluate(() => { const x = GC.insp.all()[0]; return /#d62f2f/.test(GC.camera.icon(x.l, x.w).options.html); }), dev + ': its pin is flagged red');
+    ok(await p.evaluate(() => GC.camera.layer(false).cats.some(c => c.id === 'insp' && c.name === 'Inspection')), dev + ': the Inspection category is added to the actions');
+
+    // --- the register and its CSV (Complete went back to the register it was started from)
+    await p.waitForSelector('.in-row');
+    ok(/PS3 Wellcamp/.test(await p.textContent('.in-list')) && /Failed items: 2/.test(await p.textContent('.in-list')), dev + ': the register lists it with Failed items: 2');
+    await p.selectOption('#in-s', 'pass'); ok(/No inspections match/.test(await p.textContent('.in-list')), dev + ': the status filter works');
+    await p.selectOption('#in-s', ''); await p.selectOption('#in-f', F.id);
+    await shot(p, 'insp-register');
+    await grab(p); await p.click('.in-bar [data-a=csv]');
+    const csv = await saved(p);
+    ok(/Pump station check \d{4}-\d\d-\d\d\.csv/.test(csv.name) && /Inspection,Form,Form version,Status,Failed items,Inspector,Started,Completed,Latitude,Longitude,Duty pump running,Free of leaks\?,Discharge pressure,Kiosk condition,Hour meter,Operator/.test(csv.utf) && /PS3 Wellcamp,Pump station check,1,Complete,2,.*,Pass,No — Weeping gland on pump 2,650 kPa,Fair,12034,Signed/.test(csv.utf), dev + ': CSV has a column per question');
+
+    // --- its card, opening it, the PDF
+    await p.evaluate(() => { GC.closeModal(); const x = GC.insp.all()[0]; GC.inspectWaypoint(x.l, x.w); });
+    const card = await p.textContent('.gc-card .in-card');
+    ok(/Pump station check/.test(card) && /Failed items: 2/.test(card) && /Free of leaks\? — Weeping gland/.test(card), dev + ': the card shows the form, the result and the failed items');
+    await shot(p, 'insp-card');
+    await grab(p); await p.click('.gc-card .in-card [data-a=pdf]');
+    const pdf = await saved(p);
+    ok(/^%PDF/.test(pdf.text) && pdf.size > 3000 && /\(Pump station check\)/.test(pdf.text) && /\(Failed items: 2\)/.test(pdf.text) && /Weeping gland on pump 2/.test(pdf.text) && /\(650 kPa\)/.test(pdf.text) && /\/Subtype \/Image/.test(pdf.text) && /Page 1 of 1/.test(pdf.text), dev + ': the PDF has the result, answers, comment, signature image and page numbers (' + pdf.size + ' bytes)');
+    if (out) fs.writeFileSync(path.join(out, 'inspection.pdf'), Buffer.from(pdf.text, 'latin1'));
+    await p.click('.gc-card .in-card [data-a=open]'); await p.waitForSelector('.in-fill');
+    ok(await p.locator('.in-q', { hasText: 'Discharge pressure' }).locator('input').inputValue() === '650' && /Completed by/.test(await p.textContent('.in-fill')), dev + ': Open inspection shows the answers and who completed it');
+    await p.click('.in-fill [data-a=no]');
+
+    // --- a changed form is a new version; the inspection keeps its own
+    await p.click('#btn-insp'); await p.click('.in-tabs [data-t=forms]');
+    await p.locator('.in-row', { hasText: 'Pump station check' }).locator('[data-e]').click(); await p.waitForSelector('.in-edit');
+    await p.selectOption('#fe-type', 'pf'); await p.click('.in-add [data-a=add]'); await p.fill('.in-it:last-child [data-f=q]', 'Alarm test done');
+    await p.click('.in-edit [data-a=ok]');
+    const v2 = await p.evaluate(() => GC.insp.forms().find(f => f.name === 'Pump station check'));
+    I = await insp(p);
+    ok(v2.v === 2 && v2.items.length === 8 && I[0].v === 1 && I[0].n === 7, dev + ': editing makes version 2; the done inspection keeps version 1 with 7 questions');
+
+    // --- a draft
+    await p.click('.in-tabs [data-t=insp]'); await p.click('.in-bar [data-a=new]'); await p.click('.in-pick .item:has-text("Pump station check")'); await p.waitForSelector('.in-fill');
+    await p.locator('.in-q', { hasText: 'Duty pump running' }).locator('.pass').click();
+    await p.click('.in-fill [data-a=draft]');
+    I = await insp(p);
+    const d = I.find(x => x.st === 'draft');
+    ok(d && d.v === 2 && d.n === 8 && d.name === 'Pump station check 02', dev + ': Save draft keeps a draft on the new version, named automatically');
+    ok(/Draft · 1 of 7 answered/.test(await p.textContent('.in-list')), dev + ': the register shows the draft and its progress');
+
+    // --- a form on an existing action
+    await p.evaluate(() => { GC.closeModal(); const l = GC.camera.layer(false); GC.inspectWaypoint(l, l.waypoints.find(w => w.name === 'Pit lid')); });
+    await p.click('.gc-card [data-a=more]'); await p.click('.gc-more button:has-text("Fill in a form")');
+    await p.click('.in-pick .item:has-text("Excavation inspection")'); await p.waitForSelector('.in-fill');
+    ok(/On “Pit lid”/.test(await p.textContent('#if-loc')), dev + ': filling in a form on an action says so');
+    await p.locator('.in-q', { hasText: 'Ground support installed' }).locator('.pass').click();
+    await p.click('.in-fill [data-a=draft]');
+    ok(await p.evaluate(() => { const w = GC.camera.layer(false).waypoints.find(w => w.name === 'Pit lid'); return w.insp && w.insp.fn === 'Excavation inspection' && w.cat === 'def' && GC.camera.layer(false).waypoints.length === 3; }), dev + ': the form is attached to that action (no new pin; its category kept)');
+
+    // --- forms out and in as .json
+    await p.click('#btn-insp'); await p.click('.in-tabs [data-t=forms]');
+    await grab(p); await p.locator('.in-row', { hasText: 'Pump station check' }).locator('[data-x]').click();
+    const fj = await saved(p);
+    ok(fj.name === 'Pump station check.form.json' && JSON.parse(fj.text).form.items.length === 8, dev + ': a form exports as .json');
+    const tmp = path.join(require('os').tmpdir(), 'gc-form-' + Date.now() + '.json'); fs.writeFileSync(tmp, JSON.stringify({ geocanvasForm: 1, form: Object.assign(JSON.parse(fj.text).form, { name: 'Imported check' }) }));
+    const [chooser] = await Promise.all([p.waitForEvent('filechooser'), p.click('.in-bar [data-a=imp]')]);
+    await chooser.setFiles(tmp);
+    await p.waitForFunction(() => GC.insp.forms().some(f => f.name === 'Imported check'), null, { timeout: 10000 });
+    ok(await p.evaluate(() => { const f = GC.insp.forms().find(f => f.name === 'Imported check'), o = GC.insp.forms().find(f => f.name === 'Pump station check'); return f.id !== o.id && f.v === 1 && f.items.length === 8; }), dev + ': and imports as a new form');
+    fs.unlinkSync(tmp);
+    await p.evaluate(() => GC.closeModal());
+
+    // --- photos on answers travel with the project (sync and backups)
+    ok(await p.evaluate(() => { const x = GC.insp.all()[0]; x.w.insp.p = { [x.w.insp.items[1].id]: [{ id: 'ph-test-1', t: 1 }] }; return !!GC.photos.refsIn(GC.project.layers)['ph-test-1']; }), dev + ': photos on answers are counted for sync and backups');
+
+    // --- after reopening the app
+    await p.evaluate(() => GC.saveNow()); await p.waitForTimeout(1500);
+    await p.reload(); await p.waitForFunction(() => window.GC && GC.project && GC.insp && GC.insp.all().length === 3, null, { timeout: 60000 });
+    ok(await p.evaluate(() => GC.insp.forms().length === 5 && GC.insp.on() && document.body.classList.contains('insp')), dev + ': inspections, forms and the setting are all there after reopening');
+    ok(!errs.length, dev + ': no page errors' + (errs.length ? ': ' + errs.join(' | ') : ''));
+    await ctx.close();
+  }
+
+  // ================= iPhone =================
+  {
+    const dev = 'iPhone 13';
+    const { ctx, p, errs } = await setup(dev);
+    await p.evaluate(() => { GC.settings.insp = true; GC.saveSettings(); GC.insp.apply(); GC.insp.saveForms(GC.insp._test.examples()); });
+    await p.click('#phone-bar [data-t=more]');
+    ok(await vis(p, '.pm-grid [data-m=insp]'), dev + ': Inspections is in More');
+    await p.click('.pm-grid [data-m=insp]'); await p.waitForSelector('.in-reg');
+    await p.click('.in-bar [data-a=new]'); await p.click('.in-pick .item:has-text("Daily site inspection")'); await p.waitForSelector('.in-fill');
+    const W = devices[dev].viewport.width;
+    const fits = await p.evaluate(w => { const m = document.getElementById('modal'), r = m.getBoundingClientRect(); return r.left >= -1 && r.right <= w + 1 && m.scrollWidth <= r.width + 2; }, W);
+    ok(fits, dev + ': the form fits the screen');
+    await p.locator('.in-q', { hasText: 'Site access' }).locator('.fail').tap();
+    ok(await p.locator('.in-q', { hasText: 'Site access' }).evaluate(d => d.classList.contains('fail')), dev + ': a finger taps Fail');
+    await shot(p, 'insp-phone');
+    ok(!errs.length, dev + ': no page errors' + (errs.length ? ': ' + errs.join(' | ') : ''));
+    await ctx.close();
+  }
+  await b.close(); srv.close();
+  console.log(fails ? fails + ' FAILED' : 'ALL PASS');
+  process.exit(fails ? 1 : 0);
+})().catch(e => { console.log('FAIL ' + e.stack); process.exit(1); });

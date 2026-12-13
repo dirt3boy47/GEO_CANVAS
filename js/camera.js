@@ -17,6 +17,7 @@
     wrench: '<path d="M14.5 5.5a4 4 0 0 0-5 5L4.5 15.5l3.5 3.5 5-5a4 4 0 0 0 5-5L15.5 11.5 12.5 11 12 8z" fill="none" stroke="#fff" stroke-width="2.3" stroke-linejoin="round"/>',
     alert: '<path d="M12 4 21 20H3z" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"/><path d="M12 10v4.5" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><circle cx="12" cy="17.3" r="1.4" fill="#fff"/>',
     leaf: '<path d="M5 19C5 10 10.5 5 19 5c0 8.5-5 14-14 14zm0 0 8-8" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>',
+    clip: '<path d="M7 5h10v15H7z" fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/><path d="M10 9.5h4M10 13h4M10 16.5h2.5" stroke="#fff" stroke-width="2" stroke-linecap="round"/>',
     check: '<path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>'
   };
   var LAST = 'gc.camCat';
@@ -44,7 +45,7 @@
     return '<svg width="32" height="40" viewBox="0 0 32 40"><path d="M15 38.5S3 26.6 3 15a12 12 0 0 1 24 0c0 11.6-12 23.5-12 23.5z" fill="' + color + '" stroke="#fff" stroke-width="2.2"/>' + symbol(c, 6.6, 6.6, 0.7) + (done ? TICK : '') + '</svg>';
   }
   /** Map pin for a photo point: importance colour, category symbol, a green tick once checked. */
-  function icon(l, w) { return L.divIcon({ className: 'gc-ppin', html: pinSvg(impOf(w).c, catOf(l, w), !!w.chk), iconSize: [32, 40], iconAnchor: [15, 38] }); }
+  function icon(l, w) { return L.divIcon({ className: 'gc-ppin', html: pinSvg(w.insp && w.insp.fails ? '#d62f2f' : impOf(w).c, catOf(l, w), !!w.chk), iconSize: [32, 40], iconAnchor: [15, 38] }); }
   /** Whether the layer's filter shows this point. */
   function shown(l, w) {
     if (!l.photoPts) return true;
