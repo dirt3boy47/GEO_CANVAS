@@ -1266,3 +1266,24 @@ body.phone .in-sk-t { flex-basis: 100%; }
 .in-frow small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
 .in-frow .btn { padding: 5px 10px; }
 .in-feat .hint { margin: 4px 0 0; }
+/* permit sheet: next step, the Permit to Excavate's Parts, attached documents */
+.pm-next { display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; padding: 10px 12px; border-radius: 10px; background: var(--chip); border-left: 4px solid #8d6e63; }
+.pm-next.go { border-left-color: var(--accent); }
+.pm-next > div { flex: 1; min-width: 0; }
+.pm-next small { display: block; color: var(--muted); margin-top: 2px; }
+.pm-parts { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.pm-part-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-top: 1px solid var(--line); }
+.pm-part-row:first-child { border-top: 0; }
+.pm-part-row small { display: block; color: var(--muted); }
+.pm-part-row .btn { padding: 6px 12px; }
+.pm-pt { flex: none; min-width: 34px; text-align: center; padding: 3px 4px; border-radius: 6px; background: #3c3c3c; color: #fff; font-weight: 700; font-size: 12px; }
+.pm-part-row.done .pm-pt { background: #2e9e44; }
+.pm-ok-tick { color: #2e9e44; font-weight: 800; font-size: 18px; }
+.pm-docs { margin: 6px 0; }
+.pm-docs > small { display: block; color: var(--muted); font-weight: 650; margin: 6px 0 2px; }
+.pm-doc { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+.pm-doc small { display: block; color: var(--muted); }
+.pm-doc .btn { padding: 6px 10px; }
+.pm-doc-ic { flex: none; width: 38px; text-align: center; font-size: 10.5px; font-weight: 800; padding: 6px 0; border-radius: 6px; background: #ffebee; color: #b71c1c; }
+.pm-doccat { display: grid; gap: 8px; margin: 10px 0; }
+.pm-doccat .btn { text-align: left; padding: 12px 14px; }

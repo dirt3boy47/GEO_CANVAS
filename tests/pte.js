@@ -74,12 +74,30 @@ const out = process.argv[2];
   ok(!!no && /Awaiting approval/.test(sheet), dev + ': raised ' + no);
   ok(/Part B 4 answered N/.test(sheet) && /Part B 15 answered N \(above the line\)/.test(sheet) && /31 Y · 2 N · 1 N\/A/.test(sheet) && /Services present.*Gas, Water, Tele-Communication/.test(sheet), dev + ': the sheet flags the N answers in the clash check and sums up Part B and the services');
 
-  // ---- approve: Part C
-  await act('approve');
+  // the next step, the Parts with who signed them, and attached documents
+  ok(/Waiting for the Permit Issuer to approve \(Part C\)/.test(await p.textContent('#modal .pm-next')) && !!(await p.$('#modal .pm-next [data-act=approve]')), dev + ': the sheet says what happens next, with its button');
+  const parts = await p.$$eval('#modal .pm-part-row', rs => rs.map(r => r.querySelector('.pm-pt').textContent + (r.classList.contains('done') ? '✓' : '') + (r.querySelector('[data-act]') ? '[' + r.querySelector('[data-act]').getAttribute('data-act') + ']' : '')));
+  ok(parts.join(' ') === 'A–B✓ C[approve] D I J G H E F', dev + ': the Parts: A–B signed, Part C to sign with its button (' + parts.join(' ') + ')');
+  await p.click('#modal [data-doc=add]'); await p.waitForSelector('#modal .pm-doccat');
+  const [fc] = await Promise.all([p.waitForEvent('filechooser'), p.click('#modal .pm-doccat [data-c=swms]')]);
+  await fc.setFiles([{ name: 'SWMS-EX-012 Excavation.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% a test SWMS\n%%EOF') }]);
+  await p.waitForFunction(() => /SWMS-EX-012 Excavation\.pdf/.test((document.querySelector('#modal .pm-docs') || {}).textContent || ''), null, { timeout: 15000 });
+  await p.click('#modal [data-doc=add]'); await p.waitForSelector('#modal .pm-doccat');
+  const [fc2] = await Promise.all([p.waitForEvent('filechooser'), p.click('#modal .pm-doccat [data-c=byd]')]);
+  await fc2.setFiles([{ name: 'BYD 34567890 plans.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% BYD\n%%EOF') }, { name: 'Design long section.png', mimeType: 'image/png', buffer: Buffer.from('89504e470d0a1a0a', 'hex') }]);
+  await p.waitForFunction(() => document.querySelectorAll('#modal .pm-doc').length === 3, null, { timeout: 15000 });
+  const docsTxt = await p.textContent('#modal');
+  ok(/Attached documents \(3\)/.test(docsTxt) && /SWMS \/ Work Pack.*SWMS-EX-012 Excavation\.pdf/.test(docsTxt) && /Before You Dig plans and drawings.*BYD 34567890 plans\.pdf.*Design long section\.png/.test(docsTxt) && /Documents attached/.test(docsTxt), dev + ': documents are attached by kind (SWMS, BYD and drawings) and logged');
+  const [od] = await Promise.all([p.waitForEvent('download'), p.click('#modal .pm-doc [data-doc=open]')]);
+  ok(od.suggestedFilename() === 'SWMS-EX-012 Excavation.pdf', dev + ': Open gives the document back (' + od.suggestedFilename() + ')');
+  ok(await p.evaluate(() => { const x = GC.permits.all()[0].p; return Object.keys(GC.photos.refsIn([x && GC.permits.all()[0].l])).filter(k => GC.photos.refsIn([GC.permits.all()[0].l])[k].doc).length === 3; }), dev + ': the documents sync and back up with the project (as its files)');
+  // ---- approve: Part C, from the Parts
+  await p.click('#modal .pm-parts [data-act=approve]'); await p.waitForSelector('#modal .pm-step');
   ok((await p.$$('#modal [data-c]')).length === 6 && /Answered N in Part B/.test(await p.textContent('#modal')) && (await p.$$('#modal .pm-clash li.stop')).length >= 1, dev + ': approving shows the six Part C confirmations and the N answers');
   await tickAll(); await p.check('#ps-rev'); await p.fill('#ps-name', 'Jordan Issuer'); await p.fill('#ps-cond', 'Spotter at all times near the gas main.'); await sig();
   await okBtn(); await sheetBack();
   ok(/Approved, to issue/.test(await p.textContent('#modal')), dev + ': approved with the issuer’s signature');
+  ok(/C✓ D\[issue\]/.test((await p.$$eval('#modal .pm-part-row', rs => rs.map(r => r.querySelector('.pm-pt').textContent + (r.classList.contains('done') ? '✓' : '') + (r.querySelector('[data-act]') ? '[' + r.querySelector('[data-act]').getAttribute('data-act') + ']' : '')))).join(' ')) && /Jordan Issuer/.test(await p.textContent('#modal .pm-parts')) && /Approved: issue it on site \(Part D\)/.test(await p.textContent('#modal .pm-next')), dev + ': Part C shows who signed it; Part D is next');
   // ---- issue: Part D
   await act('issue'); ok(/I confirm and accept the conditions/.test(await p.textContent('#modal')), dev + ': issuing shows the Part D acceptance');
   await p.fill('#ps-name', 'Alex Crew'); await sig(); await okBtn(); await sheetBack();
@@ -123,6 +141,7 @@ const out = process.argv[2];
   ok(['Jordan Issuer', 'Sam Taylor (CNJV labourer)', 'Kim Lee', 'Morgan Competent', 'Riley Nightshift', 'Spoil within 1 m of the edge', 'Move spoil outside the ZoI', '12/12/2026'].every(s => txt.indexOf(s) >= 0), dev + ': names in Parts C, D, G, H, I and J, and the corrective action');
   const media = Object.keys(z.files).filter(n => /^word\/media\/gc\d+\.jpeg$/.test(n));
   ok(media.length >= 12, dev + ': the signatures and the plan are pictures in the form (' + media.length + ')');
+  ok(/Attached documents \(3\)/.test(txt) && /SWMS \/ Work Pack: SWMS-EX-012 Excavation\.pdf/.test(txt), dev + ': the Word file lists the attached documents');
   ok(/Attachment to Permit to Excavate/.test(txt) && /Assets in and near the area/.test(txt) && /DN100 gas main · Gas pipe DN100 · crosses at CH 1\+/.test(txt), dev + ': the last page has the plan and the assets, with the gas main where it crosses');
   ok((x.match(/<w:sym w:font="Wingdings" w:char="F0FC"\/>/g) || []).length === 6 + 6, dev + ': the services table and Part C are ticked (' + (x.match(/F0FC/g) || []).length + ')');
   // the PDF: the form's parts first, then GeoCanvas's own record and the plan sheet
