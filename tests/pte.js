@@ -17,7 +17,7 @@ const out = process.argv[2];
   const b = await chromium.launch();
   const dev = 'iPad Pro 11 landscape', C = [-27.5598, 151.9507];
   const ctx = await b.newContext({ ...devices[dev], acceptDownloads: true });
-  await ctx.addInitScript(() => { localStorage.setItem('gc.welcomed', '1'); localStorage.setItem('gc.layout', 'tablet'); });
+  await ctx.addInitScript(() => { if (!localStorage.getItem('gc.settings')) localStorage.setItem('gc.settings', JSON.stringify({ advanced: true })); localStorage.setItem('gc.welcomed', '1'); localStorage.setItem('gc.layout', 'tablet'); });
   await ctx.route(/arcgisonline|openstreetmap|opentopomap|spatial-gis|spatial-img|nominatim|google/, r => r.abort());
   const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
   await p.goto(URL); await p.waitForFunction(() => window.GC && GC.project && GC.permits && window.PTE, null, { timeout: 60000 });
