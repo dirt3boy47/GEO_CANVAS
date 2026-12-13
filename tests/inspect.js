@@ -4,7 +4,8 @@
 // an inspection filled in through the UI: required questions stop Complete, failed answers flag it (red pin, "Failed items"),
 // the register lists and exports it (CSV with a column per question), its card opens it, a PDF is made; a changed form
 // is a new version and past inspections keep theirs; a draft; a form filled in on an existing action; forms exported and
-// imported as .json; everything is still there after reopening the app; on an iPhone it is in More and fits the screen.
+// imported as .json; everything is still there after reopening the app; reference photos on questions, photos required
+// when a check fails, a map sketch drawn on a map of the spot (in the form and the PDF); on an iPhone it is in More and fits the screen.
 //   node tests/inspect.js [outDir]     (NODE_PATH=/opt/node-tools/node_modules; writes screenshots and the PDF to outDir)
 const { chromium, devices } = require('playwright');
 const fs = require('fs'), path = require('path');
@@ -170,6 +171,84 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     await p.evaluate(() => GC.saveNow()); await p.waitForTimeout(1500);
     await p.reload(); await p.waitForFunction(() => window.GC && GC.project && GC.insp && GC.insp.all().length === 3, null, { timeout: 60000 });
     ok(await p.evaluate(() => GC.insp.forms().length === 5 && GC.insp.on() && document.body.classList.contains('insp')), dev + ': inspections, forms and the setting are all there after reopening');
+
+    // --- reference photos on questions, photos required when a check fails, and a map sketch to draw on
+    const jpg = path.join(require('os').tmpdir(), 'gc-ref-' + Date.now() + '.jpg');
+    fs.writeFileSync(jpg, Buffer.from(await p.evaluate(() => { const c = document.createElement('canvas'); c.width = 320; c.height = 240; const x = c.getContext('2d'); x.fillStyle = '#3a7'; x.fillRect(0, 0, 320, 240); x.fillStyle = '#fff'; x.fillRect(60, 60, 200, 120); return c.toDataURL('image/jpeg', 0.9).split(',')[1]; }), 'base64'));
+    const pickFile = async sel => { const [ch] = await Promise.all([p.waitForEvent('filechooser'), p.click(sel)]); await ch.setFiles(jpg); };
+    await p.click('#btn-insp'); await p.click('.in-tabs [data-t=forms]'); await p.click('.in-bar [data-a=new]'); await p.waitForSelector('.in-edit');
+    await p.fill('#fe-name', 'Pit sketch');
+    await addQ('pf', 'Lid secure'); await p.selectOption('.in-it:last-child [data-f=phq]', 'fail');
+    await pickFile('.in-it:last-child [data-rp]');
+    await p.waitForSelector('.in-it:last-child .in-refs img[src]', { timeout: 10000 });
+    ok(await p.$$eval('.in-it:last-child [data-f=phq] option', o => o.map(x => x.textContent).join('|')) === 'Optional|Required|Required when failed', dev + ': a question can ask for photos: optional, required, or required when it fails');
+    await addQ('map', 'Mark the damage'); await p.check('.in-it:last-child [data-f=req]');
+    ok(await p.locator('.in-it:last-child').evaluate(d => !d.querySelector('[data-f=phq]') && /draws on a map/.test(d.textContent)), dev + ': a Map sketch question is explained in the builder');
+    await shot(p, 'insp-builder-ref');
+    await p.click('.in-edit [data-a=ok]');
+    const PF = await p.evaluate(() => GC.insp.forms().find(f => f.name === 'Pit sketch'));
+    ok(PF && PF.items[0].phq === 'fail' && PF.items[0].ref.length === 1 && PF.items[0].ref[0].w === 320 && PF.items[1].t === 'map' && PF.items[1].req, dev + ': the form keeps the reference photo, the photo rule and the map question');
+    ok(await p.evaluate(id => !!GC.photos.refsIn(GC.project.layers)[id], PF.items[0].ref[0].id), dev + ': reference photos are counted for sync and backups');
+    // fill it in
+    await p.click('.in-tabs [data-t=insp]'); await p.click('.in-bar [data-a=new]'); await p.click('.in-pick .item:has-text("Pit sketch")'); await p.waitForSelector('.in-fill');
+    const lid = p.locator('.in-q', { hasText: 'Lid secure' });
+    await lid.locator('.in-refs img[src]').waitFor({ timeout: 10000 });
+    ok(/Photo required if it fails/.test(await lid.textContent()), dev + ': the inspector sees the reference photo and the photo rule');
+    await lid.locator('.fail').click();
+    await p.click('.in-fill [data-a=done]');
+    const err = await p.textContent('#if-err');
+    ok(/Answer the required questions first: Mark the damage\./.test(err) && /Add photos to: Lid secure\./.test(err) && await p.locator('.in-q.miss').count() === 2, dev + ': Complete asks for the map sketch and for a photo of the failed check: ' + err);
+    // the sketch: open, Escape leaves it, then draw
+    const mq = p.locator('.in-q', { hasText: 'Mark the damage' });
+    await mq.locator('[data-map]').click(); await p.waitForSelector('.in-sk .leaflet-container');
+    await p.keyboard.press('Escape');
+    ok(!(await p.$('.in-sk')) && await vis(p, '.in-fill'), dev + ': Escape closes the map, not the form');
+    await mq.locator('.in-mapv').click(); await p.waitForSelector('.in-sk .leaflet-container');
+    ok(await p.evaluate(() => { const r = document.querySelector('.in-sk').getBoundingClientRect(); return r.width === innerWidth && r.height === innerHeight; }), dev + ': the map sketch opens full screen');
+    const mb = await p.locator('.in-sk-map').boundingBox();
+    const stroke = async (dx, dy) => { await p.mouse.move(mb.x + mb.width / 2 + dx, mb.y + mb.height / 2 + dy); await p.mouse.down(); for (let i = 1; i <= 10; i++) await p.mouse.move(mb.x + mb.width / 2 + dx + i * 12, mb.y + mb.height / 2 + dy + (i % 2 ? 8 : -8)); await p.mouse.up(); };
+    await stroke(-150, -60);
+    await p.click('.in-sk [data-ink="#fdd835"]'); await stroke(-150, 40);
+    ok(await p.locator('.in-sk path.leaflet-interactive, .in-sk svg path').count() >= 2, dev + ': strokes show on the map as they are drawn');
+    await p.click('.in-sk [data-a=undo]'); await p.click('.in-sk [data-a=wid]'); await stroke(-150, 90);
+    await shot(p, 'insp-sketch');
+    await p.click('.in-sk [data-a=ok]');
+    await mq.locator('.in-mapv img').waitFor({ timeout: 15000 });
+    ok(/Change the sketch/.test(await mq.textContent()) && /^data:image\/jpeg/.test(await mq.locator('.in-mapv img').getAttribute('src')), dev + ': Done puts a picture of the sketch in the form');
+    await pickFile('.in-q:has-text("Lid secure") [data-ph]');
+    await lid.locator('.in-ans img').waitFor({ timeout: 10000 });
+    await shot(p, 'insp-fill-sketch');
+    await p.click('.in-fill [data-a=done]');
+    await p.waitForSelector('.in-reg');
+    const S = await p.evaluate(() => { const x = GC.insp.all().find(x => x.w.insp.fn === 'Pit sketch'); return { w: { lat: x.w.lat, lon: x.w.lon }, i: x.w.insp }; });
+    const sk = S.i.a[PF.items[1].id];
+    ok(S.i.st === 'done' && S.i.fails === 1 && (S.i.p[PF.items[0].id] || []).length === 1, dev + ': with the photo added, it completes (1 failed item)');
+    ok(sk && sk.s.length === 2 && sk.s[0].k === '#e53935' && sk.s[0].w === 5 && sk.s[1].k === '#fdd835' && sk.s[1].w === 10 && sk.s[0].p.length >= 8 && sk.z === 19 && sk.vw > 500 &&
+      sk.s.every(st => st.p.every(q => Math.abs(q[1] - S.w.lat) < 0.002 && Math.abs(q[0] - S.w.lon) < 0.003)), dev + ': the sketch keeps 2 marks (Undo took one back) with their colours and widths, as coordinates at the spot');
+    ok(S.i.items[0].ref && S.i.items[0].ref[0].id === PF.items[0].ref[0].id, dev + ': the inspection keeps the question’s reference photo');
+    // PDF and CSV show the sketch
+    await p.evaluate(() => { GC.closeModal(); const x = GC.insp.all().find(x => x.w.insp.fn === 'Pit sketch'); GC.inspectWaypoint(x.l, x.w); });
+    await grab(p); await p.click('.gc-card .in-card [data-a=pdf]');
+    const pdf2 = await saved(p);
+    ok(/Map sketch · 2 marks|Map sketch \\267 2 marks|Map sketch . 2 marks/.test(pdf2.text) && (pdf2.text.match(/\/Subtype \/Image/g) || []).length >= 2 && pdf2.size > 20000, dev + ': the PDF has the map sketch picture and the photo (' + pdf2.size + ' bytes)');
+    if (out) fs.writeFileSync(path.join(out, 'inspection-sketch.pdf'), Buffer.from(pdf2.text, 'latin1'));
+    // read-only on a locked layer: the sketch opens to look at, with no tools
+    await p.evaluate(() => { const x = GC.insp.all().find(x => x.w.insp.fn === 'Pit sketch'); x.l.locked = true; GC.closeInspector(); GC.insp.fill({ l: x.l, w: x.w }); });
+    await p.waitForSelector('.in-fill'); await p.locator('.in-q', { hasText: 'Mark the damage' }).locator('[data-map]').click(); await p.waitForSelector('.in-sk');
+    ok(!(await p.$('.in-sk [data-mode]')) && /Close/.test(await p.textContent('.in-sk-bar')), dev + ': on a locked layer the sketch opens to look at only');
+    await p.click('.in-sk [data-a=no]'); await p.click('.in-fill [data-a=no]');
+    await p.evaluate(() => { GC.insp.all().find(x => x.w.insp.fn === 'Pit sketch').l.locked = false; });
+    // the form's reference photo travels inside its .json
+    await p.click('#btn-insp'); await p.click('.in-tabs [data-t=forms]');
+    await grab(p); await p.locator('.in-row', { hasText: 'Pit sketch' }).locator('[data-x]').click();
+    const fj2 = await saved(p), fo = JSON.parse(fj2.utf);
+    ok(fo.img && /^data:image\/jpeg;base64,/.test(fo.img[PF.items[0].ref[0].id]), dev + ': exporting the form puts its reference photo inside the .json');
+    const tmp2 = path.join(require('os').tmpdir(), 'gc-form2-' + Date.now() + '.json'); fo.form.name = 'Pit sketch (other project)'; fs.writeFileSync(tmp2, JSON.stringify(fo));
+    const [ch2] = await Promise.all([p.waitForEvent('filechooser'), p.click('.in-bar [data-a=imp]')]); await ch2.setFiles(tmp2);
+    await p.waitForFunction(() => GC.insp.forms().some(f => f.name === 'Pit sketch (other project)'), null, { timeout: 15000 });
+    ok(await p.evaluate(async old => { const f = GC.insp.forms().find(f => f.name === 'Pit sketch (other project)'), r = f.items[0].ref; return r && r.length === 1 && r[0].id !== old && !!(await GC.photos.blob(r[0].id)); }, PF.items[0].ref[0].id), dev + ': importing it stores the reference photo again');
+    fs.unlinkSync(tmp2); fs.unlinkSync(jpg);
+    await p.evaluate(() => GC.closeModal());
     ok(!errs.length, dev + ': no page errors' + (errs.length ? ': ' + errs.join(' | ') : ''));
     await ctx.close();
   }
@@ -189,6 +268,11 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     await p.locator('.in-q', { hasText: 'Site access' }).locator('.fail').tap();
     ok(await p.locator('.in-q', { hasText: 'Site access' }).evaluate(d => d.classList.contains('fail')), dev + ': a finger taps Fail');
     await shot(p, 'insp-phone');
+    await p.evaluate(() => GC.insp.sketchEdit({ at: { lat: -27.5598, lon: 151.9507 }, title: 'Mark the damage' }));
+    await p.waitForSelector('.in-sk .leaflet-container');
+    ok(await p.evaluate(w => { const b = document.querySelector('.in-sk-bar'), m = document.querySelector('.in-sk-map').getBoundingClientRect(); return b.scrollWidth <= w + 1 && m.height > 350; }, W), dev + ': the map sketch tools fit the phone and leave room to draw');
+    await shot(p, 'insp-sketch-phone');
+    await p.click('.in-sk [data-a=no]');
     ok(!errs.length, dev + ': no page errors' + (errs.length ? ': ' + errs.join(' | ') : ''));
     await ctx.close();
   }

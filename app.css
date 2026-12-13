@@ -1201,3 +1201,35 @@ body:not(.insp) .insp-only { display: none !important; }
 body.phone #modal:has(.in-fill) .in-seg button { padding: 11px 14px; min-width: 64px; }
 #modal .in-seg button { color: var(--ink); }
 #modal .in-seg button.on { color: #fff; }
+/* Inspections: reference photos, photo requirements, map sketches */
+.in-refrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 4px; }
+.in-refrow .in-phs { margin-top: 0; }
+.in-refrow .link { padding: 4px 2px; font-size: 13px; }
+.in-refrow small { color: var(--muted); font-size: 12px; }
+.in-refs .in-ph { width: 56px; height: 56px; }
+.in-refwrap { display: flex; align-items: center; gap: 8px; margin: -2px 0 8px; }
+.in-refwrap > small { color: var(--muted); font-size: 12px; font-weight: 600; }
+.in-refwrap .in-phs { margin-top: 0; }
+.in-ql small.in-phreq { color: #b06000; font-weight: 600; }
+.in-it-opts select { width: auto; margin: 0; padding: 4px 6px; }
+.in-map { display: flex; flex-direction: column; gap: 6px; }
+.in-mapv { display: flex; align-items: center; justify-content: center; width: 100%; max-width: 560px; aspect-ratio: 8 / 5; padding: 0; border: 1px dashed var(--line); border-radius: 10px; background: var(--chip); color: var(--muted); font-size: 14px; overflow: hidden; cursor: pointer; }
+.in-mapv.has { border-style: solid; }
+.in-mapv img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.in-map .in-qb { align-items: center; }
+.in-sk { position: fixed; inset: 0; z-index: 3200; display: flex; flex-direction: column; background: var(--panel-solid); padding-top: var(--safe-t, 0px); }
+.in-sk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.in-sk-bar .spacer { flex: 1; }
+.in-sk-t { font-size: 15px; max-width: 30ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.in-sk-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.in-sk-tools .btn { padding: 8px 12px; }
+.in-sk-mode { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.in-sk-mode button { border: 0; background: var(--panel); color: var(--ink); padding: 9px 14px; font-weight: 650; cursor: pointer; }
+.in-sk-mode button.on { background: var(--accent); color: var(--accent-ink); }
+.in-sk-cols { display: inline-flex; gap: 6px; }
+.in-sk-cols button { width: 30px; height: 30px; border-radius: 50%; border: 2px solid rgba(0,0,0,.25); background: var(--c); cursor: pointer; padding: 0; }
+.in-sk-cols button.on { box-shadow: 0 0 0 3px var(--panel-solid), 0 0 0 5px var(--accent); }
+.in-sk-map { flex: 1; min-height: 0; background: #e8ebe6; }
+.in-sk-map.drawing, .in-sk-map.drawing .leaflet-interactive { cursor: crosshair; }
+.in-sk-hint { padding: 6px 12px calc(6px + var(--safe-b, 0px)); font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--line); }
+body.phone .in-sk-t { flex-basis: 100%; }
