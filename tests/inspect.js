@@ -58,12 +58,13 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     ok((await p.evaluate(() => GC.insp.forms().map(f => f.name).join('|'))) === 'Daily site inspection|Excavation inspection|Environmental inspection', dev + ': three example forms added');
     await p.click('.in-bar [data-a=new]'); await p.waitForSelector('.in-edit');
     await p.fill('#fe-name', 'Pump station check'); await p.fill('#fe-desc', 'Monthly');
+    const setOpts = async list => { const it = p.locator('.in-it').last(); for (let i = 0; i < list.length; i++) { if (await it.locator('.in-opt').count() <= i) await it.locator('[data-oadd]').click(); const r = it.locator('.in-opt').nth(i); await r.locator('[data-o]').fill(list[i][0]); if (list[i][1]) await r.locator('[data-ofail]').check(); } };
     const addQ = async (t, q) => { await p.selectOption('#fe-type', t); await p.click('.in-add [data-a=add]'); await p.fill('.in-it:last-child [data-f=q]', q); };
     await p.click('.in-add [data-a=sec]'); await p.fill('.in-it:last-child [data-f=q]', 'Pumps');
     await addQ('pf', 'Duty pump running'); await p.check('.in-it:last-child [data-f=req]');
     await addQ('yn', 'Free of leaks?');
     await addQ('num', 'Discharge pressure'); await p.fill('.in-it:last-child [data-f=unit]', 'kPa'); await p.fill('.in-it:last-child [data-f=min]', '200'); await p.fill('.in-it:last-child [data-f=max]', '600');
-    await addQ('choice', 'Kiosk condition'); await p.fill('.in-it:last-child [data-f=opts]', 'Good\nFair\n! Damaged');
+    await addQ('choice', 'Kiosk condition'); await setOpts([['Good'], ['Fair'], ['Damaged', true]]);
     await addQ('text', 'Hour meter');
     await addQ('sig', 'Operator'); await p.check('.in-it:last-child [data-f=req]');
     // move "Hour meter" above the signature and check the order sticks
@@ -71,6 +72,10 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     const order = await p.evaluate(() => [].map.call(document.querySelectorAll('.in-it [data-f=q]'), i => i.value).join('|'));
     ok(order === 'Pumps|Duty pump running|Free of leaks?|Discharge pressure|Kiosk condition|Operator|Hour meter', dev + ': questions are added and reordered (' + order + ')');
     await p.click('.in-it:last-child [data-mv="-1"]');
+    const rules = await p.$$eval('.in-it', ds => ds.map(d => { const r = d.querySelector('.in-rule'); return r ? r.textContent.replace(/\s+/g, ' ').trim() : '-'; }));
+    ok(rules[0] === '-' && /^Fail criteria\s*Fails when the answer is\s*Fail/.test(rules[1]) && /Fails when the answer is\s*No/.test(rules[2]) && /Fails when below\s*or above\s*kPa/.test(rules[3]) && /tick Fails on the answers that fail/.test(rules[4]) && /Never fails/.test(rules[5]) && /Never fails/.test(rules[6]),
+      dev + ': every question shows its fail criteria in the builder: ' + rules.join(' | '));
+    ok(await p.$$eval('.in-it:nth-child(3) [data-f=fail] option', o => o.map(x => x.textContent).join('|')) === 'No|Yes|never (Yes and No are both fine)', dev + ': a Yes / No question chooses which answer fails');
     await shot(p, 'insp-builder');
     await p.click('.in-edit [data-a=ok]');
     const F = await p.evaluate(() => GC.insp.forms().find(f => f.name === 'Pump station check'));
@@ -90,6 +95,7 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     await p.locator('.in-q', { hasText: 'Kiosk condition' }).locator('button:has-text("Fair")').click();
     await p.locator('.in-q', { hasText: 'Hour meter' }).locator('input').fill('12034');
     ok(/5 of 6 answered · 2 failed/.test(await p.textContent('.in-prog')), dev + ': progress counts answers and failed items: ' + await p.textContent('.in-prog'));
+    ok(/Fails if below 200 or above 600 kPa/.test(await p.locator('.in-q', { hasText: 'Discharge pressure' }).textContent()) && /Fails if the answer is Damaged/.test(await p.locator('.in-q', { hasText: 'Kiosk condition' }).textContent()), dev + ': the inspector sees what fails each question');
     await p.click('.in-fill [data-a=done]');
     ok(/Answer the required questions first: Operator/.test(await p.textContent('#if-err')) && (await insp(p)).length === 0, dev + ': Complete is stopped by an unsigned required signature');
     await sign(p, '.in-sig');
@@ -118,7 +124,8 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     await shot(p, 'insp-card');
     await grab(p); await p.click('.gc-card .in-card [data-a=pdf]');
     const pdf = await saved(p);
-    ok(/^%PDF/.test(pdf.text) && pdf.size > 3000 && /\(Pump station check\)/.test(pdf.text) && /\(Failed items: 2\)/.test(pdf.text) && /Weeping gland on pump 2/.test(pdf.text) && /\(650 kPa\)/.test(pdf.text) && /\/Subtype \/Image/.test(pdf.text) && /Page 1 of 1/.test(pdf.text), dev + ': the PDF has the result, answers, comment, signature image and page numbers (' + pdf.size + ' bytes)');
+    ok(/^%PDF/.test(pdf.text) && pdf.size > 3000 && /\(Pump station check\)/.test(pdf.text) && /\(INSPECTION REPORT\)/.test(pdf.text) && /\(FAIL\)/.test(pdf.text) && /\(2 failed items\)/.test(pdf.text) && /\(Failed items \(2\)\)|Failed items \\\(2\\\)/.test(pdf.text) &&
+      /Comment: Weeping gland on pump 2/.test(pdf.text) && /\(650 kPa\)/.test(pdf.text) && /Fails if below 200 or above 600 kPa/.test(pdf.text) && /\/Subtype \/Image/.test(pdf.text) && /Page 1 of \d/.test(pdf.text), dev + ': the PDF has the result, failed items first, answers, fail criteria, comment, signature and page numbers (' + pdf.size + ' bytes)');
     if (out) fs.writeFileSync(path.join(out, 'inspection.pdf'), Buffer.from(pdf.text, 'latin1'));
     await p.click('.gc-card .in-card [data-a=open]'); await p.waitForSelector('.in-fill');
     ok(await p.locator('.in-q', { hasText: 'Discharge pressure' }).locator('input').inputValue() === '650' && /Completed by/.test(await p.textContent('.in-fill')), dev + ': Open inspection shows the answers and who completed it');
@@ -150,6 +157,57 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     await p.locator('.in-q', { hasText: 'Ground support installed' }).locator('.pass').click();
     await p.click('.in-fill [data-a=draft]');
     ok(await p.evaluate(() => { const w = GC.camera.layer(false).waypoints.find(w => w.name === 'Pit lid'); return w.insp && w.insp.fn === 'Excavation inspection' && w.cat === 'def' && GC.camera.layer(false).waypoints.length === 3; }), dev + ': the form is attached to that action (no new pin; its category kept)');
+
+    // --- fail rules on other kinds of question
+    ok(await p.evaluate(() => { const f = GC.insp._test.failed, x = { t0: new Date('2026-12-13T09:00').getTime() };
+      return f({ t: 'date', fail: 'past' }, '2026-12-01', x) && !f({ t: 'date', fail: 'past' }, '2027-01-01', x) && !f({ t: 'date' }, '2020-01-01', x) &&
+        f({ t: 'yn', fail: 'yes' }, 'yes') && !f({ t: 'yn', fail: 'yes' }, 'no') && !f({ t: 'yn', noOk: true }, 'no') && f({ t: 'pf', fail: 'fail-na' }, 'na') && !f({ t: 'pf' }, 'na') &&
+        f({ t: 'multi', opts: ['A', '! B'] }, ['A', 'B']) && !f({ t: 'multi', opts: ['A', '! B'] }, ['A']); }), dev + ': fail rules: expired dates, Yes failing, N/A failing, ticked failing options');
+    // --- reports: one combined PDF and an Excel workbook of what the register shows
+    await p.click('#btn-insp'); await p.waitForSelector('.in-reg');
+    ok(/2 of 3 inspections · reports and exports use these/.test(await p.textContent('.in-count')), dev + ': the register says what the reports cover: ' + await p.textContent('.in-count'));
+    await p.click('.in-out [data-a=rep]'); await p.waitForSelector('#rp-full');
+    await grab(p); await p.click('.in [data-a=ok]');
+    const comb = await saved(p);
+    const pages = (comb.text.match(/\/Type \/Page\b/g) || []).length;
+    ok(/^%PDF/.test(comb.text) && /\(INSPECTIONS REPORT\)/.test(comb.text) && /Failed items across the inspections/.test(comb.text) && /\(INSPECTION 1 OF 2\)/.test(comb.text) && /\(INSPECTION 2 OF 2\)/.test(comb.text) && /Page 1 of /.test(comb.text) && pages >= 3 && /Pump station check report \d{4}-\d\d-\d\d\.pdf/.test(comb.name),
+      dev + ': Report (PDF) makes one combined PDF: a cover with totals and failed items, then each inspection (' + pages + ' pages, ' + comb.size + ' bytes)');
+    if (out) fs.writeFileSync(path.join(out, 'inspections-combined.pdf'), Buffer.from(comb.text, 'latin1'));
+    await p.waitForSelector('.in-reg');
+    await p.selectOption('#in-f', '');
+    await grab(p); await p.click('.in-out [data-a=xlsx]');
+    const xb = await p.evaluate(async () => { await new Promise(r => { const t = setInterval(() => { if (window.__saved) { clearInterval(t); r(); } }, 50); }); const u = new Uint8Array(await window.__saved.bl.arrayBuffer()); let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return { name: window.__saved.name, b64: btoa(s) }; });
+    const xf = path.join(require('os').tmpdir(), 'gc-insp-' + Date.now() + '.xlsx'); fs.writeFileSync(xf, Buffer.from(xb.b64, 'base64'));
+    if (out) fs.copyFileSync(xf, path.join(out, 'inspections.xlsx'));
+    const py = `
+import json, sys, openpyxl
+wb = openpyxl.load_workbook(sys.argv[1])
+o = {'sheets': wb.sheetnames}
+ws = wb['Pump station check']
+hdr = [c.value for c in ws[4]]
+o['hdr'] = hdr
+o['rows'] = [[c.value for c in r] for r in ws.iter_rows(min_row=5, max_row=ws.max_row)]
+o['cf'] = sorted([(str(r.sqref), [ (x.dxfId, x.formula[0]) for x in r.rules]) for r in ws.conditional_formatting], key=lambda z: z[0])
+o['freeze'] = ws.freeze_panes
+o['filter'] = ws.auto_filter.ref
+s = wb['Summary']; o['sum'] = [[c.value for c in r] for r in s.iter_rows(min_row=4, max_row=7)]
+f = wb['Failed items']; o['fail'] = [[c.value for c in r] for r in f.iter_rows(min_row=3, max_row=f.max_row)]
+print(json.dumps(o, default=str))`;
+    const X = JSON.parse(require('child_process').execFileSync('python3', ['-c', py, xf]).toString());
+    fs.unlinkSync(xf);
+    const col = h => X.hdr.findIndex(v => v && v.startsWith(h));
+    ok(/Inspections \d{4}-\d\d-\d\d\.xlsx/.test(xb.name) && X.sheets[0] === 'Summary' && X.sheets[3] === 'Failed items' && X.sheets.slice(1, 3).sort().join('|') === 'Excavation inspection|Pump station check', dev + ': Excel has a Summary, a sheet per form and Failed items: ' + X.sheets.join(', '));
+    ok(X.hdr.slice(0, 7).join('|') === '#|Inspection|Status|Result|Failed items|Date|Inspector' && X.hdr[col('Discharge pressure')] === 'Discharge pressure (kPa)\nFails if below 200 or above 600 kPa' && X.hdr[col('Free of leaks')] === 'Free of leaks?\nFails if = No' && X.hdr[col('Alarm test')],
+      dev + ': each question is a column and its header says what fails it');
+    const ps3 = X.rows.find(r => r[1] === 'PS3 Wellcamp') || X.rows[0];
+    ok(ps3[1] === 'PS3 Wellcamp' && ps3[3] === 'Failed items' && ps3[4] === 2 && ps3[col('Discharge pressure')] === 650 && ps3[col('Duty pump')] === 'Pass' && ps3[col('Free of leaks')] === 'No' && /Weeping gland/.test(ps3[col('Comments')]), dev + ': each inspection is a row with its answers (numbers as numbers): ' + JSON.stringify(ps3.slice(0, 14)));
+    const cfOf = h => { const L = String.fromCharCode(65 + col(h)); return (X.cf.find(c => c[0].startsWith(L + '5:')) || [0, []])[1]; };
+    const dp = cfOf('Discharge pressure'), lk = cfOf('Free of leaks'), kc = cfOf('Kiosk condition'), L0 = String.fromCharCode(65 + col('Discharge pressure'));
+    ok(dp.length === 2 && dp[0][0] === 0 && dp[0][1] === 'AND(ISNUMBER(' + L0 + '5),OR(' + L0 + '5<200,' + L0 + '5>600))' && dp[1][0] === 1 && lk.some(r => r[0] === 0 && /="No"$/.test(r[1])) && lk.some(r => r[0] === 1 && /="Yes"$/.test(r[1])) && kc.some(r => r[0] === 0 && /="Damaged"/.test(r[1])),
+      dev + ': conditional formatting follows each question’s fail criteria (range, failing answer, failing option): ' + JSON.stringify([dp, lk, kc]));
+    ok(X.freeze === 'C5' && /^A4:/.test(X.filter) && X.sum.length >= 4 && X.sum[0][1] === 'Inspection' && X.fail.some(r => r[0] === 'PS3 Wellcamp' && r[4] === 'Free of leaks?' && r[5] === 'No' && r[7] === 'Weeping gland on pump 2'),
+      dev + ': headers frozen with filters; the Summary and Failed items sheets list them');
+    await p.evaluate(() => GC.closeModal());
 
     // --- forms out and in as .json
     await p.click('#btn-insp'); await p.click('.in-tabs [data-t=forms]');

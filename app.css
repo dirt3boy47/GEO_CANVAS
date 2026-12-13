@@ -1233,3 +1233,25 @@ body.phone #modal:has(.in-fill) .in-seg button { padding: 11px 14px; min-width: 
 .in-sk-map.drawing, .in-sk-map.drawing .leaflet-interactive { cursor: crosshair; }
 .in-sk-hint { padding: 6px 12px calc(6px + var(--safe-b, 0px)); font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--line); }
 body.phone .in-sk-t { flex-basis: 100%; }
+/* Inspections: fail criteria in the builder, the register's report bar */
+.in-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 6px 0 4px; padding: 8px 10px; border-radius: 10px; background: rgba(214, 47, 47, 0.06); border: 1px solid rgba(214, 47, 47, 0.22); font-size: 13px; }
+.in-rule-t { color: #b3261e; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; margin-right: 4px; }
+.in-rule label { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.in-rule select { width: auto; margin: 0; padding: 5px 6px; max-width: 100%; }
+.in-rule input[type=number] { width: 96px; margin: 0; padding: 5px 6px; }
+.in-rule .in-never { color: var(--muted); }
+.in-rule.list { flex-direction: column; align-items: stretch; }
+.in-rule.list .link { align-self: flex-start; padding: 2px 0; font-size: 13px; }
+.in-opts { display: flex; flex-direction: column; gap: 5px; }
+.in-opt { display: flex; align-items: center; gap: 8px; }
+.in-opt input[type=text] { flex: 1; margin: 0; padding: 6px 8px; }
+.in-opt .ib { width: 28px; height: 28px; font-size: 11px; }
+.in-ofail { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: #b3261e; font-weight: 600; }
+.in-ql small.in-crit { color: #b3261e; }
+.in-dt { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--muted); }
+.in-dt input { width: auto; margin: 0; padding: 6px; }
+.in-out { margin-top: -4px; }
+.in-out .spacer { flex: 1; }
+.in-count { font-size: 12.5px; color: var(--muted); }
+.in-chk { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0; font-size: 14px; }
+.in-chk input { margin-top: 3px; }

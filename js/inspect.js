@@ -8,19 +8,20 @@
    kept with the Photo points layer, so they sync to the team; each inspection keeps a copy of the form it was filled in
    on, so changing a form never changes past inspections. A failed answer (Fail, No, a number out of range, an option
    marked as failing) flags the inspection: its pin turns red and it shows "Failed items: n". Each inspection makes an
-   A4 PDF; the register exports a CSV with a column per question. Forms move between projects as .json files. */
+   A4 PDF and the register makes combined PDFs, Excel workbooks and CSVs (js/inspreport.js). Forms move between projects
+   as .json files. */
 (function (global) {
   'use strict';
   var GC = global.GC, Geo = global.Geo, map = GC.map, esc = GC.esc;
   var TYPES = { head: 'Section heading', pf: 'Pass / Fail / N/A', yn: 'Yes / No / N/A', text: 'Short text', para: 'Long text', num: 'Number',
     date: 'Date', choice: 'Pick one', multi: 'Tick any', photo: 'Photos', map: 'Map sketch', sig: 'Signature' };
   var ORDER = ['pf', 'yn', 'text', 'para', 'num', 'date', 'choice', 'multi', 'photo', 'map', 'sig', 'head'];
-  var CAN_FAIL = { pf: 1, yn: 1, num: 1, choice: 1, multi: 1 };
+  var CAN_FAIL = { pf: 1, yn: 1, num: 1, choice: 1, multi: 1, date: 1 };
   /** Question kinds that take photos with the answer (a Photos question is all photos; a map sketch and a signature take none). */
   function takesPhotos(t) { return t !== 'head' && t !== 'sig' && t !== 'map'; }
   var CAT = { id: 'insp', name: 'Inspection', icon: 'clip' };
   var RED = '#d62f2f', GREEN = '#1e8e3e', AMBER = '#b06000';
-  var st = { q: '', f: '', s: '' }; // register filters
+  var st = { q: '', f: '', s: '', d0: '', d1: '' }; // register filters
 
   function uid() { return global.Ink.uid(); }
   function on() { return !!GC.settings.insp; }
@@ -50,12 +51,25 @@
 
   // ---------- answers ----------
   function optLabel(o) { return String(o).replace(/^!\s*/, ''); }
+  /** What fails this question, in words ('' when nothing does). */
+  function ruleText(it) {
+    var u = it.unit ? ' ' + it.unit : '', has = function (k) { return it[k] !== '' && it[k] != null; };
+    if (it.t === 'pf') return it.fail === 'fail-na' ? 'Fail or N/A' : 'Fail';
+    if (it.t === 'yn') { var yf = ynFail(it); return yf === 'none' ? '' : yf === 'yes' ? 'Yes' : 'No'; }
+    if (it.t === 'num') return has('min') && has('max') ? 'below ' + it.min + ' or above ' + it.max + u : has('min') ? 'below ' + it.min + u : has('max') ? 'above ' + it.max + u : '';
+    if (it.t === 'choice' || it.t === 'multi') { var bad = (it.opts || []).filter(function (o) { return /^!/.test(o); }).map(optLabel); return bad.length ? (it.t === 'multi' && bad.length > 1 ? 'any of ' : '') + bad.join(it.t === 'multi' ? ', ' : ' or ') : ''; }
+    if (it.t === 'date') return it.fail === 'past' ? 'the date has passed' : '';
+    return '';
+  }
   function optFails(it, v) { return (it.opts || []).some(function (o) { return /^!/.test(o) && optLabel(o) === v; }); }
-  /** Is this answer a failed item? */
-  function failed(it, v) {
+  /** Which Yes / No answer fails: 'no' (the default), 'yes' or 'none' (older forms said "No is fine" with noOk). */
+  function ynFail(it) { return it.fail || (it.noOk ? 'none' : 'no'); }
+  /** Is this answer a failed item? x (the inspection) dates a "has the date passed" check; else today. */
+  function failed(it, v, x) {
     if (v == null || v === '') return false;
-    if (it.t === 'pf') return v === 'fail';
-    if (it.t === 'yn') return v === 'no' && !it.noOk;
+    if (it.t === 'pf') return v === 'fail' || (it.fail === 'fail-na' && v === 'na');
+    if (it.t === 'yn') { var yf = ynFail(it); return yf !== 'none' && v === yf; }
+    if (it.t === 'date') return it.fail === 'past' && String(v) < day(x ? x.t1 || x.t0 || Date.now() : Date.now());
     if (it.t === 'num') { var n = parseFloat(v); return isFinite(n) && ((it.min !== '' && it.min != null && n < +it.min) || (it.max !== '' && it.max != null && n > +it.max)); }
     if (it.t === 'choice') return optFails(it, v);
     if (it.t === 'multi') return (v || []).some(function (x) { return optFails(it, x); });
@@ -71,12 +85,12 @@
   /** Does this answer still need photos? (it.phq: 'all' always, 'fail' when the answer is a failed item) */
   function needsPhoto(it, x) {
     if (!takesPhotos(it.t) || !it.phq || (x.p[it.id] || []).length) return false;
-    return it.phq === 'all' || (it.phq === 'fail' && failed(it, x.a[it.id]));
+    return it.phq === 'all' || (it.phq === 'fail' && failed(it, x.a[it.id], x));
   }
   function asks(items) { return items.filter(function (it) { return it.t !== 'head'; }); }
   function tally(x) {
     var q = asks(x.items), n = 0, f = 0, fl = [];
-    q.forEach(function (it) { if (answered(it, x)) n++; if (failed(it, x.a[it.id])) { f++; fl.push(it); } });
+    q.forEach(function (it) { if (answered(it, x)) n++; if (failed(it, x.a[it.id], x)) { f++; fl.push(it); } });
     return { n: n, of: q.length, fails: f, failed: fl };
   }
   function answerText(it, x) {
@@ -107,14 +121,14 @@
       ex('Daily site inspection', 'Walk the site before work starts.', [
         ['head', 'Site'], ['pf', 'Site access, fencing and signage in place', { req: true }], ['pf', 'Traffic control set up as per the TGS', { req: true }],
         ['pf', 'Housekeeping: site tidy, materials stored safely'], ['head', 'Excavations'], ['pf', 'Open excavations barricaded or covered', { req: true }],
-        ['pf', 'Spoil kept at least 1 m back from the edge'], ['yn', 'Any confined space entry today?', { noOk: true }],
+        ['pf', 'Spoil kept at least 1 m back from the edge'], ['yn', 'Any confined space entry today?', { fail: 'none' }],
         ['head', 'Environment'], ['pf', 'Erosion and sediment controls working'], ['pf', 'No spills; spill kit on site'],
         ['choice', 'Weather', { opts: ['Fine', 'Overcast', 'Rain', '! Storm / lightning'] }], ['para', 'Comments'], ['photo', 'Site photos'], ['sig', 'Inspector signature', { req: true }]]),
       ex('Excavation inspection', 'Before anyone enters a trench, and daily while it is open.', [
         ['num', 'Depth', { unit: 'm', req: true }], ['choice', 'Ground support', { opts: ['Benching', 'Battering', 'Shoring / trench shield', 'None needed (under 1.5 m)'], req: true }],
         ['pf', 'Ground support installed as designed'], ['pf', 'Safe access and egress (ladder every 9 m)', { req: true }],
         ['pf', 'Services located and protected'], ['pf', 'No water build-up; dewatering working'], ['pf', 'Edge protection and barricades in place'],
-        ['yn', 'Any cracking, slumping or movement?', { noOk: true }], ['photo', 'Photos of the excavation'], ['sig', 'Competent person', { req: true }]]),
+        ['yn', 'Any cracking, slumping or movement?', { fail: 'none' }], ['photo', 'Photos of the excavation'], ['sig', 'Competent person', { req: true }]]),
       ex('Environmental inspection', 'Weekly, and after rain over 10 mm.', [
         ['num', 'Rain in the last 24 hours', { unit: 'mm' }], ['pf', 'Sediment fences intact and not overtopped'], ['pf', 'Drains and inlets protected'],
         ['pf', 'Dust controlled (water cart in use when needed)'], ['pf', 'Stockpiles stabilised or covered'], ['pf', 'Waste in bins; no litter'],
@@ -140,14 +154,26 @@
     body.innerHTML = '<div class="in-bar"><button class="btn primary" data-a="new">+ New inspection</button><input type="search" id="in-q" placeholder="Search" value="' + esc(st.q) + '">' +
       '<select id="in-f"><option value="">All forms</option>' + Object.keys(names).map(function (k) { return '<option value="' + esc(k) + '"' + (st.f === k ? ' selected' : '') + '>' + esc(names[k]) + '</option>'; }).join('') + '</select>' +
       '<select id="in-s"><option value="">Any status</option><option value="draft">Drafts</option><option value="pass">Complete, no fails</option><option value="fail">Failed items</option></select>' +
-      '<button class="btn" data-a="csv">Export CSV</button></div><div class="in-list"></div>';
+      '<label class="in-dt">From <input type="date" id="in-d0" value="' + esc(st.d0) + '"></label><label class="in-dt">to <input type="date" id="in-d1" value="' + esc(st.d1) + '"></label></div>' +
+      '<div class="in-bar in-out"><span class="in-count"></span><span class="spacer"></span><button class="btn" data-a="rep">Report (PDF)</button><button class="btn" data-a="xlsx">Excel</button><button class="btn" data-a="csv">CSV</button></div><div class="in-list"></div>';
     var q = function (s) { return body.querySelector(s); };
     q('#in-s').value = st.s;
-    var paint = function () {
-      var rows = all().filter(function (x) {
-        var i = x.w.insp, s = status(i).k, t = st.q.toLowerCase();
-        return (!st.f || i.f === st.f) && (!st.s || st.s === s) && (!t || [x.w.name, i.fn, i.by, x.w.note].join(' ').toLowerCase().indexOf(t) >= 0);
+    var shown = function () {
+      return all().filter(function (x) {
+        var i = x.w.insp, s = status(i).k, t = st.q.toLowerCase(), d = day(i.t1 || i.t0);
+        return (!st.f || i.f === st.f) && (!st.s || st.s === s) && (!t || [x.w.name, i.fn, i.by, x.w.note].join(' ').toLowerCase().indexOf(t) >= 0) &&
+          (!st.d0 || d >= st.d0) && (!st.d1 || d <= st.d1);
       });
+    };
+    var filterText = function () {
+      var bits = []; if (st.f) bits.push('form ' + (names[st.f] || '')); if (st.s) bits.push({ draft: 'drafts', pass: 'complete with no fails', fail: 'with failed items' }[st.s]);
+      if (st.d0 || st.d1) bits.push((st.d0 ? 'from ' + st.d0 : '') + (st.d0 && st.d1 ? ' ' : '') + (st.d1 ? 'to ' + st.d1 : '')); if (st.q) bits.push('matching “' + st.q + '”');
+      return bits.length ? 'Filtered: ' + bits.join(', ') : '';
+    };
+    var paint = function () {
+      var rows = shown(), tot = all().length;
+      q('.in-count').textContent = tot ? (rows.length === tot ? 'All ' + tot + ' inspection' + (tot === 1 ? '' : 's') : rows.length + ' of ' + tot + ' inspections') + ' · reports and exports use these' : '';
+      [].forEach.call(body.querySelectorAll('.in-out .btn'), function (b) { b.disabled = !rows.length; });
       var list = q('.in-list');
       if (!rows.length) { list.innerHTML = '<p class="hint">' + (all().length ? 'No inspections match.' : fs.length ? 'No inspections yet. Tap + New inspection, choose a form and fill it in where you are.' : 'No forms yet: open the Forms tab to build one, or add the example forms.') + '</p>'; return; }
       list.innerHTML = rows.map(function (x, k) {
@@ -162,8 +188,27 @@
     q('#in-f').onchange = function () { st.f = q('#in-f').value; paint(); };
     q('#in-s').onchange = function () { st.s = q('#in-s').value; paint(); };
     q('[data-a=new]').onclick = function () { start({ back: function () { open('insp'); } }); };
-    q('[data-a=csv]').onclick = function () { csv(all().filter(function (x) { return !st.f || x.w.insp.f === st.f; })); };
+    q('#in-d0').onchange = function () { st.d0 = q('#in-d0').value; paint(); };
+    q('#in-d1').onchange = function () { st.d1 = q('#in-d1').value; paint(); };
+    q('[data-a=csv]').onclick = function () { csv(shown()); };
+    q('[data-a=xlsx]').onclick = function () { GC.busy('Making the workbook…'); GC.insp.xlsx(shown(), { filter: filterText() }).then(function () { GC.busy(null); }, function (e) { GC.busy(null); GC.toast('Could not make the workbook: ' + e.message, 'err'); }); };
+    q('[data-a=rep]').onclick = function () { reportDialog(shown(), filterText()); };
     paint();
+  }
+  /** Report options, then the PDF: one inspection as its own report; several as a combined report. */
+  function reportDialog(rows, filter) {
+    if (!rows.length) return;
+    var back = function () { open('insp'); };
+    if (rows.length === 1) { GC.insp.pdf(rows[0]).then(back); return; }
+    GC.modal('<div class="in"><h2>Combined report</h2><p class="sub">' + rows.length + ' inspections' + (filter ? ' · ' + esc(filter) : '') + ' in one PDF: a cover with the totals, a map, a summary table and every failed item.</p>' +
+      '<label class="in-chk"><input type="checkbox" id="rp-full" checked> Each inspection in full after the summary (every answer, sketches and signatures)</label>' +
+      '<label class="in-chk"><input type="checkbox" id="rp-ph" checked> With photos</label>' +
+      '<div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn primary" data-a="ok">Make the PDF</button></div></div>', function (el, close) {
+      var full = el.querySelector('#rp-full'), ph = el.querySelector('#rp-ph');
+      full.onchange = function () { ph.disabled = !full.checked; };
+      el.querySelector('[data-a=no]').onclick = function () { close(); back(); };
+      el.querySelector('[data-a=ok]').onclick = function () { var o = { combined: true, full: full.checked, photos: ph.checked, filter: filter }; close(); GC.insp.report(rows, o).then(back); };
+    });
   }
   function formsTab(body, close, show) {
     var fs = forms(), used = {};
@@ -249,8 +294,27 @@
   }
 
   // ---------- the form builder ----------
+  function optRow(o) {
+    return '<div class="in-opt"><input type="text" data-o value="' + esc(optLabel(o || '')) + '" placeholder="Option"><label class="in-ofail"><input type="checkbox" data-ofail' + (/^!/.test(o || '') ? ' checked' : '') + '> Fails</label>' +
+      '<button type="button" class="ib" data-orm title="Remove this option">✕</button></div>';
+  }
+  /** "Fails when…": what makes this question a failed item, set per question kind. */
+  function ruleBox(it) {
+    var o = function (v, t, cur) { return '<option value="' + v + '"' + ((cur || '') === v ? ' selected' : '') + '>' + t + '</option>'; };
+    var num = function (k) { return '<input type="number" step="any" data-f="' + k + '" value="' + esc(it[k] == null ? '' : it[k]) + '" placeholder="no limit">'; };
+    var h;
+    if (it.t === 'pf') h = '<label>Fails when the answer is <select data-f="fail">' + o('', 'Fail', it.fail) + o('fail-na', 'Fail or N/A', it.fail) + '</select></label>';
+    else if (it.t === 'yn') h = '<label>Fails when the answer is <select data-f="fail">' + o('', 'No', it.fail === 'no' ? '' : it.fail) + o('yes', 'Yes', it.fail) + o('none', 'never (Yes and No are both fine)', it.fail) + '</select></label>';
+    else if (it.t === 'num') h = '<span>Fails when below</span>' + num('min') + '<span>or above</span>' + num('max') + '<span class="in-unit">' + esc(it.unit || '') + '</span>';
+    else if (it.t === 'date') h = '<label>Fails when <select data-f="fail">' + o('', 'never', it.fail) + o('past', 'the date has passed (e.g. a tag, licence or certificate expiry)', it.fail) + '</select></label>';
+    else if (it.t === 'choice' || it.t === 'multi') h = '<span>Options: tick <b>Fails</b> on the answers that fail' + (it.t === 'multi' ? ' (ticking any of them fails it)' : '') + '.</span>' +
+      '<div class="in-opts">' + ((it.opts && it.opts.length) ? it.opts : ['', '']).map(optRow).join('') + '</div><button type="button" class="link" data-oadd>+ Option</button>';
+    else h = '<span class="in-never">Never fails: the answer is recorded only.</span>';
+    return '<div class="in-rule' + (it.t === 'choice' || it.t === 'multi' ? ' list' : '') + '"><b class="in-rule-t">Fail criteria</b>' + h + '</div>';
+  }
   function edit(f0, back) {
     var f = f0 ? JSON.parse(JSON.stringify(f0)) : { id: uid(), name: '', desc: '', v: 0, items: [] }, dirty = false;
+    f.items.forEach(function (it) { if (it.t === 'yn' && it.noOk) { if (!it.fail) it.fail = 'none'; delete it.noOk; } });
     var row = function (it, k) {
       var opts = it.t === 'choice' || it.t === 'multi', ph = takesPhotos(it.t) && it.t !== 'photo';
       var sel = function (v) { return (it.phq || '') === v ? ' selected' : ''; };
@@ -258,12 +322,10 @@
         '<button class="ib" data-mv="-1" title="Move up"' + (k ? '' : ' disabled') + '>▲</button><button class="ib" data-mv="1" title="Move down"' + (k < f.items.length - 1 ? '' : ' disabled') + '>▼</button><button class="ib" data-del title="Remove">✕</button></div>' +
         '<input type="text" data-f="q" value="' + esc(it.q || '') + '" placeholder="' + (it.t === 'head' ? 'Section title' : 'Question') + '">' +
         (it.t === 'head' ? '' : '<div class="in-it-opts"><label><input type="checkbox" data-f="req"' + (it.req ? ' checked' : '') + '> Required</label>' +
-          (it.t === 'yn' ? '<label><input type="checkbox" data-f="noOk"' + (it.noOk ? ' checked' : '') + '> “No” is fine (not a failed item)</label>' : '') +
-          (it.t === 'num' ? '<label>Unit <input type="text" data-f="unit" value="' + esc(it.unit || '') + '" size="5"></label><label>Allowed from <input type="number" step="any" data-f="min" value="' + esc(it.min == null ? '' : it.min) + '"></label><label>to <input type="number" step="any" data-f="max" value="' + esc(it.max == null ? '' : it.max) + '"></label>' : '') +
+          (it.t === 'num' ? '<label>Unit <input type="text" data-f="unit" value="' + esc(it.unit || '') + '" size="5"></label>' : '') +
           (ph ? '<label>Photos <select data-f="phq"><option value=""' + sel('') + '>Optional</option><option value="all"' + sel('all') + '>Required</option>' +
             (CAN_FAIL[it.t] ? '<option value="fail"' + sel('fail') + '>Required when failed</option>' : '') + '</select></label>' : '') +
-          (it.t === 'map' ? '<span class="hint">The inspector draws on a map of the inspection’s location (marks, arrows, areas).</span>' : '') + '</div>') +
-        (opts ? '<textarea data-f="opts" rows="3" placeholder="One option per line. Start a line with ! to make it a failed item.">' + esc((it.opts || []).join('\n')) + '</textarea>' : '') +
+          (it.t === 'map' ? '<span class="hint">The inspector draws on a map of the inspection’s location (marks, arrows, areas).</span>' : '') + '</div>' + ruleBox(it)) +
         '<input type="text" data-f="help" value="' + esc(it.help || '') + '" placeholder="Help text (optional)" class="in-help">' +
         (it.t === 'head' ? '' : '<div class="in-refrow"><div class="in-phs in-refs"></div><button type="button" class="link" data-rp>+ Reference photo</button>' +
           '<small>Shown with the question, e.g. what good looks like.</small></div>') + '</div>';
@@ -285,6 +347,8 @@
             else if (k === 'min' || k === 'max') { if (x.value === '') delete it[k]; else it[k] = +x.value; }
             else if (x.value.trim()) it[k] = x.value.trim(); else delete it[k];
           });
+          var ob = d.querySelector('.in-opts');
+          if (ob) it.opts = [].map.call(ob.querySelectorAll('.in-opt'), function (r) { var t = r.querySelector('[data-o]').value.trim().replace(/^!\s*/, ''); return t ? (r.querySelector('[data-ofail]').checked ? '! ' : '') + t : ''; }).filter(Boolean);
         });
       };
       var paint = function () {
@@ -294,7 +358,19 @@
           d.oninput = function () { dirty = true; };
           [].forEach.call(d.querySelectorAll('[data-mv]'), function (b) { b.onclick = function () { read(); var j = k + +b.getAttribute('data-mv'), t = f.items[k]; f.items[k] = f.items[j]; f.items[j] = t; dirty = true; paint(); }; });
           d.querySelector('[data-del]').onclick = function () { read(); f.items.splice(k, 1); dirty = true; paint(); };
-          var it = f.items[k], rb = d.querySelector('[data-rp]');
+          var it = f.items[k], rb = d.querySelector('[data-rp]'), ob = d.querySelector('.in-opts');
+          if (ob) {
+            var addOpt = function (after, text) { var t = document.createElement('div'); t.innerHTML = optRow(text || ''); var r = t.firstChild; if (after && after.nextSibling) ob.insertBefore(r, after.nextSibling); else ob.appendChild(r); dirty = true; return r.querySelector('[data-o]'); };
+            d.querySelector('[data-oadd]').onclick = function () { addOpt(null).focus(); };
+            ob.onclick = function (e) { var b = e.target.closest('[data-orm]'); if (b) { b.parentNode.parentNode.removeChild(b.parentNode); dirty = true; } };
+            ob.onkeydown = function (e) { if (e.key === 'Enter' && e.target.matches('[data-o]')) { e.preventDefault(); addOpt(e.target.parentNode).focus(); } };
+            ob.onpaste = function (e) { // a pasted list becomes one option per line
+              var tx = e.clipboardData && e.clipboardData.getData('text'); if (!tx || !/\n/.test(tx) || !e.target.matches('[data-o]')) return;
+              e.preventDefault(); var rows = tx.split(/\r?\n/).map(function (z) { return z.trim(); }).filter(Boolean), at = e.target.parentNode;
+              e.target.value = rows.shift() || ''; rows.forEach(function (z) { var inp = addOpt(at, z); at = inp.parentNode; });
+            };
+          }
+          if (it.t === 'num') { var un = d.querySelector('[data-f=unit]'), us = d.querySelector('.in-unit'); un.addEventListener('input', function () { us.textContent = un.value; }); }
           if (rb) {
             paintRefs(d.querySelector('.in-refs'), it, function (left) { if (left.length) it.ref = left; else delete it.ref; dirty = true; paint(); });
             rb.onclick = function () { read(); GC.photos.pick().then(function (more) { if (more.length) { it.ref = (it.ref || []).concat(more); dirty = true; paint(); } }); };
@@ -307,7 +383,8 @@
       var check = function () {
         read();
         var err = !f.name ? 'Give the form a name.' : !asks(f.items).length ? 'Add at least one question.' : f.items.some(function (it) { return !it.q; }) ? 'Every question and heading needs its text.' :
-          f.items.some(function (it) { return (it.t === 'choice' || it.t === 'multi') && !(it.opts || []).length; }) ? 'Give every list its options (one per line).' : '';
+          f.items.some(function (it) { return (it.t === 'choice' || it.t === 'multi') && !(it.opts || []).length; }) ? 'Give every list its options.' :
+          f.items.some(function (it) { return it.t === 'num' && it.min != null && it.max != null && +it.min > +it.max; }) ? 'A number’s lower fail limit is above its upper one.' : '';
         q('#fe-err').textContent = err; return !err;
       };
       q('[data-a=no]').onclick = function () { if (!dirty || window.confirm('Leave without saving the form?')) { close(); if (back) back(); } };
@@ -363,15 +440,16 @@
       else if (it.t === 'text') h = '<input type="text" data-in value="' + esc(v || '') + '">';
       else if (it.t === 'para') h = '<textarea data-in rows="3">' + esc(v || '') + '</textarea>';
       else if (it.t === 'num') h = '<span class="in-num"><input type="number" step="any" inputmode="decimal" data-in value="' + esc(v == null ? '' : v) + '">' + (it.unit ? '<span>' + esc(it.unit) + '</span>' : '') + '</span>' +
-        (it.min != null || it.max != null ? '<small class="in-rng">Allowed ' + (it.min != null ? 'from ' + it.min : '') + (it.max != null ? ' up to ' + it.max : '') + (it.unit ? ' ' + esc(it.unit) : '') + '</small>' : '');
+        '';
       else if (it.t === 'date') h = '<input type="date" data-in value="' + esc(v || '') + '">';
       else if (it.t === 'choice') h = '<div class="in-chips">' + (it.opts || []).map(function (op) { var t = optLabel(op); return '<button type="button" data-v="' + esc(t) + '" class="' + (v === t ? 'on' : '') + (/^!/.test(op) ? ' bad' : '') + '">' + esc(t) + '</button>'; }).join('') + '</div>';
       else if (it.t === 'multi') h = '<div class="in-multi">' + (it.opts || []).map(function (op) { var t = optLabel(op); return '<label' + (/^!/.test(op) ? ' class="bad"' : '') + '><input type="checkbox" value="' + esc(t) + '"' + ((v || []).indexOf(t) >= 0 ? ' checked' : '') + '> ' + esc(t) + '</label>'; }).join('') + '</div>';
       else if (it.t === 'map') h = '<div class="in-map"><button type="button" class="in-mapv" aria-label="Map sketch"></button><div class="in-qb"><button type="button" class="btn" data-map>Draw on the map</button><button type="button" class="link" data-unmap hidden>Remove the sketch</button></div></div>';
       else if (it.t === 'sig') h = '<div class="pm-sigbox in-sig' + (v ? ' inked has' : '') + '">' + (v ? '<img alt="Signature" src="' + esc(v) + '"><button type="button" class="link" data-resign>Sign again</button>' : '<span class="pm-sighint">Sign here with a finger or the Pencil</span>') + '</div>';
       var extra = takesPhotos(it.t), cmt = extra && it.t !== 'photo' && it.t !== 'text' && it.t !== 'para';
+      var rt = ruleText(it), crit = rt && it.t !== 'pf' ? '<small class="in-crit">Fails if ' + (it.t === 'num' || it.t === 'date' ? '' : 'the answer is ') + esc(rt) + '</small>' : '';
       var phq = it.phq && extra && it.t !== 'photo' ? '<small class="in-phreq">Photo required' + (it.phq === 'fail' ? ' if it fails' : '') + '</small>' : '';
-      return '<div class="in-q' + (failed(it, v) ? ' fail' : '') + '" data-id="' + id + '"><div class="in-ql">' + esc(it.q) + req + (it.help ? '<small>' + esc(it.help) + '</small>' : '') + phq + '</div>' +
+      return '<div class="in-q' + (failed(it, v, x) ? ' fail' : '') + '" data-id="' + id + '"><div class="in-ql">' + esc(it.q) + req + (it.help ? '<small>' + esc(it.help) + '</small>' : '') + crit + phq + '</div>' +
         (it.ref && it.ref.length ? '<div class="in-refwrap"><small>Reference</small><div class="in-phs in-refs"></div></div>' : '') + h +
         (extra ? (cmt ? '<textarea class="in-cmt" rows="1" placeholder="Comment (optional)"' + (x.c[it.id] ? '' : ' hidden') + '>' + esc(x.c[it.id] || '') + '</textarea>' : '') +
           '<div class="in-phs in-ans"></div><div class="in-qb">' + (cmt ? '<button type="button" class="link" data-cmt>' + (x.c[it.id] ? '' : '+ Comment') + '</button>' : '') + '<button type="button" class="link" data-ph>+ Photo</button></div>' : '') + '</div>';
@@ -385,7 +463,7 @@
       (o.preview || ro ? '' : '<button class="btn" data-a="draft">Save draft</button><button class="btn primary" data-a="done">Complete</button>') + '</div></div>', function (el, close) {
       var q = function (s) { return el.querySelector(s); };
       var prog = function () { var t = tally(x); q('.in-prog').innerHTML = '<b>' + t.n + ' of ' + t.of + '</b> answered' + (t.fails ? ' · <b class="bad">' + t.fails + ' failed</b>' : ''); };
-      var mark = function (d, it) { d.classList.toggle('fail', failed(it, x.a[it.id])); prog(); };
+      var mark = function (d, it) { d.classList.toggle('fail', failed(it, x.a[it.id], x)); prog(); };
       if (!o.preview && !w0) {
         var loc = q('#if-loc'), paintLoc = function () {
           var p = o.w ? { src: 'action' } : where(o);
@@ -399,7 +477,7 @@
         var d = el.querySelector('.in-q[data-id="' + it.id.replace(/"/g, '') + '"]'); if (!d) return;
         [].forEach.call(d.querySelectorAll('.in-seg [data-v], .in-chips [data-v]'), function (b) {
           b.onclick = function () { if (ro) return; var v = b.getAttribute('data-v'); x.a[it.id] = x.a[it.id] === v ? '' : v; [].forEach.call(b.parentNode.children, function (c) { c.classList.toggle('on', c.getAttribute('data-v') === x.a[it.id]); }); mark(d, it);
-            if (failed(it, x.a[it.id])) { var cm = d.querySelector('.in-cmt'); if (cm && cm.hidden) { cm.hidden = false; var cb = d.querySelector('[data-cmt]'); if (cb) cb.textContent = ''; cm.placeholder = 'What is wrong? (comment)'; } } };
+            if (failed(it, x.a[it.id], x)) { var cm = d.querySelector('.in-cmt'); if (cm && cm.hidden) { cm.hidden = false; var cb = d.querySelector('[data-cmt]'); if (cb) cb.textContent = ''; cm.placeholder = 'What is wrong? (comment)'; } } };
         });
         var inp = d.querySelector('[data-in]'); if (inp) { inp.disabled = ro; inp.oninput = inp.onchange = function () { x.a[it.id] = inp.value; mark(d, it); }; }
         [].forEach.call(d.querySelectorAll('.in-multi input'), function (c) { c.disabled = ro; c.onchange = function () { x.a[it.id] = [].filter.call(d.querySelectorAll('.in-multi input'), function (y) { return y.checked; }).map(function (y) { return y.value; }); mark(d, it); }; });
@@ -475,7 +553,7 @@
       q('[data-a=no]').onclick = function () { close(); if (o.back) o.back(); };
       if (q('[data-a=draft]')) q('[data-a=draft]').onclick = function () { if (save(false)) { close(); if (o.back) o.back(); } };
       if (q('[data-a=done]')) q('[data-a=done]').onclick = function () { if (save(true)) { close(); if (o.back) o.back(); } };
-      if (q('[data-a=pdf]')) q('[data-a=pdf]').onclick = function () { collect(); pdf({ l: o.l, w: Object.assign({}, w0, { insp: x }) }); };
+      if (q('[data-a=pdf]')) q('[data-a=pdf]').onclick = function () { collect(); GC.insp.pdf({ l: o.l, w: Object.assign({}, w0, { insp: x }) }); };
     }, function () { clearInterval(timer); });
   }
 
@@ -507,10 +585,12 @@
       return Promise.all(jobs).then(function (r) { return { ok: r.filter(Boolean).length, n: r.length }; });
     };
     var defs = baseDefs(), tryDefs = function (i) { if (i >= defs.length) return Promise.resolve(null); return tiles(defs[i]).then(function (r) { return r.ok >= Math.max(1, r.n * 0.5) ? r : tryDefs(i + 1); }); };
-    return tryDefs(0).then(function () {
+    var tilesOk = false;
+    return tryDefs(0).then(function (bg) {
+      tilesOk = !!bg;
       return opt.layers && GC.mapRender ? GC.mapRender.draw(ctx, { z: z, ox: ox, oy: oy, w: W, h: H, k: Math.max(1, W / 900) }, { skip: function (l) { return l.photoPts; } }).catch(function () { return null; }) : null;
     }).then(function () {
-      var d = Math.max(1, W / 700);
+      var d = opt.d || Math.max(1, W / 700); // marking size (pin, line halo, scale bar)
       if (at) { var p = px(at.lon, at.lat); ctx.beginPath(); ctx.arc(p[0], p[1], 8 * d, 0, 7); ctx.fillStyle = RED; ctx.fill(); ctx.lineWidth = 2.5 * d; ctx.strokeStyle = '#fff'; ctx.stroke(); }
       ctx.lineCap = ctx.lineJoin = 'round';
       (v.s || []).forEach(function (st) {
@@ -525,6 +605,13 @@
       ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillRect(x0 - 6 * d, y0 - 20 * d, bw + 12 * d, 28 * d);
       ctx.fillStyle = '#202124'; ctx.fillRect(x0, y0, bw, 3 * d); ctx.font = Math.round(12 * d) + 'px Helvetica, Arial, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
       ctx.fillText(nice >= 1000 ? nice / 1000 + ' km' : (nice < 1 ? nice.toFixed(1) : nice) + ' m', x0, y0 - 5 * d);
+      (opt.pins || []).forEach(function (pn) { // numbered pins (the combined report's overview map)
+        var q2 = px(pn.lon, pn.lat), r = 10 * d; if (q2[0] < -r || q2[1] < -r || q2[0] > W + r || q2[1] > H + r) return;
+        ctx.beginPath(); ctx.arc(q2[0], q2[1], r + 2 * d, 0, 7); ctx.fillStyle = '#fff'; ctx.fill();
+        ctx.beginPath(); ctx.arc(q2[0], q2[1], r, 0, 7); ctx.fillStyle = pn.c || RED; ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.font = 'bold ' + Math.round((String(pn.n).length > 2 ? 8 : 10) * d) + 'px Helvetica, Arial, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(String(pn.n), q2[0], q2[1] + 0.5 * d);
+      });
+      cv.tiles = tilesOk;
       return cv;
     });
   }
@@ -615,82 +702,12 @@
       (tally(x).failed.length ? '<ul class="in-fails">' + tally(x).failed.slice(0, 4).map(function (it) { return '<li>' + esc(it.q) + (x.c[it.id] ? ' — ' + esc(x.c[it.id]) : '') + '</li>'; }).join('') + '</ul>' : '') +
       '<div class="row-btns"><button class="btn primary" data-a="open">Open inspection</button><button class="btn" data-a="pdf">PDF</button></div>';
     d.querySelector('[data-a=open]').onclick = function () { GC.closeInspector(); fill({ l: l, w: w }); };
-    d.querySelector('[data-a=pdf]').onclick = function () { pdf({ l: l, w: w }); };
+    d.querySelector('[data-a=pdf]').onclick = function () { GC.insp.pdf({ l: l, w: w }); };
     return d;
   }
   function moreItems(l, w) {
     if (!on() || w.insp || l.locked) return [];
     return [{ label: 'Fill in a form…', fn: function () { GC.closeInspector(); start({ l: l, w: w }); } }];
-  }
-
-  // ---------- PDF ----------
-  function imgJpeg(src, maxPx) {
-    return GC.pdf.loadImg(src).then(function (im) {
-      if (!im) return null;
-      var k = Math.min(1, maxPx / Math.max(im.naturalWidth, im.naturalHeight)), cv = document.createElement('canvas');
-      cv.width = Math.max(1, Math.round(im.naturalWidth * k)); cv.height = Math.max(1, Math.round(im.naturalHeight * k));
-      var c = cv.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height); c.drawImage(im, 0, 0, cv.width, cv.height);
-      return GC.pdf.canvasJpeg(cv, 0.85).then(function (b) { return { bytes: b, w: cv.width, h: cv.height }; });
-    });
-  }
-  function photoJpeg(ref) { return GC.photos.blob(ref.id).then(function (b) { if (!b) return null; var u = URL.createObjectURL(b); return imgJpeg(u, 1000).then(function (r) { URL.revokeObjectURL(u); return r; }); }, function () { return null; }); }
-  /** The inspection as an A4 PDF: details, every answer (failed ones in red) with comments, photos and signatures. */
-  function pdf(r) {
-    var P = GC.pdf, w = r.w, x = w.insp, T = tally(x), s = status(x); if (!P) return;
-    GC.busy('Making the PDF…');
-    var pics = {}, sigs = {}, maps = {}, jobs = [];
-    x.items.forEach(function (it) {
-      var mv = x.a[it.id];
-      if (it.t === 'map' && mv && mv.s && mv.s.length) jobs.push(sketchCanvas(mv, { lat: w.lat, lon: w.lon }, 1000, 625, { layers: true }).then(function (cv) { return P.canvasJpeg(cv, 0.86); }).then(function (b) { maps[it.id] = { bytes: b, w: 1000, h: 625 }; }).catch(function () { /* left out */ }));
-      (x.p[it.id] || []).forEach(function (ref) { jobs.push(photoJpeg(ref).then(function (j) { if (j) pics[ref.id] = j; })); });
-      if (it.t === 'sig' && x.a[it.id]) jobs.push(imgJpeg(x.a[it.id], 600).then(function (j) { if (j) sigs[it.id] = j; }));
-    });
-    jobs.push(P.logo ? P.logo().catch(function () { return null; }).then(function (lg) { pics._logo = lg; }) : null);
-    Promise.all(jobs).then(function () {
-      var doc = new P.Doc(), W = doc.W0, H = doc.H0, M = 40, cw = W - 2 * M, y = M, pageNo = [];
-      var newPage = function () { doc.page(); pageNo.push(doc.p); y = M; };
-      var need = function (h) { if (y + h > H - M - 14) { newPage(); return true; } return false; };
-      var lines = function (t, size, bold, width) { return P.wrap(t, size, bold, width); };
-      newPage();
-      var lg = pics._logo; if (lg) { var lh = 30, lw = lh * lg.w / lg.h; if (lw > 150) { lw = 150; lh = lw * lg.h / lg.w; } doc.image(doc.jpeg(lg.bytes, lg.w, lg.h), W - M - lw, y, lw, lh); }
-      doc.text(M, y + 14, 'Inspection', 10, false, '#5c6862'); doc.text(M, y + 34, x.fn, 18, true); y += 46;
-      doc.text(M, y + 10, w.name || '', 11, true, '#3c4043'); y += 20;
-      doc.rect(M, y, cw, 22, s.k === 'fail' ? '#fde7e7' : s.k === 'pass' ? '#e6f4ea' : '#fef3e0'); doc.text(M + 8, y + 15, s.n, 11, true, s.c); y += 32;
-      var z = Geo.utmZone(w.lon), mga = Geo.fromWGS84(7800 + z, [w.lon, w.lat]);
-      var info = [['Form', x.fn + ' (version ' + (x.v || 1) + ')'], ['Inspector', x.by || ''], ['Started', GC.fmtTime(x.t0)], ['Completed', x.t1 ? GC.fmtTime(x.t1) : 'Not yet (draft)']]
-        .concat(x.ed ? [['Changed', x.ed.by + ' · ' + GC.fmtTime(x.ed.t)]] : [])
-        .concat([['Location', w.lat.toFixed(6) + ', ' + w.lon.toFixed(6) + '  ·  MGA' + z + ' E ' + mga[0].toFixed(1) + ' N ' + mga[1].toFixed(1) + (w.acc != null ? '  (±' + Math.round(w.acc) + ' m)' : '')],
-          ['Answered', T.n + ' of ' + T.of + (T.fails ? ' · ' + T.fails + ' failed' : '')]]).concat(GC.project && GC.project.name ? [['Project', GC.project.name]] : []);
-      info.forEach(function (row) { doc.text(M, y + 10, row[0], 9, true, '#5c6862'); lines(row[1], 9.5, false, cw - 90).forEach(function (t, i) { doc.text(M + 90, y + 10 + i * 12, t, 9.5); y += i ? 12 : 0; }); y += 15; });
-      if (w.note) { y += 4; lines('Note: ' + w.note, 9.5, false, cw).forEach(function (t) { need(13); doc.text(M, y + 10, t, 9.5, false, '#3c4043'); y += 13; }); }
-      y += 8;
-      var qw = cw * 0.6, aw = cw - qw - 10;
-      x.items.forEach(function (it) {
-        if (it.t === 'head') { need(34); y += 8; doc.rect(M, y, cw, 20, '#eef1ee'); doc.text(M + 6, y + 14, it.q, 11, true); y += 26; return; }
-        var ql = lines(it.q + (it.req ? ' *' : ''), 9.5, false, qw), at = answerText(it, x), bad = failed(it, x.a[it.id]), al = at ? lines(at, 9.5, true, aw) : ['—'];
-        var cm = x.c[it.id] ? lines('Comment: ' + x.c[it.id], 8.5, false, cw - 12) : [], refs = (x.p[it.id] || []).filter(function (r2) { return pics[r2.id]; });
-        var h = Math.max(ql.length, al.length) * 12 + 6;
-        need(h + (cm.length ? cm.length * 11 : 0));
-        ql.forEach(function (t, i) { doc.text(M, y + 10 + i * 12, t, 9.5); });
-        al.forEach(function (t, i) { doc.text(M + qw + 10, y + 10 + i * 12, t, 9.5, true, bad ? RED : at ? '#202124' : '#9aa29d'); });
-        if (bad) doc.text(M + qw - 8, y + 10, '!', 10, true, RED);
-        y += h;
-        cm.forEach(function (t) { doc.text(M + 12, y + 8, t, 8.5, false, bad ? RED : '#5c6862'); y += 11; });
-        if (maps[it.id]) { var mp = maps[it.id], mh = cw * mp.h / mp.w; need(mh + 10); doc.image(doc.jpeg(mp.bytes, mp.w, mp.h), M, y + 2, cw, mh); y += mh + 8; }
-        if (it.t === 'sig' && sigs[it.id]) { var sg = sigs[it.id]; need(60); doc.image(doc.jpeg(sg.bytes, sg.w, sg.h), M + qw + 10, y - 4, 150, 50); doc.line(M + qw + 10, y + 46, M + qw + 160, y + 46, '#9aa29d'); y += 54; }
-        var pw = (cw - 20) / 3;
-        for (var i = 0; i < refs.length; i += 3) {
-          need(176);
-          refs.slice(i, i + 3).forEach(function (ref, j) { var im = pics[ref.id], ph = Math.min(pw * im.h / im.w, 170), pw2 = ph * im.w / im.h; doc.image(doc.jpeg(im.bytes, im.w, im.h), M + j * (pw + 10), y + 2, pw2, ph); });
-          y += 178;
-        }
-        doc.line(M, y + 2, M + cw, y + 2, '#e3e6e1', 0.5); y += 6;
-      });
-      var who = me();
-      pageNo.forEach(function (pg, i) { doc.p = pg; doc.text(M, H - 22, x.fn + ' · ' + (w.name || '') + ' · made ' + GC.fmtTime(Date.now()) + ' by ' + who + ' · GeoCanvas', 7.5, false, '#80868b'); var t = 'Page ' + (i + 1) + ' of ' + pageNo.length; doc.text(W - M - P.textWidth(t, 7.5), H - 22, t, 7.5, false, '#80868b'); });
-      GC.busy(null);
-      GC.saveBlob(doc.blob(x.fn + ' · ' + (w.name || '')), ((w.name || x.fn) + ' ' + day(x.t1 || x.t0)).replace(/[\\/:*?"<>|]+/g, ' ') + '.pdf');
-    }).catch(function (e) { GC.busy(null); GC.toast('Could not make the PDF: ' + e.message, 'err'); });
   }
 
   // ---------- CSV ----------
@@ -712,6 +729,8 @@
   // ---------- wiring ----------
   var btn = GC.$('btn-insp'); if (btn) btn.onclick = function () { open(); };
   apply();
-  GC.insp = { open: open, start: start, fill: fill, on: on, apply: apply, cardBlock: cardBlock, moreItems: moreItems, pdf: pdf, csv: csv, all: all, forms: forms, saveForms: saveForms,
-    status: status, CAT: CAT, sketchEdit: sketchEdit, sketchCanvas: sketchCanvas, _test: { failed: failed, tally: tally, answerText: answerText, examples: examples, needsPhoto: needsPhoto } };
+  GC.insp = { open: open, start: start, fill: fill, on: on, apply: apply, cardBlock: cardBlock, moreItems: moreItems, csv: csv, all: all, forms: forms, saveForms: saveForms,
+    status: status, CAT: CAT, sketchEdit: sketchEdit, sketchCanvas: sketchCanvas, lib: { failed: failed, tally: tally, answered: answered, answerText: answerText, status: status, asks: asks, ruleText: ruleText, optLabel: optLabel,
+      sketchCanvas: sketchCanvas, day: day, me: me, takesPhotos: takesPhotos, RED: RED, GREEN: GREEN, AMBER: AMBER },
+    _test: { ruleText: ruleText, failed: failed, tally: tally, answerText: answerText, examples: examples, needsPhoto: needsPhoto } };
 })(window);
