@@ -383,6 +383,8 @@
       (!tpl && rows.length ? (html ? '<details class="gb-more"><summary>Data (' + rows.length + ')</summary>' + table + '</details>' : table) : '') +
       (!html && desc ? '<div class="gb-text' + (rows.length ? ' note' : '') + '">' + linkify(desc) + '</div>' : '') +
       (meta ? '<div class="gc-meta">' + esc(meta) + '</div>' : '');
+    var ib = GC.insp && idx >= 0 && !l.stubOf ? GC.insp.featBlock(l, idx, name, f.geometry, tapped ? ll : null) : null; // inspections on this feature (js/inspect.js)
+    if (ib) body.insertBefore(ib, body.firstChild);
     var tapAt = ll || anchorOf(f) || map.getCenter();
     var row = document.querySelector('#layer-list .layer[data-id="' + l.id + '"] [data-n="p' + idx + '"]');
     Array.prototype.forEach.call(document.querySelectorAll('#layer-list .tn.sel'), function (x) { x.classList.remove('sel'); });
@@ -452,7 +454,9 @@
     if (!l.locked) more.push({ label: 'Delete', danger: true, fn: function () { GC.closeInspector(); GC.editLayer(l.id, function (items) { return items.filter(function (x) { return x.id !== el.id; }); }); GC.toast('Deleted. Undo is available.'); } });
     var first = function (g) { var c = g.coordinates; while (typeof c[0] !== 'number') c = c[0]; return L.latLng(c[1], c[0]); };
     var anchor = at ? L.latLng(at[1], at[0]) : (tapLL || first(target));
-    GC.card.open({ ll: anchor, title: title, sub: l.name + ' · ' + (el.type === 'marker' ? 'marker' : 'drawn ' + el.type), body: rowsHtml(rows), target: target, at: at || [anchor.lng, anchor.lat],
+    var body = rowsHtml(rows), ib = GC.insp && (el.type === 'marker' || el.type === 'stroke' || el.type === 'shape') ? GC.insp.featBlock(l, el.id, title, target || { type: 'Point', coordinates: at }, tapLL) : null;
+    if (ib) { var bd = document.createElement('div'); bd.appendChild(ib); bd.insertAdjacentHTML('beforeend', body); body = bd; }
+    GC.card.open({ ll: anchor, title: title, sub: l.name + ' · ' + (el.type === 'marker' ? 'marker' : 'drawn ' + el.type), body: body, target: target, at: at || [anchor.lng, anchor.lat],
       photos: photos, note: note, more: more, highlight: target && target.type !== 'Point' ? target : null, zoom: target ? GC.card.boundsOf(target) : L.latLngBounds(anchor, anchor) });
   };
   GC.inspectTrack = function (l, t, tapLL) {
@@ -470,12 +474,12 @@
     if (w.acc != null) rows.push(['GPS accuracy', '±' + Math.round(w.acc) + ' m']);
     if (w.ele != null) rows.push(['Altitude', Math.round(w.ele) + ' m']);
     var ll = L.latLng(w.lat, w.lon), cam = GC.camera && GC.camera.isPhotoPt(l, w), body = rowsHtml(rows);
-    if (cam) { var bd = document.createElement('div'); bd.appendChild(GC.camera.cardBody(l, w, function () { var s = c && c.root.querySelector('.gc-sub'); if (s) s.textContent = l.name + ' · ' + GC.camera.label(l, w); })); bd.insertAdjacentHTML('beforeend', body); body = bd; }
+    if (cam) { var bd = document.createElement('div'); if (w.insp && GC.insp) bd.appendChild(GC.insp.cardBlock(l, w)); bd.appendChild(GC.camera.cardBody(l, w, function () { var s = c && c.root.querySelector('.gc-sub'); if (s) s.textContent = l.name + ' · ' + GC.camera.label(l, w); })); bd.insertAdjacentHTML('beforeend', body); body = bd; }
     var c = GC.card.open({ ll: ll, title: w.name || 'Waypoint', sub: l.name + ' · ' + (cam ? GC.camera.label(l, w) : 'waypoint'), body: body, at: [w.lon, w.lat], zoom: shape ? GC.card.boundsOf(shape) : L.latLngBounds(ll, ll),
       target: shape || null, highlight: w.geom || null,
       photos: { refs: w.photos || [], onChange: l.locked ? null : function (refs) { if (refs.length) w.photos = refs; else delete w.photos; GC.renderLayer(l); GC.markDirty(l.id); } },
       note: l.locked ? null : { text: w.note || '', save: function (t) { w.note = t; GC.renderLayer(l); GC.markDirty(l.id); } },
-      more: (GC.parcels && w.geom && w.geom.type === 'LineString' ? [{ label: 'Parcels along this line', fn: function () { GC.closeInspector(); GC.parcels.forLine(w.name || 'the action line', w.geom); } }] : []).concat(sectionItem(w.name || 'Action line', w.geom)).concat(l.locked ? [] : (w.sketch ? [{ label: 'Edit drawing', fn: function () { GC.camera.sketch({ l: l, w: w }); } }] : w.geom ? [] : [
+      more: (GC.insp && cam ? GC.insp.moreItems(l, w) : []).concat(GC.parcels && w.geom && w.geom.type === 'LineString' ? [{ label: 'Parcels along this line', fn: function () { GC.closeInspector(); GC.parcels.forLine(w.name || 'the action line', w.geom); } }] : []).concat(sectionItem(w.name || 'Action line', w.geom)).concat(l.locked ? [] : (w.sketch ? [{ label: 'Edit drawing', fn: function () { GC.camera.sketch({ l: l, w: w }); } }] : w.geom ? [] : [
         { label: 'Move pin', fn: function () {
           GC.closeInspector(); GC.toast('Tap the map where “' + (w.name || 'the waypoint') + '” should be.', null, 8000);
           GC.placeOnce = function (p) { w.lat = Math.round(p.lat * 1e7) / 1e7; w.lon = Math.round(p.lng * 1e7) / 1e7; w.acc = null; w.moved = true; GC.renderLayer(l); GC.markDirty(l.id); GC.toast('Moved.'); GC.inspectWaypoint(l, w); };
@@ -1006,6 +1010,8 @@
       '<label class="field" style="margin:8px 0">Screen layout<select id="st-layout"><option value="auto">Automatic (phone layout on phones)</option><option value="phone">Phone: tab bar and big camera button</option><option value="tablet">Tablet / computer: full top bar</option></select></label>' +
       '<label class="field" style="margin:8px 0">Phone lite mode<select id="st-lite"><option value="auto">Automatic (on for phones)</option><option value="on">On</option><option value="off">Off</option></select></label>' +
       '<p class="hint" style="margin:-4px 0 8px">Keeps big projects smooth: zoomed out, map pins show as dots and CAD hatching and text are hidden, and fewer background map images are kept in memory. ' + '<b id="st-lite-now">' + (GC.lite() ? 'On for this device now.' : 'Off for this device now.') + '</b></p>' +
+      '<label class="opt"><input type="checkbox" id="st-insp"' + (s.insp ? ' checked' : '') + '> <b>Inspections</b></label>' +
+      '<p class="hint" style="margin:-4px 0 8px">Adds Inspections to the top bar (phone: More): fill in checklists and forms at a place (each is an action on the map, with its photos and signatures, and a PDF), and build your own forms. Forms sync with the team.</p>' +
       '<label class="opt"><input type="checkbox" id="st-adv"' + (s.advanced ? ' checked' : '') + '> <b>Advanced mode</b></label>' +
       '<p class="hint" style="margin:-4px 0 8px">Adds the engineering tools: terrain and ground levels (RL on every card, Terrain from QLD LiDAR), long sections and cross-sections (design levels, pipes and 3D IFC models cut through), and running permits (raise, approve, issue, the register). Off keeps GeoCanvas simple; files of every kind still import, and crew can still open a permit on the map and sign on. This device only.</p>' +
       '<label class="field" style="margin:8px 0">Coordinate format<select id="st-fmt"><option value="dd">Decimal degrees</option><option value="dms">Degrees minutes seconds</option><option value="mga">MGA2020 grid (easting/northing)</option></select></label>' +
@@ -1028,6 +1034,10 @@
       };
       if (GC.phone) { q('#st-layout').value = GC.phone.layout(); q('#st-layout').onchange = function () { GC.phone.setLayout(q('#st-layout').value); close(); }; } else q('#st-layout').parentNode.hidden = true;
       q('#st-finger').onchange = function () { s.fingerDraw = q('#st-finger').checked; GC.saveSettings(); };
+      q('#st-insp').onchange = function () {
+        s.insp = q('#st-insp').checked; GC.saveSettings(); if (GC.insp) GC.insp.apply();
+        GC.toast(s.insp ? 'Inspections is on: Inspections in the top bar' + (document.body.classList.contains('phone') ? ' (More › Inspections)' : '') + ', and Fill in a form… on every action’s card.' : 'Inspections is off. Inspections already done still open from their pins.', null, 6000);
+      };
       q('#st-adv').onchange = function () {
         s.advanced = q('#st-adv').checked; GC.saveSettings(); GC.applyAdvanced();
         if (!s.advanced && GC.section && GC.section.isOpen()) GC.section.close();

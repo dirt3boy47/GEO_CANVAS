@@ -257,7 +257,13 @@
     var add = function (list) { (list || []).forEach(function (r) { if (r && r.id) ids[r.id] = r; }); };
     layers.forEach(function (l) {
       if (l.kind === 'drawing') (l.items || []).forEach(function (el) { add(el.photos); });
-      else if (l.kind === 'waypoints') (l.waypoints || []).forEach(function (w) { add(w.photos); });
+      else if (l.kind === 'waypoints') {
+        (l.waypoints || []).forEach(function (w) {
+          add(w.photos);
+          if (w.insp) { Object.keys(w.insp.p || {}).forEach(function (k) { add(w.insp.p[k]); }); (w.insp.items || []).forEach(function (it) { add(it.ref); }); } // inspection answers' photos (js/inspect.js)
+        });
+        (l.forms || []).forEach(function (f) { (f.items || []).forEach(function (it) { add(it.ref); }); }); // forms' reference photos
+      }
       else if ((l.kind === 'vector' || l.stubOf === 'vector') && l.featPhotos) Object.keys(l.featPhotos).forEach(function (k) { add(l.featPhotos[k]); });
       else if (l.kind === 'permits') (l.permits || []).forEach(function (p) { (p.log || []).forEach(function (e) { add(e.photos); }); });
     });
