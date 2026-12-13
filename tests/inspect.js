@@ -345,7 +345,9 @@ print(json.dumps(o, default=str))`;
     ok(kp && kp.lat === -27.559 && kp.lon === 151.952 && kp.feat.ch == null && kp.name === 'Valve V12 – Excavation inspection', dev + ': an inspection on a KMZ pin goes on the pin: ' + JSON.stringify(kp));
     // the inspection's card links back to the line
     await p.evaluate(() => { const x = GC.insp.all().find(x => x.w.feat && x.w.feat.k === 'Line'); GC.inspectWaypoint(x.l, x.w); });
-    ok(/On Main line CH 0-600 · Alignment · 29\d m along it/.test(await p.textContent('.gc-card .in-card')), dev + ': the inspection’s card says what it is on');
+    await p.waitForSelector('.gc-card .in-card .in-on:has-text("Main line")');
+    const onTxt = await p.locator('.gc-card .in-card:has(.in-on)').first().textContent();
+    ok(/On Main line CH 0-600 · Alignment · 29\d m along it/.test(onTxt), dev + ': the inspection’s card says what it is on: ' + onTxt.slice(0, 160));
     await grab(p); await p.click('.gc-card .in-card [data-a=pdf]');
     const kpdf = await saved(p);
     ok(/\(ATTACHED TO\)/.test(kpdf.text) && /Main line CH 0-600 \\\(Alignment\\\)/.test(kpdf.text) && /29\d m along it/.test(kpdf.text), dev + ': the PDF says what it is attached to');
