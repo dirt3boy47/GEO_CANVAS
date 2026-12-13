@@ -279,7 +279,7 @@
     var k = kOf(p), bb = bbox(R), refs = null, code = gridCode(ring(p)[0][0]), grid = {};
     var gridOf = function (ref) { if (!grid[ref.i]) grid[ref.i] = toGrid(code, ref.ll); return grid[ref.i]; };
     GC.project.layers.forEach(function (l) {
-      if (!l.visible || !taggable(l) || l.permitTag === 'nogo') return;
+      if (!l.visible || !taggable(l) || l.permitTag === 'nogo' || l.permitTag === 'habitat') return;
       var lim = (l.permitTag === 'services' ? tagDist(l) : BUFFER) / k, near = [bb[0] - lim, bb[1] - lim, bb[2] + lim, bb[3] + lim], shapes;
       try { shapes = shapesOf(l, near); } catch (e) { return; }
       shapes.forEach(function (sh) {
@@ -371,15 +371,16 @@
       else if (p.type !== 'nogo' && timesOverlap(p, q)) out.push({ lvl: 'warn', kind: 'permit', t: TYPES[q.type].s + ' permit ' + q.no + (q.title ? ': ' + q.title : ''), d: s.n + ' · ' + span(q) + ' · same ground, same dates', ref: q.id });
     });
     GC.project.layers.forEach(function (l) {
-      if (!l.permitTag || (l.permitTag === 'services' && p.type === 'nogo')) return;
-      if (l.kind === 'stub') { out.push({ lvl: 'warn', kind: l.permitTag === 'nogo' ? 'nogo' : 'service', t: l.name + ' is not on this device', d: 'it is on the team shelf: switch it on (Layers › Team shelf) to check this permit against it' }); return; }
-      var hits = {}, lim = l.permitTag === 'services' ? tagDist(l) / k : 0, nearL = [bb[0] - lim, bb[1] - lim, bb[2] + lim, bb[3] + lim];
+      if (!l.permitTag || (l.permitTag !== 'nogo' && p.type === 'nogo')) return;
+      if (l.kind === 'stub') { out.push({ lvl: 'warn', kind: l.permitTag === 'nogo' ? 'nogo' : l.permitTag === 'habitat' ? 'habitat' : 'service', t: l.name + ' is not on this device', d: 'it is on the team shelf: switch it on (Layers › Team shelf) to check this permit against it' }); return; }
+      var hits = {}, lim = l.permitTag === 'services' || l.permitTag === 'habitat' ? tagDist(l) / k : 0, nearL = [bb[0] - lim, bb[1] - lim, bb[2] + lim, bb[3] + lim];
       try {
         shapesOf(l, nearL).forEach(function (sh) { var d = distTo(sh, R); if (d <= lim && (hits[sh.name] == null || d < hits[sh.name])) hits[sh.name] = d; });
       } catch (e) { return; }
       Object.keys(hits).slice(0, 25).forEach(function (nm) {
         var m = hits[nm] * k;
         if (l.permitTag === 'services') out.push({ lvl: l.permitLevel === 'stop' ? 'stop' : 'warn', kind: 'service', t: nm + (nm !== l.name ? ' (' + l.name + ')' : ''), d: (m < 0.05 ? 'runs through the area' : (Math.round(m * 10) / 10) + ' m from the area') + (l.permitLevel === 'stop' ? ' (layer set to stop permits)' : '') });
+        else if (l.permitTag === 'habitat') out.push({ lvl: 'warn', kind: 'habitat', t: nm + (nm !== l.name ? ' (' + l.name + ')' : ''), d: (m < 0.05 ? 'the permit area overlaps it' : (Math.round(m * 10) / 10) + ' m from the area') + ' · habitat / cultural heritage: check with the environment team before work' });
         else out.push({ lvl: 'stop', kind: 'nogo', t: nm + (nm !== l.name ? ' (' + l.name + ')' : ''), d: 'no-go area (layer tagged No-go zone)' });
       });
     });
@@ -391,32 +392,36 @@
     if (p.type === 'dig' && !(p.f && p.f.byda)) out.push({ lvl: 'warn', kind: 'byda', t: 'No Before You Dig job number', d: 'lodge an enquiry before digging' });
     return out.sort(function (a, b) { return (a.lvl === 'stop' ? 0 : 1) - (b.lvl === 'stop' ? 0 : 1); });
   }
-  var KIND_ICON = { nogo: '⛔', permit: '▦', service: '⚡', byda: '📄', check: '✗' };
+  var KIND_ICON = { nogo: '⛔', permit: '▦', service: '⚡', habitat: '🌿', byda: '📄', check: '✗' };
 
   // ---------- layers used in permit checks: a layer's options, the import report and the layer list's badge ----------
-  // l.permitTag: 'services' (lines and points near a permit area are clashes) or 'nogo' (areas a permit may not overlap);
-  // for services, l.permitDist (metres, default 5) and l.permitLevel ('warn', the default, or 'stop').
+  // l.permitTag: 'services' (lines and points near a permit area are clashes), 'habitat' (habitat or cultural heritage:
+  // areas a permit overlaps or comes near are a warning, never a stop) or 'nogo' (areas a permit may not overlap);
+  // l.permitDist (metres; default 5 for services, 0 for habitat: overlapping only) and, for services, l.permitLevel ('warn', the default, or 'stop').
   var TAGGABLE = /^(vector|drawing|cad|libmap|track|waypoints)$/;
   function taggable(l) { return !!l && TAGGABLE.test(l.kind); }
-  function tagDist(l) { var d = +l.permitDist; return l.permitDist != null && isFinite(d) && d >= 0 ? d : BUFFER; }
+  function distDefault(t) { return t === 'habitat' ? 0 : BUFFER; }
+  function tagDist(l) { var d = +l.permitDist; return l.permitDist != null && isFinite(d) && d >= 0 ? d : distDefault(l.permitTag); }
   function fmtM(m) { return (Math.round(m * 10) / 10) + ' m'; }
   /** {icon, cls, text} describing how permits use the layer, or null. */
   function tagInfo(l) {
     if (!l || !l.permitTag) return null;
     if (l.permitTag === 'nogo') return { icon: '⛔', cls: 'nogo', text: 'Permit checks: no-go zones (stops permits that overlap)' };
+    if (l.permitTag === 'habitat') { var dh = tagDist(l); return { icon: '🌿', cls: 'habitat', text: 'Permit checks: habitat / cultural heritage, warns ' + (dh ? 'within ' + fmtM(dh) : 'when a permit area overlaps it') }; }
     var st = l.permitLevel === 'stop', d = tagDist(l);
     return { icon: '⚡', cls: st ? 'stop' : 'warn', text: 'Permit checks: underground services, ' + (st ? 'stops' : 'warns') + ' ' + (d ? 'within ' + fmtM(d) : 'when it runs through the area') };
   }
-  function tagBadge(l) { var t = tagInfo(l); return t ? '<span class="ptag ' + t.cls + '" title="' + esc(t.text) + '" aria-label="' + esc(t.text) + '">' + t.icon + (t.cls === 'nogo' ? '' : '<small>' + esc(fmtM(tagDist(l)).replace(' ', '')) + '</small>') + '</span>' : ''; }
+  function tagBadge(l) { var t = tagInfo(l); return t ? '<span class="ptag ' + t.cls + '" title="' + esc(t.text) + '" aria-label="' + esc(t.text) + '">' + t.icon + (t.cls === 'nogo' || (t.cls === 'habitat' && !tagDist(l)) ? '' : '<small>' + esc(fmtM(tagDist(l)).replace(' ', '')) + '</small>') + '</span>' : ''; }
   /** The fields for one layer; ids start with pre. */
   function tagFields(l, pre) {
     var t = l.permitTag || '', d = tagDist(l), lv = l.permitLevel === 'stop' ? 'stop' : 'warn';
     return '<label class="field">Use in permit checks<select id="' + pre + '-ptag"><option value="">No</option>' +
       '<option value="services"' + (t === 'services' ? ' selected' : '') + '>Underground services: lines and points near a permit area</option>' +
+      '<option value="habitat"' + (t === 'habitat' ? ' selected' : '') + '>Habitat / cultural heritage: warn when a permit area overlaps or comes near</option>' +
       '<option value="nogo"' + (t === 'nogo' ? ' selected' : '') + '>No-go zones: stop permits that overlap its areas</option></select></label>' +
-      '<div class="ptag-more" id="' + pre + '-pmore"' + (t === 'services' ? '' : ' hidden') + '>' +
-      '<label class="field">Clash within (m)<input type="number" id="' + pre + '-pdist" min="0" max="200" step="0.5" inputmode="decimal" value="' + d + '"></label>' +
-      '<label class="field">When a permit is that close<select id="' + pre + '-plvl">' +
+      '<div class="ptag-more" id="' + pre + '-pmore"' + (t === 'services' || t === 'habitat' ? '' : ' hidden') + '>' +
+      '<label class="field">' + (t === 'habitat' ? 'Warn within (m, 0 = only when it overlaps)' : 'Clash within (m)') + '<input type="number" id="' + pre + '-pdist" min="0" max="200" step="0.5" inputmode="decimal" value="' + d + '"></label>' +
+      '<label class="field" id="' + pre + '-plvlw"' + (t === 'habitat' ? ' hidden' : '') + '>When a permit is that close<select id="' + pre + '-plvl">' +
       '<option value="warn"' + (lv === 'warn' ? ' selected' : '') + '>Warn: a clash to review before approving</option>' +
       '<option value="stop"' + (lv === 'stop' ? ' selected' : '') + '>Stop: shown in red as a stop, like a no-go zone</option></select></label></div>';
   }
@@ -425,22 +430,30 @@
     var g = function (x) { return root.querySelector('#' + pre + '-' + x); };
     if (!g('ptag')) return false;
     var before = JSON.stringify([l.permitTag, l.permitDist, l.permitLevel]), t = g('ptag').value;
-    g('pmore').hidden = t !== 'services';
+    tagShow(root, pre, t);
     if (t) l.permitTag = t; else delete l.permitTag;
-    if (t === 'services') {
+    if (t === 'services' || t === 'habitat') {
       var d = parseFloat(g('pdist').value);
-      if (isFinite(d) && d >= 0) { d = Math.min(200, d); if (d === BUFFER) delete l.permitDist; else l.permitDist = d; }
-      if (g('plvl').value === 'stop') l.permitLevel = 'stop'; else delete l.permitLevel;
+      if (isFinite(d) && d >= 0) { d = Math.min(200, d); if (d === distDefault(t)) delete l.permitDist; else l.permitDist = d; }
+      if (t === 'services' && g('plvl').value === 'stop') l.permitLevel = 'stop'; else delete l.permitLevel;
     } else { delete l.permitDist; delete l.permitLevel; }
     var changed = JSON.stringify([l.permitTag, l.permitDist, l.permitLevel]) !== before;
     if (changed) GC.markDirty(l.id);
     return changed;
+  }
+  /** Shows the distance (services, habitat) and the clash level (services only) for the kind chosen. */
+  function tagShow(root, pre, t) {
+    var g = function (x) { return root.querySelector('#' + pre + '-' + x); };
+    if (g('pmore')) g('pmore').hidden = !(t === 'services' || t === 'habitat');
+    if (g('plvlw')) g('plvlw').hidden = t !== 'services';
+    var lab = g('pdist') && g('pdist').parentNode.firstChild; if (lab && lab.nodeType === 3) lab.nodeValue = t === 'habitat' ? 'Warn within (m, 0 = only when it overlaps)' : 'Clash within (m)';
   }
   /** Updates the layer as its fields change (layer options). */
   function tagBind(root, pre, l) {
     ['ptag', 'pdist', 'plvl'].forEach(function (x) {
       var e = root.querySelector('#' + pre + '-' + x); if (!e) return;
       e.addEventListener('change', function () {
+        if (x === 'ptag' && root.querySelector('#' + pre + '-pdist')) root.querySelector('#' + pre + '-pdist').value = distDefault(e.value); // a new kind starts from its own default distance
         if (!tagRead(root, pre, l)) return;
         var t = tagInfo(l); GC.toast(t ? '“' + l.name + '”: ' + t.text.replace(/^Permit checks: /, '') + '. Every permit is checked against it.' : '“' + l.name + '” is no longer used in permit checks.', null, 5000);
         GC.refreshLayers();
@@ -450,10 +463,10 @@
   /** After an import: choose, for each new layer, whether permits are checked against it. */
   function tagDialog(layers) {
     layers = (layers || []).filter(taggable); if (!layers.length) return;
-    GC.modal('<h2>Use in permit checks</h2><p class="sub">Permits are checked against layers marked here: ⚡ underground services warn (or stop) when a permit area comes within the distance you set; ⛔ no-go zones stop any permit that overlaps them. You can change this later in the layer’s options (⋯).</p>' +
+    GC.modal('<h2>Use in permit checks</h2><p class="sub">Permits are checked against layers marked here: ⚡ underground services warn (or stop) when a permit area comes within the distance you set; 🌿 habitat and cultural heritage areas warn when a permit area overlaps them or comes within the distance you set; ⛔ no-go zones stop any permit that overlaps them. You can change this later in the layer’s options (⋯).</p>' +
       layers.map(function (l, i) { return '<div class="ptag-layer"><b>' + esc(l.name) + '</b>' + tagFields(l, 'ptd' + i) + '</div>'; }).join('') +
       '<div class="actions"><button class="btn" data-a="no">Not now</button><button class="btn primary" data-a="ok">Done</button></div>', function (el, close) {
-      layers.forEach(function (l, i) { var t = el.querySelector('#ptd' + i + '-ptag'); if (t) t.onchange = function () { el.querySelector('#ptd' + i + '-pmore').hidden = t.value !== 'services'; }; });
+      layers.forEach(function (l, i) { var t = el.querySelector('#ptd' + i + '-ptag'), last = l.permitTag || ''; if (t) t.onchange = function () { tagShow(el, 'ptd' + i, t.value); if ((t.value === 'services' || t.value === 'habitat') && t.value !== last) el.querySelector('#ptd' + i + '-pdist').value = distDefault(t.value); last = t.value; }; });
       el.querySelector('[data-a=no]').onclick = close;
       el.querySelector('[data-a=ok]').onclick = function () {
         var n = 0; layers.forEach(function (l, i) { tagRead(el, 'ptd' + i, l); if (l.permitTag) n++; });
@@ -463,9 +476,9 @@
     });
   }
   function clashHtml(list, empty) {
-    if (!list.length) return '<div class="pm-ok">✓ ' + esc(empty || 'No clashes with other permits, tagged services or no-go zones.') + '</div>';
+    if (!list.length) return '<div class="pm-ok">✓ ' + esc(empty || 'No clashes with other permits, tagged services, habitat / heritage areas or no-go zones.') + '</div>';
     return '<ul class="pm-clash">' + list.map(function (c) { return '<li class="' + c.lvl + '"' + (c.ref ? ' data-ref="' + esc(c.ref) + '"' : '') + '><span>' + (KIND_ICON[c.kind] || '•') + '</span><div><b>' + esc(c.t) + '</b><small>' + esc(c.d || '') + '</small></div></li>'; }).join('') + '</ul>' +
-      (layersTagged() ? '' : '<p class="hint">Tip: tag your services and no-go layers (layer options › Use in permit checks) so permits are checked against them.</p>');
+      (layersTagged() ? '' : '<p class="hint">Tip: tag your services, habitat / heritage and no-go layers (layer options › Use in permit checks) so permits are checked against them.</p>');
   }
   function layersTagged() { return GC.project.layers.some(function (l) { return !!l.permitTag; }); }
 
@@ -1093,7 +1106,7 @@
         if (p.conditions) { heading('Conditions and controls'); para(p.conditions); }
         var cl = s.done ? [] : clashes(p);
         heading('Clash check at print (' + (cl.length ? cl.length + ' found' : 'none found') + ')');
-        if (!cl.length) para('No clashes with other permits, tagged services or no-go zones.', 9, false, grey);
+        if (!cl.length) para('No clashes with other permits, tagged services, habitat / heritage areas or no-go zones.', 9, false, grey);
         cl.forEach(function (c) { para((c.lvl === 'stop' ? 'STOP  ' : '!  ') + c.t + ' - ' + (c.d || ''), 9, c.lvl === 'stop', c.lvl === 'stop' ? '#b71c1c' : ink); });
         var as = assets(p);
         heading('Assets in and near the area (' + (as.length || 'none') + ')');
