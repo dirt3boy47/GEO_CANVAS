@@ -157,6 +157,7 @@
         var z = Geo.utmZone(w.lon), mga = Geo.fromWGS84(7800 + z, [w.lon, w.lat]);
         var info = [['Form', x.fn + ' · version ' + (x.v || 1)], ['Inspector', x.by || ''], ['Started', stamp(x.t0)], ['Completed', x.t1 ? stamp(x.t1) : 'Not yet (draft)']]
           .concat(x.ed ? [['Last changed', x.ed.by + ' · ' + stamp(x.ed.t)]] : [])
+          .concat(w.feat ? [['Attached to', w.feat.n + ' (' + w.feat.ln + ')' + (w.feat.ch != null ? ' · ' + GC.fmtDist(w.feat.ch) + ' along it' : '')]] : [])
           .concat(GC.project && GC.project.name ? [['Project', GC.project.name]] : [])
           .concat([['Latitude, longitude', w.lat.toFixed(6) + ', ' + w.lon.toFixed(6)], ['MGA2020 zone ' + z, 'E ' + mga[0].toFixed(1) + '   N ' + mga[1].toFixed(1)]])
           .concat(w.acc != null ? [['GPS accuracy', '±' + Math.round(w.acc) + ' m']] : []);
@@ -280,7 +281,7 @@
           if (need(h)) th();
           if (k2 % 2) doc.rect(M, y, cw, h, C.zebra);
           var cx = M; doc.text(cx + 6, y + 13, String(k2 + 1), 8.5, true, C.faint); cx += cols[0][1];
-          nl.forEach(function (t, n) { doc.text(cx + 6, y + 13 + n * 11, t, 9, true, C.ink); }); doc.text(cx + 6, y + 13 + nl.length * 11 - 1, fit(x.fn, 7.5, false, cols[1][1] - 10), 7.5, false, C.muted); cx += cols[1][1];
+          nl.forEach(function (t, n) { doc.text(cx + 6, y + 13 + n * 11, t, 9, true, C.ink); }); doc.text(cx + 6, y + 13 + nl.length * 11 - 1, fit(x.fn + (r.w.feat ? ' · on ' + r.w.feat.n + (r.w.feat.ch != null ? ' at ' + GC.fmtDist(r.w.feat.ch) : '') : ''), 7.5, false, cols[1][1] - 10), 7.5, false, C.muted); cx += cols[1][1];
           doc.text(cx + 6, y + 13, fit(x.by || '', 8.5, false, cols[2][1] - 10), 8.5, false, C.ink); cx += cols[2][1];
           doc.text(cx + 6, y + 13, dateOnly(x.t1 || x.t0), 8.5, false, C.ink); cx += cols[3][1];
           pill(doc, cx + 6, y + 5, s2.k === 'fail' ? 'Failed' : s2.k === 'pass' ? 'Passed' : 'Draft', s2.k === 'pass' ? 'pass' : s2.k === 'fail' ? 'fail' : 'draft', 7.5); cx += cols[4][1];
@@ -411,6 +412,7 @@
     }
     return r;
   }
+  function attached(w) { return w.feat ? w.feat.n + ' (' + w.feat.ln + ')' + (w.feat.ch != null ? ' at ' + Math.round(w.feat.ch) + ' m' : '') : ''; }
   function cellOf(it, x) {
     var lib = LIB(), v = x.a[it.id];
     if (!lib.answered(it, x)) return { v: '', s: ST.text };
@@ -435,14 +437,14 @@
     // Summary
     var sum = { name: sheetName('Summary', used), first: true, freeze: 2, pre: [{ ht: 24, cells: [{ v: (opt.title || (GC.project && GC.project.name) || 'Inspections') + ' — inspections', s: ST.title }] },
       { cells: [{ v: rows.length + ' inspection' + (rows.length === 1 ? '' : 's') + ' · made ' + stamp(made) + ' by ' + lib.me() + (opt.filter ? ' · ' + opt.filter : '') + ' · colours follow each question’s fail criteria', s: ST.note }] }, { cells: [] }],
-      cols: [{ h: '#', w: 5 }, { h: 'Inspection', w: 30 }, { h: 'Form', w: 26 }, { h: 'Version', w: 8 }, { h: 'Status', w: 11 }, { h: 'Result', w: 13 }, { h: 'Failed items', w: 9 }, { h: 'Inspector', w: 18 },
+      cols: [{ h: '#', w: 5 }, { h: 'Inspection', w: 30 }, { h: 'Form', w: 26 }, { h: 'Attached to', w: 28 }, { h: 'Along it (m)', w: 10 }, { h: 'Version', w: 8 }, { h: 'Status', w: 11 }, { h: 'Result', w: 13 }, { h: 'Failed items', w: 9 }, { h: 'Inspector', w: 18 },
         { h: 'Started', w: 17 }, { h: 'Completed', w: 17 }, { h: 'Latitude', w: 12 }, { h: 'Longitude', w: 12 }, { h: 'MGA zone', w: 9 }, { h: 'Easting', w: 12 }, { h: 'Northing', w: 12 }, { h: 'Note', w: 40 }],
       rows: rows.map(function (r, i) {
         var x = r.w.insp, z = Geo.utmZone(r.w.lon), m = Geo.fromWGS84(7800 + z, [r.w.lon, r.w.lat]);
-        return [n(i + 1), t(r.w.name || x.fn, ST.bold), t(x.fn), n(x.v || 1), t(x.st === 'done' ? 'Complete' : 'Draft'), t(resultOf(x)), n(lib.tally(x).fails), t(x.by || ''),
+        return [n(i + 1), t(r.w.name || x.fn, ST.bold), t(x.fn), t(attached(r.w)), n(r.w.feat && r.w.feat.ch != null ? r.w.feat.ch : ''), n(x.v || 1), t(x.st === 'done' ? 'Complete' : 'Draft'), t(resultOf(x)), n(lib.tally(x).fails), t(x.by || ''),
           n(serial(x.t0), ST.dt), x.t1 ? n(serial(x.t1), ST.dt) : t(''), n(+r.w.lat.toFixed(7)), n(+r.w.lon.toFixed(7)), n(z), n(+m[0].toFixed(2)), n(+m[1].toFixed(2)), t(r.w.note || '')];
       }) };
-    sum.cf = statusCf(4, 5, 6);
+    sum.cf = statusCf(6, 7, 8);
     sheets.push(sum);
     // a sheet per form
     var byForm = {}, order = [];
@@ -452,7 +454,7 @@
       var addQ = function (it) { if (it.t !== 'head' && !seen[it.id]) { seen[it.id] = 1; qs.push(it); } };
       (cur ? cur.items : []).forEach(addQ);
       list.slice().sort(function (a, b) { return (b.w.insp.v || 1) - (a.w.insp.v || 1); }).forEach(function (r) { r.w.insp.items.forEach(addQ); });
-      var base = [{ h: '#', w: 5 }, { h: 'Inspection', w: 28 }, { h: 'Status', w: 11 }, { h: 'Result', w: 13 }, { h: 'Failed items', w: 9 }, { h: 'Date', w: 17 }, { h: 'Inspector', w: 18 }], DATE = 5;
+      var base = [{ h: '#', w: 5 }, { h: 'Inspection', w: 28 }, { h: 'Attached to', w: 24 }, { h: 'Status', w: 11 }, { h: 'Result', w: 13 }, { h: 'Failed items', w: 9 }, { h: 'Date', w: 17 }, { h: 'Inspector', w: 18 }], DATE = 6;
       var qcols = qs.map(function (it) {
         var rt = lib.ruleText(it), h = it.q + (it.unit ? ' (' + it.unit + ')' : '') + (it.req ? ' *' : '') + (rt ? '\nFails if ' + (it.t === 'num' || it.t === 'date' ? '' : '= ') + rt : '');
         return { h: h, w: Math.min(34, Math.max(13, Math.round(Math.max.apply(null, h.split('\n').map(function (s) { return s.length; })) * 0.55) + 4)) };
@@ -464,20 +466,20 @@
         rows: list.map(function (r, i) {
           var x = r.w.insp, mine = {}; x.items.forEach(function (it) { mine[it.id] = it; });
           var cm = x.items.filter(function (it) { return x.c[it.id]; }).map(function (it) { return it.q + ': ' + x.c[it.id]; }).join('\n');
-          return [n(i + 1), t(r.w.name || x.fn, ST.bold), t(x.st === 'done' ? 'Complete' : 'Draft'), t(resultOf(x)), n(lib.tally(x).fails), n(serial(x.t1 || x.t0), ST.dt), t(x.by || '')]
+          return [n(i + 1), t(r.w.name || x.fn, ST.bold), t(attached(r.w)), t(x.st === 'done' ? 'Complete' : 'Draft'), t(resultOf(x)), n(lib.tally(x).fails), n(serial(x.t1 || x.t0), ST.dt), t(x.by || '')]
             .concat(qs.map(function (it) { return mine[it.id] ? cellOf(mine[it.id], x) : t(''); }), [t(cm), n(+r.w.lat.toFixed(7)), n(+r.w.lon.toFixed(7))]);
         }) };
-      sh.cf = statusCf(2, 3, 4).concat(qs.map(function (it, j) {
+      sh.cf = statusCf(3, 4, 5).concat(qs.map(function (it, j) {
         return { col: base.length + j, rules: cfRules(it, DATE) };
       }).filter(function (c) { return c.rules.length; }));
       sheets.push(sh);
     });
     // failed items
     var fails = [];
-    rows.forEach(function (r) { var x = r.w.insp; lib.tally(x).failed.forEach(function (it) { fails.push([t(r.w.name || x.fn, ST.bold), t(x.fn), n(serial(x.t1 || x.t0), ST.dt), t(x.by || ''), t(it.q), t(lib.answerText(it, x)), t(lib.ruleText(it)), t(x.c[it.id] || ''), n((x.p[it.id] || []).length)]); }); });
+    rows.forEach(function (r) { var x = r.w.insp; lib.tally(x).failed.forEach(function (it) { fails.push([t(r.w.name || x.fn, ST.bold), t(attached(r.w)), t(x.fn), n(serial(x.t1 || x.t0), ST.dt), t(x.by || ''), t(it.q), t(lib.answerText(it, x)), t(lib.ruleText(it)), t(x.c[it.id] || ''), n((x.p[it.id] || []).length)]); }); });
     sheets.push({ name: sheetName('Failed items', used), freeze: 1, pre: [{ ht: 24, cells: [{ v: 'Failed items (' + fails.length + ')', s: ST.title }] }, { cells: [] }],
-      cols: [{ h: 'Inspection', w: 28 }, { h: 'Form', w: 24 }, { h: 'Date', w: 17 }, { h: 'Inspector', w: 18 }, { h: 'Question', w: 40 }, { h: 'Answer', w: 16 }, { h: 'Fails if', w: 22 }, { h: 'Comment', w: 50 }, { h: 'Photos', w: 8 }],
-      rows: fails, cf: [{ col: 5, rules: [{ f: 'LEN({c})>0', dx: DX.red }] }] });
+      cols: [{ h: 'Inspection', w: 28 }, { h: 'Attached to', w: 24 }, { h: 'Form', w: 24 }, { h: 'Date', w: 17 }, { h: 'Inspector', w: 18 }, { h: 'Question', w: 40 }, { h: 'Answer', w: 16 }, { h: 'Fails if', w: 22 }, { h: 'Comment', w: 50 }, { h: 'Photos', w: 8 }],
+      rows: fails, cf: [{ col: 6, rules: [{ f: 'LEN({c})>0', dx: DX.red }] }] });
     // the package
     var z = new global.JSZip();
     z.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +

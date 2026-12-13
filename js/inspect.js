@@ -21,7 +21,8 @@
   function takesPhotos(t) { return t !== 'head' && t !== 'sig' && t !== 'map'; }
   var CAT = { id: 'insp', name: 'Inspection', icon: 'clip' };
   var RED = '#d62f2f', GREEN = '#1e8e3e', AMBER = '#b06000';
-  var st = { q: '', f: '', s: '', d0: '', d1: '' }; // register filters
+  var st = { q: '', f: '', s: '', d0: '', d1: '', p: '' }; // register filters (p: a feature, 'layer id|key')
+  function featKey(f) { return f ? f.l + '|' + (f.id != null ? f.id : f.i) : ''; }
 
   function uid() { return global.Ink.uid(); }
   function on() { return !!GC.settings.insp; }
@@ -151,9 +152,12 @@
     var fs = forms(), names = {};
     all().forEach(function (x) { names[x.w.insp.f] = x.w.insp.fn; });
     fs.forEach(function (f) { names[f.id] = f.name; });
+    var places = {}; all().forEach(function (x) { if (x.w.feat) places[featKey(x.w.feat)] = x.w.feat.n + ' (' + x.w.feat.ln + ')'; });
+    if (st.p && !places[st.p]) st.p = '';
     body.innerHTML = '<div class="in-bar"><button class="btn primary" data-a="new">+ New inspection</button><input type="search" id="in-q" placeholder="Search" value="' + esc(st.q) + '">' +
       '<select id="in-f"><option value="">All forms</option>' + Object.keys(names).map(function (k) { return '<option value="' + esc(k) + '"' + (st.f === k ? ' selected' : '') + '>' + esc(names[k]) + '</option>'; }).join('') + '</select>' +
       '<select id="in-s"><option value="">Any status</option><option value="draft">Drafts</option><option value="pass">Complete, no fails</option><option value="fail">Failed items</option></select>' +
+      (Object.keys(places).length ? '<select id="in-p"><option value="">Anywhere</option>' + Object.keys(places).map(function (k) { return '<option value="' + esc(k) + '"' + (st.p === k ? ' selected' : '') + '>On ' + esc(places[k]) + '</option>'; }).join('') + '</select>' : '') +
       '<label class="in-dt">From <input type="date" id="in-d0" value="' + esc(st.d0) + '"></label><label class="in-dt">to <input type="date" id="in-d1" value="' + esc(st.d1) + '"></label></div>' +
       '<div class="in-bar in-out"><span class="in-count"></span><span class="spacer"></span><button class="btn" data-a="rep">Report (PDF)</button><button class="btn" data-a="xlsx">Excel</button><button class="btn" data-a="csv">CSV</button></div><div class="in-list"></div>';
     var q = function (s) { return body.querySelector(s); };
@@ -161,12 +165,12 @@
     var shown = function () {
       return all().filter(function (x) {
         var i = x.w.insp, s = status(i).k, t = st.q.toLowerCase(), d = day(i.t1 || i.t0);
-        return (!st.f || i.f === st.f) && (!st.s || st.s === s) && (!t || [x.w.name, i.fn, i.by, x.w.note].join(' ').toLowerCase().indexOf(t) >= 0) &&
+        return (!st.f || i.f === st.f) && (!st.s || st.s === s) && (!st.p || featKey(x.w.feat) === st.p) && (!t || [x.w.name, i.fn, i.by, x.w.note, x.w.feat ? x.w.feat.n + ' ' + x.w.feat.ln : ''].join(' ').toLowerCase().indexOf(t) >= 0) &&
           (!st.d0 || d >= st.d0) && (!st.d1 || d <= st.d1);
       });
     };
     var filterText = function () {
-      var bits = []; if (st.f) bits.push('form ' + (names[st.f] || '')); if (st.s) bits.push({ draft: 'drafts', pass: 'complete with no fails', fail: 'with failed items' }[st.s]);
+      var bits = []; if (st.f) bits.push('form ' + (names[st.f] || '')); if (st.p) bits.push('on ' + places[st.p]); if (st.s) bits.push({ draft: 'drafts', pass: 'complete with no fails', fail: 'with failed items' }[st.s]);
       if (st.d0 || st.d1) bits.push((st.d0 ? 'from ' + st.d0 : '') + (st.d0 && st.d1 ? ' ' : '') + (st.d1 ? 'to ' + st.d1 : '')); if (st.q) bits.push('matching “' + st.q + '”');
       return bits.length ? 'Filtered: ' + bits.join(', ') : '';
     };
@@ -178,7 +182,7 @@
       if (!rows.length) { list.innerHTML = '<p class="hint">' + (all().length ? 'No inspections match.' : fs.length ? 'No inspections yet. Tap + New inspection, choose a form and fill it in where you are.' : 'No forms yet: open the Forms tab to build one, or add the example forms.') + '</p>'; return; }
       list.innerHTML = rows.map(function (x, k) {
         var i = x.w.insp, s = status(i);
-        return '<div class="in-row" data-k="' + k + '"><div class="grow"><b>' + esc(x.w.name || i.fn) + '</b><small>' + esc(i.fn) + ' · ' + esc(i.by || '') + ' · ' + GC.fmtTime(i.t1 || i.t0) + '</small></div>' +
+        return '<div class="in-row" data-k="' + k + '"><div class="grow"><b>' + esc(x.w.name || i.fn) + '</b><small>' + esc(i.fn) + (x.w.feat ? ' · on ' + esc(x.w.feat.n) + (x.w.feat.ch != null ? ' at ' + GC.fmtDist(x.w.feat.ch) : '') : '') + ' · ' + esc(i.by || '') + ' · ' + GC.fmtTime(i.t1 || i.t0) + '</small></div>' +
           '<span class="in-badge" style="--c:' + s.c + '">' + esc(s.n) + '</span><button class="btn" data-o="' + k + '">Open</button><button class="btn" data-m="' + k + '">Map</button></div>';
       }).join('');
       [].forEach.call(list.querySelectorAll('[data-o]'), function (b) { b.onclick = function () { var x = rows[+b.getAttribute('data-o')]; fill({ l: x.l, w: x.w, back: function () { open('insp'); } }); }; });
@@ -188,6 +192,7 @@
     q('#in-f').onchange = function () { st.f = q('#in-f').value; paint(); };
     q('#in-s').onchange = function () { st.s = q('#in-s').value; paint(); };
     q('[data-a=new]').onclick = function () { start({ back: function () { open('insp'); } }); };
+    if (q('#in-p')) q('#in-p').onchange = function () { st.p = q('#in-p').value; paint(); };
     q('#in-d0').onchange = function () { st.d0 = q('#in-d0').value; paint(); };
     q('#in-d1').onchange = function () { st.d1 = q('#in-d1').value; paint(); };
     q('[data-a=csv]').onclick = function () { csv(shown()); };
@@ -408,7 +413,7 @@
     var fs = forms();
     if (!fs.length) { GC.toast('Build a form first: Inspections › Forms (or add the example forms).', 'warn', 6000); open('forms'); return; }
     if (!o.at && !o.w && GC.gps) GC.gps.start();
-    GC.modal('<div class="in"><h2>Choose a form</h2>' + (o.w ? '<p class="sub">To fill in on “' + esc(o.w.name || 'this action') + '”.</p>' : '<p class="sub">The inspection is pinned ' + (o.at ? 'where you pressed' : 'at your GPS position') + '.</p>') +
+    GC.modal('<div class="in"><h2>Choose a form</h2>' + (o.w ? '<p class="sub">To fill in on “' + esc(o.w.name || 'this action') + '”.</p>' : o.feat ? '<p class="sub">To fill in on “' + esc(o.feat.n) + '” (' + esc(o.feat.ln) + ')' + (o.feat.ch != null ? ', ' + GC.fmtDist(o.feat.ch) + ' along it' : '') + '.</p>' : '<p class="sub">The inspection is pinned ' + (o.at ? 'where you pressed' : 'at your GPS position') + '.</p>') +
       '<div class="list in-pick">' + fs.map(function (f, k) { return '<button class="item" data-k="' + k + '"><div class="grow"><b>' + esc(f.name) + '</b><small>' + esc(f.desc || asks(f.items).length + ' questions') + '</small></div></button>'; }).join('') + '</div>' +
       '<div class="actions"><button class="btn" data-a="no">Cancel</button></div></div>', function (el, close) {
       el.querySelector('[data-a=no]').onclick = close;
@@ -466,12 +471,12 @@
       var mark = function (d, it) { d.classList.toggle('fail', failed(it, x.a[it.id], x)); prog(); };
       if (!o.preview && !w0) {
         var loc = q('#if-loc'), paintLoc = function () {
-          var p = o.w ? { src: 'action' } : where(o);
+          var p = o.w ? { src: 'action' } : o.feat ? { src: 'feat' } : where(o);
           loc.className = 'cam-loc ' + (p.src === 'gps' ? (p.acc <= 10 ? 'good' : p.acc <= 30 ? 'fair' : 'poor') : p.src === 'centre' ? 'poor' : 'good');
-          loc.textContent = p.src === 'action' ? 'On “' + (o.w.name || 'the action') + '”' : p.src === 'chosen' ? 'Pinned where you pressed' : p.src === 'gps' ? 'Pinned at your GPS position · ±' + Math.round(p.acc) + ' m' : 'Waiting for GPS… (if none comes, it goes at the map centre)';
+          loc.textContent = p.src === 'action' ? 'On “' + (o.w.name || 'the action') + '”' : p.src === 'feat' ? 'On “' + o.feat.n + '” (' + o.feat.ln + ')' + (o.feat.ch != null ? ' · ' + GC.fmtDist(o.feat.ch) + ' along it' : '') : p.src === 'chosen' ? 'Pinned where you pressed' : p.src === 'gps' ? 'Pinned at your GPS position · ±' + Math.round(p.acc) + ' m' : 'Waiting for GPS… (if none comes, it goes at the map centre)';
         };
         paintLoc(); if (!o.at && !o.w) timer = setInterval(paintLoc, 800);
-      } else if (w0 && q('#if-loc')) q('#if-loc').textContent = (w0.lat != null ? GC.fmtCoord ? GC.fmtCoord(w0.lat, w0.lon) : w0.lat.toFixed(6) + ', ' + w0.lon.toFixed(6) : '');
+      } else if (w0 && q('#if-loc')) q('#if-loc').textContent = (w0.feat ? 'On “' + w0.feat.n + '” (' + w0.feat.ln + ')' + (w0.feat.ch != null ? ' · ' + GC.fmtDist(w0.feat.ch) + ' along it' : '') + ' · ' : '') + (w0.lat != null ? GC.fmtCoord ? GC.fmtCoord(w0.lat, w0.lon) : w0.lat.toFixed(6) + ', ' + w0.lon.toFixed(6) : '');
       x.items.forEach(function (it) {
         if (it.t === 'head') return;
         var d = el.querySelector('.in-q[data-id="' + it.id.replace(/"/g, '') + '"]'); if (!d) return;
@@ -538,10 +543,11 @@
         var nm = q('#if-name') ? q('#if-name').value.trim() : '';
         if (!w) {
           l = layer(true); ensureCat(l);
-          var p = where(o), n = l.waypoints.filter(function (y) { return y.insp && y.insp.f === x.f; }).length + 1;
-          w = { lat: p.lat, lon: p.lon, ele: p.ele != null ? p.ele : null, acc: p.acc, time: Date.now(), taken: Date.now(), name: nm || x.fn + ' ' + pad(n), note: '', cat: CAT.id, imp: 0 };
+          var p = where(o), base = o.feat ? o.feat.n + ' – ' + x.fn : x.fn, n = l.waypoints.filter(function (y) { return y.insp && (o.feat ? y.name && y.name.indexOf(base) === 0 : y.insp.f === x.f); }).length + 1;
+          w = { lat: p.lat, lon: p.lon, ele: p.ele != null ? p.ele : null, acc: p.acc, time: Date.now(), taken: Date.now(), name: nm || (o.feat && n === 1 ? base : base + ' ' + pad(n)), note: '', cat: CAT.id, imp: 0 };
+          if (o.feat) w.feat = o.feat;
           l.waypoints.push(w);
-          if (p.src === 'centre') GC.toast('No GPS fix yet, so the inspection is at the map centre. Tap it › More › Move pin to put it in the right spot.', 'warn', 8000);
+          if (p.src === 'centre' && !o.feat) GC.toast('No GPS fix yet, so the inspection is at the map centre. Tap it › More › Move pin to put it in the right spot.', 'warn', 8000);
         } else { ensureCat(l); if (nm) w.name = nm; if (w.cat == null) w.cat = CAT.id; }
         w.insp = x; saved = true;
         if (!l.visible) l.visible = true;
@@ -699,12 +705,68 @@
   function cardBlock(l, w) {
     var x = w.insp, s = status(x), d = document.createElement('div'); d.className = 'in-card';
     d.innerHTML = '<div><b>' + esc(x.fn) + '</b><span class="in-badge" style="--c:' + s.c + '">' + esc(s.n) + '</span></div>' +
+      (w.feat ? '<div class="in-on">On <button type="button" class="link" data-a="feat">' + esc(w.feat.n) + '</button> · ' + esc(w.feat.ln) + (w.feat.ch != null ? ' · ' + GC.fmtDist(w.feat.ch) + ' along it' : '') + '</div>' : '') +
       (tally(x).failed.length ? '<ul class="in-fails">' + tally(x).failed.slice(0, 4).map(function (it) { return '<li>' + esc(it.q) + (x.c[it.id] ? ' — ' + esc(x.c[it.id]) : '') + '</li>'; }).join('') + '</ul>' : '') +
       '<div class="row-btns"><button class="btn primary" data-a="open">Open inspection</button><button class="btn" data-a="pdf">PDF</button></div>';
     d.querySelector('[data-a=open]').onclick = function () { GC.closeInspector(); fill({ l: l, w: w }); };
     d.querySelector('[data-a=pdf]').onclick = function () { GC.insp.pdf({ l: l, w: w }); };
+    var fb = d.querySelector('[data-a=feat]'); if (fb) fb.onclick = function () { if (!showFeat(w.feat)) GC.toast('“' + w.feat.n + '” is not in this project any more (its layer was removed or changed).', 'warn', 6000); };
     return d;
   }
+
+  // ---------- inspections on imported features (KMZ, KML, shapefile, GeoJSON) and drawn items ----------
+  // An inspection on a feature is still a pin (an action) so it syncs, reports and exports like the others; w.feat links it:
+  // { l: layer id, i: feature index (imported layers) or id: item id (drawing layers), n: name, ln: layer name, k: 'Point' | 'Line' | 'Area', ch: metres along a line }.
+  function linked(lid, key) { return all().filter(function (x) { var f = x.w.feat; return f && f.l === lid && (f.i === key || f.id === key); }); }
+  function showFeat(f) {
+    var l = GC.layerById(f.l); if (!l) return false;
+    if (f.id != null) { var el = (l.items || []).filter(function (it) { return it.id === f.id; })[0]; if (!el) return false; GC.closeInspector(); GC.inspectItem(l, el); return true; }
+    if (!l.geojson || !l.geojson.features[f.i]) return false;
+    GC.closeInspector(); GC.showFeature(l, f.i); return true;
+  }
+  /** Where an inspection on this geometry goes: a point's own spot; on a line, the point of it nearest the tap (else halfway), with the distance along it; an area: the tap. */
+  function placeOn(g, tap) {
+    if (!g) return tap ? { at: [tap.lng, tap.lat], k: 'Point' } : null;
+    if (g.type === 'GeometryCollection') g = g.geometries[0];
+    if (g.type === 'Point') return { at: g.coordinates.slice(0, 2), k: 'Point' };
+    if (g.type === 'MultiPoint') return { at: g.coordinates[0].slice(0, 2), k: 'Point' };
+    var parts = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : null;
+    if (parts) {
+      var best = null;
+      parts.forEach(function (line) {
+        if (line.length < 2) return;
+        if (!tap) { if (best) return; var half = Geo.pathLength(line) / 2, run = 0; for (var i = 1; i < line.length; i++) { var d = Geo.pathLength([line[i - 1], line[i]]); if (run + d >= half) { var t = d ? (half - run) / d : 0; best = { at: [line[i - 1][0] + (line[i][0] - line[i - 1][0]) * t, line[i - 1][1] + (line[i][1] - line[i - 1][1]) * t], ch: half, dd: 0 }; return; } run += d; } return; }
+        var k = Math.cos(tap.lat * Math.PI / 180), acc = 0;
+        for (var j = 1; j < line.length; j++) {
+          var a = line[j - 1], b = line[j], ax = (a[0] - tap.lng) * k, ay = a[1] - tap.lat, bx = (b[0] - tap.lng) * k, by = b[1] - tap.lat, vx = bx - ax, vy = by - ay, vv = vx * vx + vy * vy;
+          var u = vv ? Math.max(0, Math.min(1, -(ax * vx + ay * vy) / vv)) : 0, px = ax + vx * u, py = ay + vy * u, dd = px * px + py * py;
+          var seg = Geo.pathLength([a, b]);
+          if (!best || dd < best.dd) best = { at: [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u], ch: acc + seg * u, dd: dd };
+          acc += seg;
+        }
+      });
+      if (best) return { at: [Math.round(best.at[0] * 1e7) / 1e7, Math.round(best.at[1] * 1e7) / 1e7], ch: Math.round(best.ch * 10) / 10, k: 'Line' };
+    }
+    if (tap) return { at: [tap.lng, tap.lat], k: 'Area' };
+    var c = L.geoJSON(g).getBounds().getCenter(); return { at: [c.lng, c.lat], k: 'Area' };
+  }
+  /** For a feature's card: its inspections (Open each) and Fill in a form… (null when Inspections is off and it has none). key: feature index or drawn item id. */
+  function featBlock(l, key, name, geom, tap) {
+    var list = linked(l.id, key); if (!on() && !list.length) return null;
+    var d = document.createElement('div'); d.className = 'in-card in-feat';
+    d.innerHTML = '<div><b>Inspections</b>' + (list.length ? ' <small>' + list.length + '</small>' : '') + '</div>' +
+      (list.length ? '<div class="in-flist">' + list.map(function (x, k) { var s = status(x.w.insp); return '<div class="in-frow"><span class="grow">' + esc(x.w.name || x.w.insp.fn) + '<small>' + esc(x.w.insp.fn) + ' · ' + GC.fmtTime(x.w.insp.t1 || x.w.insp.t0) + (x.w.feat.ch != null ? ' · ' + GC.fmtDist(x.w.feat.ch) + ' along' : '') + '</small></span><span class="in-badge" style="--c:' + s.c + '">' + esc(s.k === 'fail' ? 'Failed ' + x.w.insp.fails : s.k === 'pass' ? 'Passed' : 'Draft' + (x.w.insp.fails ? ' · ' + x.w.insp.fails + ' failed' : '')) + '</span><button class="btn" data-o="' + k + '">Open</button></div>'; }).join('') + '</div>' : '<p class="hint">None yet.</p>') +
+      (on() ? '<div class="row-btns"><button class="btn primary" data-a="fill">Fill in a form…</button></div>' : '');
+    [].forEach.call(d.querySelectorAll('[data-o]'), function (b) { b.onclick = function () { var x = list[+b.getAttribute('data-o')]; GC.closeInspector(); fill({ l: x.l, w: x.w }); }; });
+    var fb = d.querySelector('[data-a=fill]'); if (fb) fb.onclick = function () { startOn(l, key, name, geom, tap); };
+    return d;
+  }
+  function startOn(l, key, name, geom, tap) {
+    var pl = placeOn(geom, tap); if (!pl) return;
+    var feat = { l: l.id, n: name || 'Feature', ln: l.name, k: pl.k }; if (typeof key === 'number') feat.i = key; else feat.id = key; if (pl.ch != null) feat.ch = pl.ch;
+    GC.closeInspector(); start({ at: pl.at, feat: feat });
+  }
+  function featMore(l, key, name, geom, tap) { return on() ? [{ label: 'Fill in a form…', fn: function () { startOn(l, key, name, geom, tap); } }] : []; }
   function moreItems(l, w) {
     if (!on() || w.insp || l.locked) return [];
     return [{ label: 'Fill in a form…', fn: function () { GC.closeInspector(); start({ l: l, w: w }); } }];
@@ -716,11 +778,11 @@
     var cols = [], seen = {};
     rows.forEach(function (r) { asks(r.w.insp.items).forEach(function (it) { if (!seen[it.id]) { seen[it.id] = 1; cols.push(it); } }); });
     var qf = function (v) { v = String(v == null ? '' : v); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    var head = ['Inspection', 'Form', 'Form version', 'Status', 'Failed items', 'Inspector', 'Started', 'Completed', 'Latitude', 'Longitude'].concat(cols.map(function (it) { return it.q; }));
+    var head = ['Inspection', 'Form', 'Attached to', 'Along it (m)', 'Form version', 'Status', 'Failed items', 'Inspector', 'Started', 'Completed', 'Latitude', 'Longitude'].concat(cols.map(function (it) { return it.q; }));
     var many = {}; rows.forEach(function (r) { many[r.w.insp.f] = 1; });
     var out = [head.map(qf).join(',')].concat(rows.map(function (r) {
       var x = r.w.insp, s = status(x), byId = {}; x.items.forEach(function (it) { byId[it.id] = it; });
-      return [r.w.name, x.fn, x.v || 1, s.k === 'draft' ? 'Draft' : 'Complete', tally(x).fails, x.by, GC.fmtTime(x.t0), x.t1 ? GC.fmtTime(x.t1) : '', r.w.lat.toFixed(7), r.w.lon.toFixed(7)]
+      return [r.w.name, x.fn, r.w.feat ? r.w.feat.n + ' (' + r.w.feat.ln + ')' : '', r.w.feat && r.w.feat.ch != null ? r.w.feat.ch : '', x.v || 1, s.k === 'draft' ? 'Draft' : 'Complete', tally(x).fails, x.by, GC.fmtTime(x.t0), x.t1 ? GC.fmtTime(x.t1) : '', r.w.lat.toFixed(7), r.w.lon.toFixed(7)]
         .concat(cols.map(function (it) { var mine = byId[it.id]; if (!mine) return ''; var t = answerText(mine, x); return x.c[it.id] ? (t ? t + ' — ' : '') + x.c[it.id] : t; })).map(qf).join(',');
     }));
     GC.saveBlob(new Blob(['﻿' + out.join('\r\n')], { type: 'text/csv' }), (Object.keys(many).length === 1 ? rows[0].w.insp.fn : 'Inspections') + ' ' + day(Date.now()) + '.csv');
@@ -729,7 +791,7 @@
   // ---------- wiring ----------
   var btn = GC.$('btn-insp'); if (btn) btn.onclick = function () { open(); };
   apply();
-  GC.insp = { open: open, start: start, fill: fill, on: on, apply: apply, cardBlock: cardBlock, moreItems: moreItems, csv: csv, all: all, forms: forms, saveForms: saveForms,
+  GC.insp = { open: open, start: start, fill: fill, on: on, apply: apply, cardBlock: cardBlock, moreItems: moreItems, csv: csv, featBlock: featBlock, featMore: featMore, linked: linked, placeOn: placeOn, all: all, forms: forms, saveForms: saveForms,
     status: status, CAT: CAT, sketchEdit: sketchEdit, sketchCanvas: sketchCanvas, lib: { failed: failed, tally: tally, answered: answered, answerText: answerText, status: status, asks: asks, ruleText: ruleText, optLabel: optLabel,
       sketchCanvas: sketchCanvas, day: day, me: me, takesPhotos: takesPhotos, RED: RED, GREEN: GREEN, AMBER: AMBER },
     _test: { ruleText: ruleText, failed: failed, tally: tally, answerText: answerText, examples: examples, needsPhoto: needsPhoto } };

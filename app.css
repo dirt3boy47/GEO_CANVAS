@@ -1255,3 +1255,13 @@ body.phone .in-sk-t { flex-basis: 100%; }
 .in-count { font-size: 12.5px; color: var(--muted); }
 .in-chk { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0; font-size: 14px; }
 .in-chk input { margin-top: 3px; }
+/* Inspections on imported features and drawn items */
+.in-on { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.in-on .link { padding: 0; font-size: 13px; font-weight: 650; }
+.in-feat > div:first-child small { color: var(--muted); margin-left: 4px; }
+.in-flist { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.in-frow { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+.in-frow .grow { flex: 1; min-width: 0; font-weight: 600; }
+.in-frow small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
+.in-frow .btn { padding: 5px 10px; }
+.in-feat .hint { margin: 4px 0 0; }

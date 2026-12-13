@@ -115,7 +115,7 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     await shot(p, 'insp-register');
     await grab(p); await p.click('.in-bar [data-a=csv]');
     const csv = await saved(p);
-    ok(/Pump station check \d{4}-\d\d-\d\d\.csv/.test(csv.name) && /Inspection,Form,Form version,Status,Failed items,Inspector,Started,Completed,Latitude,Longitude,Duty pump running,Free of leaks\?,Discharge pressure,Kiosk condition,Hour meter,Operator/.test(csv.utf) && /PS3 Wellcamp,Pump station check,1,Complete,2,.*,Pass,No — Weeping gland on pump 2,650 kPa,Fair,12034,Signed/.test(csv.utf), dev + ': CSV has a column per question');
+    ok(/Pump station check \d{4}-\d\d-\d\d\.csv/.test(csv.name) && /Inspection,Form,Attached to,Along it \(m\),Form version,Status,Failed items,Inspector,Started,Completed,Latitude,Longitude,Duty pump running,Free of leaks\?,Discharge pressure,Kiosk condition,Hour meter,Operator/.test(csv.utf) && /PS3 Wellcamp,Pump station check,,,1,Complete,2,.*,Pass,No — Weeping gland on pump 2,650 kPa,Fair,12034,Signed/.test(csv.utf), dev + ': CSV has a column per question');
 
     // --- its card, opening it, the PDF
     await p.evaluate(() => { GC.closeModal(); const x = GC.insp.all()[0]; GC.inspectWaypoint(x.l, x.w); });
@@ -197,15 +197,15 @@ print(json.dumps(o, default=str))`;
     fs.unlinkSync(xf);
     const col = h => X.hdr.findIndex(v => v && v.startsWith(h));
     ok(/Inspections \d{4}-\d\d-\d\d\.xlsx/.test(xb.name) && X.sheets[0] === 'Summary' && X.sheets[3] === 'Failed items' && X.sheets.slice(1, 3).sort().join('|') === 'Excavation inspection|Pump station check', dev + ': Excel has a Summary, a sheet per form and Failed items: ' + X.sheets.join(', '));
-    ok(X.hdr.slice(0, 7).join('|') === '#|Inspection|Status|Result|Failed items|Date|Inspector' && X.hdr[col('Discharge pressure')] === 'Discharge pressure (kPa)\nFails if below 200 or above 600 kPa' && X.hdr[col('Free of leaks')] === 'Free of leaks?\nFails if = No' && X.hdr[col('Alarm test')],
+    ok(X.hdr.slice(0, 8).join('|') === '#|Inspection|Attached to|Status|Result|Failed items|Date|Inspector' && X.hdr[col('Discharge pressure')] === 'Discharge pressure (kPa)\nFails if below 200 or above 600 kPa' && X.hdr[col('Free of leaks')] === 'Free of leaks?\nFails if = No' && X.hdr[col('Alarm test')],
       dev + ': each question is a column and its header says what fails it');
     const ps3 = X.rows.find(r => r[1] === 'PS3 Wellcamp') || X.rows[0];
-    ok(ps3[1] === 'PS3 Wellcamp' && ps3[3] === 'Failed items' && ps3[4] === 2 && ps3[col('Discharge pressure')] === 650 && ps3[col('Duty pump')] === 'Pass' && ps3[col('Free of leaks')] === 'No' && /Weeping gland/.test(ps3[col('Comments')]), dev + ': each inspection is a row with its answers (numbers as numbers): ' + JSON.stringify(ps3.slice(0, 14)));
+    ok(ps3[1] === 'PS3 Wellcamp' && ps3[4] === 'Failed items' && ps3[5] === 2 && ps3[col('Discharge pressure')] === 650 && ps3[col('Duty pump')] === 'Pass' && ps3[col('Free of leaks')] === 'No' && /Weeping gland/.test(ps3[col('Comments')]), dev + ': each inspection is a row with its answers (numbers as numbers): ' + JSON.stringify(ps3.slice(0, 14)));
     const cfOf = h => { const L = String.fromCharCode(65 + col(h)); return (X.cf.find(c => c[0].startsWith(L + '5:')) || [0, []])[1]; };
     const dp = cfOf('Discharge pressure'), lk = cfOf('Free of leaks'), kc = cfOf('Kiosk condition'), L0 = String.fromCharCode(65 + col('Discharge pressure'));
     ok(dp.length === 2 && dp[0][0] === 0 && dp[0][1] === 'AND(ISNUMBER(' + L0 + '5),OR(' + L0 + '5<200,' + L0 + '5>600))' && dp[1][0] === 1 && lk.some(r => r[0] === 0 && /="No"$/.test(r[1])) && lk.some(r => r[0] === 1 && /="Yes"$/.test(r[1])) && kc.some(r => r[0] === 0 && /="Damaged"/.test(r[1])),
       dev + ': conditional formatting follows each question’s fail criteria (range, failing answer, failing option): ' + JSON.stringify([dp, lk, kc]));
-    ok(X.freeze === 'C5' && /^A4:/.test(X.filter) && X.sum.length >= 4 && X.sum[0][1] === 'Inspection' && X.fail.some(r => r[0] === 'PS3 Wellcamp' && r[4] === 'Free of leaks?' && r[5] === 'No' && r[7] === 'Weeping gland on pump 2'),
+    ok(X.freeze === 'C5' && /^A4:/.test(X.filter) && X.sum.length >= 4 && X.sum[0][1] === 'Inspection' && X.fail.some(r => r[0] === 'PS3 Wellcamp' && r[5] === 'Free of leaks?' && r[6] === 'No' && r[8] === 'Weeping gland on pump 2'),
       dev + ': headers frozen with filters; the Summary and Failed items sheets list them');
     await p.evaluate(() => GC.closeModal());
 
@@ -306,6 +306,70 @@ print(json.dumps(o, default=str))`;
     await p.waitForFunction(() => GC.insp.forms().some(f => f.name === 'Pit sketch (other project)'), null, { timeout: 15000 });
     ok(await p.evaluate(async old => { const f = GC.insp.forms().find(f => f.name === 'Pit sketch (other project)'), r = f.items[0].ref; return r && r.length === 1 && r[0].id !== old && !!(await GC.photos.blob(r[0].id)); }, PF.items[0].ref[0].id), dev + ': importing it stores the reference photo again');
     fs.unlinkSync(tmp2); fs.unlinkSync(jpg);
+    await p.evaluate(() => GC.closeModal());
+
+    // --- inspections on imported KMZ features (a line and a pin) and on a drawn marker
+    const kml = '<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Alignment</name>' +
+      '<Placemark><name>Main line CH 0-600</name><LineString><coordinates>151.9500,-27.5600,0 151.9560,-27.5600,0</coordinates></LineString></Placemark>' +
+      '<Placemark><name>Valve V12</name><Point><coordinates>151.9520,-27.5590,0</coordinates></Point></Placemark></Document></kml>';
+    await p.evaluate(async k => { const z = new JSZip(); z.file('doc.kml', k); const bl = await z.generateAsync({ type: 'blob' }); GC.importFiles([new File([bl], 'Alignment.kmz')]); }, kml);
+    await p.waitForFunction(() => GC.project.layers.some(l => l.kind === 'vector' && l.geojson && l.geojson.features.length === 2), null, { timeout: 20000 });
+    const openFeat = (name, ll) => p.evaluate(a => { const l = GC.project.layers.find(l => l.kind === 'vector' && l.geojson && l.geojson.features.some(f => f.properties.name === a.name)), f = l.geojson.features.find(f => f.properties.name === a.name); GC.inspectFeature(l, f, a.ll ? L.latLng(a.ll[0], a.ll[1]) : null); }, { name, ll });
+    await openFeat('Main line CH 0-600', [-27.55993, 151.9530]);
+    await p.waitForSelector('.gc-card .in-feat');
+    ok(/Inspections/.test(await p.textContent('.gc-card .in-feat')) && /None yet/.test(await p.textContent('.gc-card .in-feat')), dev + ': a KMZ line’s card has an Inspections block with Fill in a form…');
+    await shot(p, 'insp-kmz-card');
+    await p.click('.gc-card .in-feat [data-a=fill]'); await p.waitForSelector('.in-pick');
+    const pickTxt = await p.textContent('.in');
+    ok(/To fill in on “Main line CH 0-600” \(Alignment\), 29\d m along it/.test(pickTxt), dev + ': choosing a form says which line and how far along it: ' + pickTxt.slice(0, 120));
+    await p.click('.in-pick .item:has-text("Excavation inspection")'); await p.waitForSelector('.in-fill');
+    ok(/On “Main line CH 0-600” \(Alignment\) · 29\d m along it/.test(await p.textContent('#if-loc')), dev + ': the form says it is on the line');
+    await p.locator('.in-q', { hasText: 'Safe access' }).locator('.fail').click();
+    await p.click('.in-fill [data-a=draft]');
+    let KW = await p.evaluate(() => GC.insp.all().filter(x => x.w.feat).map(x => ({ name: x.w.name, lat: x.w.lat, lon: x.w.lon, feat: x.w.feat, fails: x.w.insp.fails })));
+    const kl = KW.find(x => x.feat.k === 'Line');
+    ok(kl && kl.name === 'Main line CH 0-600 – Excavation inspection' && Math.abs(kl.lat + 27.56) < 1e-6 && Math.abs(kl.lon - 151.953) < 1e-5 && kl.feat.ln === 'Alignment' && typeof kl.feat.i === 'number' && kl.feat.ch > 290 && kl.feat.ch < 300 && kl.fails === 1,
+      dev + ': the inspection is pinned on the line where it was tapped, linked to it with the distance along it: ' + JSON.stringify(kl));
+    await openFeat('Main line CH 0-600', [-27.5601, 151.9540]);
+    await p.waitForSelector('.gc-card .in-feat .in-frow');
+    ok(/Main line CH 0-600 – Excavation inspection/.test(await p.textContent('.gc-card .in-feat')) && /Draft · 1 failed/.test(await p.textContent('.gc-card .in-feat')), dev + ': the line’s card lists its inspections with their result');
+    await p.click('.gc-card .in-feat [data-o="0"]'); await p.waitForSelector('.in-fill');
+    ok(/On “Main line CH 0-600”/.test(await p.textContent('#if-loc')), dev + ': Open from the line’s card opens the inspection');
+    await p.click('.in-fill [data-a=no]');
+    // the KMZ pin
+    await openFeat('Valve V12', null);
+    await p.click('.gc-card .in-feat [data-a=fill]'); await p.click('.in-pick .item:has-text("Excavation inspection")'); await p.waitForSelector('.in-fill');
+    await p.click('.in-fill [data-a=draft]');
+    KW = await p.evaluate(() => GC.insp.all().filter(x => x.w.feat).map(x => ({ name: x.w.name, lat: x.w.lat, lon: x.w.lon, feat: x.w.feat })));
+    const kp = KW.find(x => x.feat.k === 'Point');
+    ok(kp && kp.lat === -27.559 && kp.lon === 151.952 && kp.feat.ch == null && kp.name === 'Valve V12 – Excavation inspection', dev + ': an inspection on a KMZ pin goes on the pin: ' + JSON.stringify(kp));
+    // the inspection's card links back to the line
+    await p.evaluate(() => { const x = GC.insp.all().find(x => x.w.feat && x.w.feat.k === 'Line'); GC.inspectWaypoint(x.l, x.w); });
+    ok(/On Main line CH 0-600 · Alignment · 29\d m along it/.test(await p.textContent('.gc-card .in-card')), dev + ': the inspection’s card says what it is on');
+    await grab(p); await p.click('.gc-card .in-card [data-a=pdf]');
+    const kpdf = await saved(p);
+    ok(/\(ATTACHED TO\)/.test(kpdf.text) && /Main line CH 0-600 \\\(Alignment\\\)/.test(kpdf.text) && /29\d m along it/.test(kpdf.text), dev + ': the PDF says what it is attached to');
+    await p.click('.gc-card .in-card [data-a=feat]');
+    await p.waitForFunction(() => /Main line CH 0-600/.test((document.querySelector('.gc-card') || {}).textContent || '') && document.querySelector('.gc-card .in-feat'));
+    ok(true, dev + ': and its link opens the line’s card');
+    await p.evaluate(() => GC.closeInspector());
+    // a drawn marker
+    await p.evaluate(() => { const l = GC.project.layers.find(l => l.kind === 'drawing'); const el = { id: Ink.uid(), type: 'marker', at: [151.9512, -27.5595], symbol: 'pin', title: 'Hydrant H3', created: Date.now() }; l.items.push(el); GC.renderLayer(l); GC.inspectItem(l, el); window.__hyd = el.id; });
+    await p.click('.gc-card .in-feat [data-a=fill]'); await p.click('.in-pick .item:has-text("Excavation inspection")'); await p.waitForSelector('.in-fill');
+    await p.click('.in-fill [data-a=draft]');
+    ok(await p.evaluate(() => GC.insp.all().some(x => x.w.feat && x.w.feat.id === window.__hyd && x.w.lat === -27.5595 && x.w.name === 'Hydrant H3 – Excavation inspection')), dev + ': drawn markers take inspections too');
+    // the register filters by what they are on; the CSV says it
+    await p.click('#btn-insp'); await p.waitForSelector('#in-p');
+    const popts = await p.$$eval('#in-p option', o => o.map(x => x.textContent));
+    ok(popts.length === 4 && popts.includes('On Main line CH 0-600 (Alignment)') && popts.includes('On Hydrant H3 (Annotations)'), dev + ': the register can filter by what inspections are on: ' + popts.join(' | '));
+    await p.selectOption('#in-f', ''); await p.selectOption('#in-s', '');
+    await p.selectOption('#in-p', { label: 'On Main line CH 0-600 (Alignment)' });
+    const rowsTxt = await p.textContent('.in-list');
+    ok((await p.$$('.in-list .in-row')).length === 1 && /on Main line CH 0-600 at 29\d m/.test(rowsTxt), dev + ': filtered to the line: ' + rowsTxt.slice(0, 120));
+    await grab(p); await p.click('.in-out [data-a=csv]');
+    const kcsv = await saved(p);
+    ok(/Main line CH 0-600 – Excavation inspection,Excavation inspection,Main line CH 0-600 \(Alignment\),29\d\.?\d?,/.test(kcsv.utf), dev + ': the CSV says what each inspection is on and how far along');
+    await p.selectOption('#in-p', '');
     await p.evaluate(() => GC.closeModal());
     ok(!errs.length, dev + ': no page errors' + (errs.length ? ': ' + errs.join(' | ') : ''));
     await ctx.close();

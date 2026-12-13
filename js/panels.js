@@ -383,6 +383,8 @@
       (!tpl && rows.length ? (html ? '<details class="gb-more"><summary>Data (' + rows.length + ')</summary>' + table + '</details>' : table) : '') +
       (!html && desc ? '<div class="gb-text' + (rows.length ? ' note' : '') + '">' + linkify(desc) + '</div>' : '') +
       (meta ? '<div class="gc-meta">' + esc(meta) + '</div>' : '');
+    var ib = GC.insp && idx >= 0 && !l.stubOf ? GC.insp.featBlock(l, idx, name, f.geometry, tapped ? ll : null) : null; // inspections on this feature (js/inspect.js)
+    if (ib) body.insertBefore(ib, body.firstChild);
     var tapAt = ll || anchorOf(f) || map.getCenter();
     var row = document.querySelector('#layer-list .layer[data-id="' + l.id + '"] [data-n="p' + idx + '"]');
     Array.prototype.forEach.call(document.querySelectorAll('#layer-list .tn.sel'), function (x) { x.classList.remove('sel'); });
@@ -452,7 +454,9 @@
     if (!l.locked) more.push({ label: 'Delete', danger: true, fn: function () { GC.closeInspector(); GC.editLayer(l.id, function (items) { return items.filter(function (x) { return x.id !== el.id; }); }); GC.toast('Deleted. Undo is available.'); } });
     var first = function (g) { var c = g.coordinates; while (typeof c[0] !== 'number') c = c[0]; return L.latLng(c[1], c[0]); };
     var anchor = at ? L.latLng(at[1], at[0]) : (tapLL || first(target));
-    GC.card.open({ ll: anchor, title: title, sub: l.name + ' · ' + (el.type === 'marker' ? 'marker' : 'drawn ' + el.type), body: rowsHtml(rows), target: target, at: at || [anchor.lng, anchor.lat],
+    var body = rowsHtml(rows), ib = GC.insp && (el.type === 'marker' || el.type === 'stroke' || el.type === 'shape') ? GC.insp.featBlock(l, el.id, title, target || { type: 'Point', coordinates: at }, tapLL) : null;
+    if (ib) { var bd = document.createElement('div'); bd.appendChild(ib); bd.insertAdjacentHTML('beforeend', body); body = bd; }
+    GC.card.open({ ll: anchor, title: title, sub: l.name + ' · ' + (el.type === 'marker' ? 'marker' : 'drawn ' + el.type), body: body, target: target, at: at || [anchor.lng, anchor.lat],
       photos: photos, note: note, more: more, highlight: target && target.type !== 'Point' ? target : null, zoom: target ? GC.card.boundsOf(target) : L.latLngBounds(anchor, anchor) });
   };
   GC.inspectTrack = function (l, t, tapLL) {
