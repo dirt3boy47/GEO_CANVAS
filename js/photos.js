@@ -265,7 +265,7 @@
         (l.forms || []).forEach(function (f) { (f.items || []).forEach(function (it) { add(it.ref); }); }); // forms' reference photos
       }
       else if ((l.kind === 'vector' || l.stubOf === 'vector') && l.featPhotos) Object.keys(l.featPhotos).forEach(function (k) { add(l.featPhotos[k]); });
-      else if (l.kind === 'permits') (l.permits || []).forEach(function (p) { (p.log || []).forEach(function (e) { add(e.photos); }); });
+      else if (l.kind === 'permits') (l.permits || []).forEach(function (p) { (p.log || []).forEach(function (e) { add(e.photos); }); add(p.docs); }); // a permit's attached documents (doc: true) sync and back up like photos
     });
     return ids;
   }
