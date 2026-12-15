@@ -260,8 +260,8 @@ function dxf(E0, N0) {
     await p.click('#modal [data-a=assets]'); await p.waitForSelector('.at-t tbody tr[data-i]');
     const at0 = await p.textContent('#at-n');
     await p.fill('#at-q', 'scv'); const at1 = await p.textContent('#at-n'), atRow = await p.textContent('.at-t tbody tr[data-i]');
-    await p.fill('#at-q', ''); await p.selectOption('#at-type', 'Scour valve'); const at2 = await p.textContent('#at-n');
-    ok(at0 === '2 assets' && at1 === '1 of 2 assets' && /SCV TYPE 1B/.test(atRow) && /Scour valve/.test(atRow) && /CH 0\+050\.0/.test(atRow) && at2 === '1 of 2 assets', dev + ': the asset table lists them with type and chainage, searches and filters by type (' + [at0, at1, at2, atRow].join(' / ') + ')');
+    await p.fill('#at-q', ''); await p.click('.at-t th[data-k="#type"] [data-f]'); await p.uncheck('.at-pop [data-all]'); await p.check('.at-pop [data-v="Scour valve"]'); await p.click('.at-pop [data-o=ok]'); const at2 = await p.textContent('#at-n');
+    ok(/^2 rows/.test(at0) && /^1 of 2 rows/.test(at1) && /SCV TYPE 1B/.test(atRow) && /Scour valve/.test(atRow) && /CH 0\+050\.0/.test(atRow) && /^1 of 2 rows/.test(at2), dev + ': the asset table lists them with type and chainage, searches and filters by type (' + [at0, at1, at2, atRow].join(' / ') + ')');
     await p.click('.at-t tbody tr[data-i]');
     ok(await p.evaluate(() => !document.querySelector('.at')), dev + ': tapping a row closes the table and goes to the asset');
 

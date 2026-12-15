@@ -267,11 +267,12 @@
         // ---- the plan, the assets and anything that did not fit: a last page
         var body = doc.getElementsByTagNameNS(W, 'body')[0], last = kids(body, 'sectPr')[0] || null;
         var addP = function (runs, br) { var pp = doc.createElementNS(W, 'w:p'); if (br) pp.appendChild(frag('<w:br w:type="page"/>')); runs.forEach(function (r) { pp.appendChild(r); }); body.insertBefore(pp, last); };
-        if (ctx.plan || (ctx.assets && ctx.assets.length) || extra.length) {
+        if (ctx.plan || (ctx.assets && ctx.assets.length) || (ctx.docs && ctx.docs.length) || extra.length) {
           addP([textRun('Attachment to Permit to Excavate ' + p.no + (p.title ? ' · ' + p.title : ''), 24, true)], true);
           if (ctx.plan) { var wcm = 17.5, cx = Math.round(wcm * 360000), cy = Math.round(cx * ctx.plan.h / ctx.plan.w); addP([image(ctx.plan.bytes, ctx.plan.w, ctx.plan.h, cx, cy, 'jpeg')]); }
           if (ctx.plan && ctx.plan.note) addP([textRun(ctx.plan.note, 14)]);
           if (ctx.assets && ctx.assets.length) { addP([textRun('Assets in and near the area (' + ctx.assets.length + ')', 18, true)]); ctx.assets.forEach(function (t) { addP([textRun(t, 15)]); }); }
+          if (ctx.docs && ctx.docs.length) { addP([textRun('Attached documents (' + ctx.docs.length + ')', 18, true)]); ctx.docs.forEach(function (t) { addP([textRun(t, 15)]); }); }
           if (extra.length) { addP([textRun('Continued from the form', 18, true)]); extra.forEach(function (t) { addP([textRun(t, 15)]); }); }
         }
         var ser = new XMLSerializer();

@@ -379,6 +379,23 @@
       '<sheetData>' + out.join('') + '</sheetData>' + (sh.rows.length ? '<autoFilter ref="A' + hr + ':' + lastCol + last + '"/>' : '') + cf +
       '<pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>';
   }
+  /** An .xlsx workbook (a Blob) from sheets as sheetXml takes them; also used by the asset table (js/assets.js). */
+  function book(sheets) {
+    var z = new global.JSZip();
+    z.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+      sheets.map(function (s, i) { return '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'; }).join('') + '</Types>');
+    z.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+    z.file('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      sheets.map(function (s, i) { return '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>'; }).join('') +
+      '<Relationship Id="rId' + (sheets.length + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+    z.file('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="0"/></bookViews><sheets>' +
+      sheets.map(function (s, i) { return '<sheet name="' + xesc(s.name) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>'; }).join('') + '</sheets><definedNames>' +
+      sheets.map(function (s, i) { if (!s.rows.length) return ''; var hr = (s.pre || []).length + 1; return '<definedName name="_xlnm._FilterDatabase" localSheetId="' + i + '" hidden="1">\'' + xesc(s.name.replace(/'/g, "''")) + '\'!$A$' + hr + ':$' + colName(s.cols.length - 1) + '$' + (hr + s.rows.length) + '</definedName>'; }).join('') + '</definedNames></workbook>');
+    z.file('xl/styles.xml', STYLES);
+    sheets.forEach(function (s, i) { z.file('xl/worksheets/sheet' + (i + 1) + '.xml', sheetXml(s)); });
+    return z.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  }
   function sheetName(s, used) {
     var b = String(s).replace(/[\[\]:*?\/\\]+/g, ' ').replace(/^'+|'+$/g, '').trim().slice(0, 31) || 'Sheet', n = b, k = 2;
     while (used[n.toLowerCase()]) { var suf = ' (' + k++ + ')'; n = b.slice(0, 31 - suf.length) + suf; }
@@ -480,26 +497,13 @@
     sheets.push({ name: sheetName('Failed items', used), freeze: 1, pre: [{ ht: 24, cells: [{ v: 'Failed items (' + fails.length + ')', s: ST.title }] }, { cells: [] }],
       cols: [{ h: 'Inspection', w: 28 }, { h: 'Attached to', w: 24 }, { h: 'Form', w: 24 }, { h: 'Date', w: 17 }, { h: 'Inspector', w: 18 }, { h: 'Question', w: 40 }, { h: 'Answer', w: 16 }, { h: 'Fails if', w: 22 }, { h: 'Comment', w: 50 }, { h: 'Photos', w: 8 }],
       rows: fails, cf: [{ col: 6, rules: [{ f: 'LEN({c})>0', dx: DX.red }] }] });
-    // the package
-    var z = new global.JSZip();
-    z.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
-      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
-      sheets.map(function (s, i) { return '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'; }).join('') + '</Types>');
-    z.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
-    z.file('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-      sheets.map(function (s, i) { return '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>'; }).join('') +
-      '<Relationship Id="rId' + (sheets.length + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
-    z.file('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="0"/></bookViews><sheets>' +
-      sheets.map(function (s, i) { return '<sheet name="' + xesc(s.name) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>'; }).join('') + '</sheets><definedNames>' +
-      sheets.map(function (s, i) { if (!s.rows.length) return ''; var hr = (s.pre || []).length + 1; return '<definedName name="_xlnm._FilterDatabase" localSheetId="' + i + '" hidden="1">\'' + xesc(s.name.replace(/'/g, "''")) + '\'!$A$' + hr + ':$' + colName(s.cols.length - 1) + '$' + (hr + s.rows.length) + '</definedName>'; }).join('') + '</definedNames></workbook>');
-    z.file('xl/styles.xml', STYLES);
-    sheets.forEach(function (s, i) { z.file('xl/worksheets/sheet' + (i + 1) + '.xml', sheetXml(s)); });
-    return z.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }).then(function (b) {
+    return book(sheets).then(function (b) {
       var x0 = rows[0].w.insp, one = order.length === 1;
       GC.saveBlob(b, ((one ? x0.fn : 'Inspections') + ' ' + lib.day(made)).replace(/[\\/:*?"<>|]+/g, ' ') + '.xlsx');
     });
   }
 
+  GC.xlsxBook = { book: book, sheetName: sheetName, serial: serial, ST: ST };
   GC.inspReport = { report: report, pdf: pdf, xlsx: xlsx, _: { rr: rr, pill: pill, kindOf: kindOf, cfRules: cfRules } };
   GC.insp.pdf = pdf;
   GC.insp.report = report;

@@ -67,6 +67,29 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     ok(badges.some(t => /Gas mains/.test(t) && /ptag stop/.test(t) && /stops within 10 m/.test(t) && /⚡10m/.test(t)) && badges.some(t => /Water mains/.test(t) && /ptag warn/.test(t) && /warns within 5 m/.test(t)), dev + ': the layer list shows a badge on tagged layers, with distance and level (' + badges.filter(t => /ptag/.test(t)).join(' ; ') + ')');
     ok(await p.evaluate(() => { const l = GC.layerById('gas1'); return l.permitDist === 10 && l.permitLevel === 'stop'; }), dev + ': the distance and level are kept on the layer');
 
+    // habitat / cultural heritage: a warning (never a stop) when a permit area overlaps it, or within a distance if set
+    await p.evaluate(c => {
+      const m = 1 / 110574, kx = 1 / (111320 * Math.cos(c[0] * Math.PI / 180)), n = c[0] + 200 * m, sq = (e0, n0, e1, n1) => [[[c[1] + e0 * kx, n + n0 * m], [c[1] + e1 * kx, n + n0 * m], [c[1] + e1 * kx, n + n1 * m], [c[1] + e0 * kx, n + n1 * m], [c[1] + e0 * kx, n + n0 * m]]];
+      const l = { id: 'hab1', name: 'Koala_Habitat_20260129', kind: 'vector', visible: true, opacity: 1, locked: false, style: {}, geojson: { type: 'FeatureCollection', features: [
+        { type: 'Feature', properties: { name: 'Koala habitat A' }, geometry: { type: 'Polygon', coordinates: sq(-20, -20, 0, 20) } },
+        { type: 'Feature', properties: { name: 'Scar tree site' }, geometry: { type: 'Polygon', coordinates: sq(18, -5, 25, 5) } }] } };
+      GC.insertLayer(l); GC.renderLayer(l); GC.applyLayerState(); GC.refreshLayers(); GC.layerOptions(l);
+    }, C);
+    const hab = () => p.evaluate(c => { const m = 1 / 110574, kx = 1 / (111320 * Math.cos(c[0] * Math.PI / 180)), n = c[0] + 200 * m, w = c[1] - 5 * kx, e = c[1] + 10 * kx;
+      return GC.permits.clashes({ id: 'hp', type: 'dig', area: { type: 'Polygon', coordinates: [[[w, n - 5 * m], [e, n - 5 * m], [e, n + 5 * m], [w, n + 5 * m], [w, n - 5 * m]]] }, from: Date.now(), to: Date.now() + 864e5, f: { byda: '1', b: [] } })
+        .filter(x => x.kind === 'habitat').map(x => x.lvl + ':' + x.t + ':' + x.d); }, C);
+    ok(/Habitat \/ cultural heritage: warn/.test(await p.textContent('#lo-ptag')), dev + ': Use in permit checks offers Habitat / cultural heritage');
+    await p.selectOption('#lo-ptag', 'habitat');
+    ok(await p.isVisible('#lo-pdist') && (await p.inputValue('#lo-pdist')) === '0' && await p.isHidden('#lo-plvlw') && /Warn within \(m, 0 = only when it overlaps\)/.test(await p.textContent('#lo-pmore')), dev + ': habitat: a distance (0 = only when it overlaps) and no stop option');
+    let hc = await hab();
+    ok(hc.length === 1 && /^warn:Koala habitat A \(Koala_Habitat_20260129\):the permit area overlaps it/.test(hc[0]), dev + ': a permit overlapping the habitat is a warning, not a stop (' + hc.join(' ; ') + ')');
+    await p.fill('#lo-pdist', '10'); await p.dispatchEvent('#lo-pdist', 'change');
+    hc = await hab();
+    ok(hc.length === 2 && hc.every(x => /^warn:/.test(x)) && hc.some(x => /Scar tree site.*:8 m from the area/.test(x)), dev + ': within 10 m the heritage site 8 m away warns too (' + hc.join(' ; ') + ')');
+    await p.click('#modal [data-a=done]');
+    ok(await p.evaluate(() => { const b = [...document.querySelectorAll('.lname .ptag.habitat')]; return b.length === 1 && /🌿10m/.test(b[0].textContent) && /habitat \/ cultural heritage, warns within 10 m/.test(b[0].title); }), dev + ': its badge in the layer list is 🌿 with the distance');
+    await p.evaluate(() => { GC.removeLayer('hab1'); GC.refreshLayers(); });
+
     // the assets in and near a permit area: name, type from its code, chainage along the design line, service
     const assetList = await p.evaluate(c => {
       const lon = c[1], lat = c[0] + 100 / 110574, kx = 1 / (111320 * Math.cos(c[0] * Math.PI / 180)), m = 1 / 110574;
@@ -93,6 +116,8 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     await p.click('.toast .toast-act');
     await p.waitForSelector('#modal .ptag-layer');
     ok(/Heritage areas/.test(await p.textContent('#modal .ptag-layer')), dev + ': it lists the imported layer with the permit check choices');
+    await p.selectOption('#modal [id$=-ptag]', 'habitat');
+    ok(await p.isVisible('#modal [id$=-pdist]') && (await p.inputValue('#modal [id$=-pdist]')) === '0' && await p.isHidden('#modal [id$=-plvlw]'), dev + ': the import dialog offers Habitat / cultural heritage too, warning only');
     await p.selectOption('#modal [id$=-ptag]', 'nogo'); await p.click('#modal [data-a=ok]');
     ok(await p.evaluate(() => GC.project.layers.find(l => l.name === 'Heritage areas').permitTag === 'nogo'), dev + ': and tags it as a no-go zone');
     await p.evaluate(() => { GC.removeLayer('gas1'); GC.removeLayer(GC.project.layers.find(l => l.name === 'Heritage areas').id); GC.refreshLayers(); GC.map.setView([-27.5598, 151.9507], 18, { animate: false }); });

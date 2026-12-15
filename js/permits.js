@@ -61,7 +61,7 @@
   };
   var LIVE = { raised: 1, approved: 1, active: 1, soon: 1, recheck: 1, suspended: 1, nogo: 1 };
   var LIFE = { raise: 'raised', approve: 'approved', reject: 'rejected', issue: 'active', resume: 'active', suspend: 'suspended', close: 'closed', cancel: 'cancelled' };
-  var ACT = { raise: 'Raised', edit: 'Changed', approve: 'Approved', reject: 'Rejected', issue: 'Issued', signon: 'Signed on', signoff: 'Signed off', revalidate: 'Daily re-check', extend: 'Revalidated (Part G)', transfer: 'Transferred (Part H)', suspend: 'Suspended', resume: 'Resumed', close: 'Closed out', cancel: 'Cancelled', note: 'Note' };
+  var ACT = { raise: 'Raised', edit: 'Changed', approve: 'Approved', reject: 'Rejected', issue: 'Issued', signon: 'Signed on', signoff: 'Signed off', revalidate: 'Daily re-check', extend: 'Revalidated (Part G)', transfer: 'Transferred (Part H)', attach: 'Documents attached', detach: 'Document removed', suspend: 'Suspended', resume: 'Resumed', close: 'Closed out', cancel: 'Cancelled', note: 'Note' };
 
   // ---------- status ----------
   function sorted(p) { return (p.log || []).slice().sort(function (a, b) { return (a.t - b.t) || (a.id < b.id ? -1 : 1); }); }
@@ -279,7 +279,7 @@
     var k = kOf(p), bb = bbox(R), refs = null, code = gridCode(ring(p)[0][0]), grid = {};
     var gridOf = function (ref) { if (!grid[ref.i]) grid[ref.i] = toGrid(code, ref.ll); return grid[ref.i]; };
     GC.project.layers.forEach(function (l) {
-      if (!l.visible || !taggable(l) || l.permitTag === 'nogo') return;
+      if (!l.visible || !taggable(l) || l.permitTag === 'nogo' || l.permitTag === 'habitat') return;
       var lim = (l.permitTag === 'services' ? tagDist(l) : BUFFER) / k, near = [bb[0] - lim, bb[1] - lim, bb[2] + lim, bb[3] + lim], shapes;
       try { shapes = shapesOf(l, near); } catch (e) { return; }
       shapes.forEach(function (sh) {
@@ -371,15 +371,16 @@
       else if (p.type !== 'nogo' && timesOverlap(p, q)) out.push({ lvl: 'warn', kind: 'permit', t: TYPES[q.type].s + ' permit ' + q.no + (q.title ? ': ' + q.title : ''), d: s.n + ' · ' + span(q) + ' · same ground, same dates', ref: q.id });
     });
     GC.project.layers.forEach(function (l) {
-      if (!l.permitTag || (l.permitTag === 'services' && p.type === 'nogo')) return;
-      if (l.kind === 'stub') { out.push({ lvl: 'warn', kind: l.permitTag === 'nogo' ? 'nogo' : 'service', t: l.name + ' is not on this device', d: 'it is on the team shelf: switch it on (Layers › Team shelf) to check this permit against it' }); return; }
-      var hits = {}, lim = l.permitTag === 'services' ? tagDist(l) / k : 0, nearL = [bb[0] - lim, bb[1] - lim, bb[2] + lim, bb[3] + lim];
+      if (!l.permitTag || (l.permitTag !== 'nogo' && p.type === 'nogo')) return;
+      if (l.kind === 'stub') { out.push({ lvl: 'warn', kind: l.permitTag === 'nogo' ? 'nogo' : l.permitTag === 'habitat' ? 'habitat' : 'service', t: l.name + ' is not on this device', d: 'it is on the team shelf: switch it on (Layers › Team shelf) to check this permit against it' }); return; }
+      var hits = {}, lim = l.permitTag === 'services' || l.permitTag === 'habitat' ? tagDist(l) / k : 0, nearL = [bb[0] - lim, bb[1] - lim, bb[2] + lim, bb[3] + lim];
       try {
         shapesOf(l, nearL).forEach(function (sh) { var d = distTo(sh, R); if (d <= lim && (hits[sh.name] == null || d < hits[sh.name])) hits[sh.name] = d; });
       } catch (e) { return; }
       Object.keys(hits).slice(0, 25).forEach(function (nm) {
         var m = hits[nm] * k;
         if (l.permitTag === 'services') out.push({ lvl: l.permitLevel === 'stop' ? 'stop' : 'warn', kind: 'service', t: nm + (nm !== l.name ? ' (' + l.name + ')' : ''), d: (m < 0.05 ? 'runs through the area' : (Math.round(m * 10) / 10) + ' m from the area') + (l.permitLevel === 'stop' ? ' (layer set to stop permits)' : '') });
+        else if (l.permitTag === 'habitat') out.push({ lvl: 'warn', kind: 'habitat', t: nm + (nm !== l.name ? ' (' + l.name + ')' : ''), d: (m < 0.05 ? 'the permit area overlaps it' : (Math.round(m * 10) / 10) + ' m from the area') + ' · habitat / cultural heritage: check with the environment team before work' });
         else out.push({ lvl: 'stop', kind: 'nogo', t: nm + (nm !== l.name ? ' (' + l.name + ')' : ''), d: 'no-go area (layer tagged No-go zone)' });
       });
     });
@@ -391,32 +392,36 @@
     if (p.type === 'dig' && !(p.f && p.f.byda)) out.push({ lvl: 'warn', kind: 'byda', t: 'No Before You Dig job number', d: 'lodge an enquiry before digging' });
     return out.sort(function (a, b) { return (a.lvl === 'stop' ? 0 : 1) - (b.lvl === 'stop' ? 0 : 1); });
   }
-  var KIND_ICON = { nogo: '⛔', permit: '▦', service: '⚡', byda: '📄', check: '✗' };
+  var KIND_ICON = { nogo: '⛔', permit: '▦', service: '⚡', habitat: '🌿', byda: '📄', check: '✗' };
 
   // ---------- layers used in permit checks: a layer's options, the import report and the layer list's badge ----------
-  // l.permitTag: 'services' (lines and points near a permit area are clashes) or 'nogo' (areas a permit may not overlap);
-  // for services, l.permitDist (metres, default 5) and l.permitLevel ('warn', the default, or 'stop').
+  // l.permitTag: 'services' (lines and points near a permit area are clashes), 'habitat' (habitat or cultural heritage:
+  // areas a permit overlaps or comes near are a warning, never a stop) or 'nogo' (areas a permit may not overlap);
+  // l.permitDist (metres; default 5 for services, 0 for habitat: overlapping only) and, for services, l.permitLevel ('warn', the default, or 'stop').
   var TAGGABLE = /^(vector|drawing|cad|libmap|track|waypoints)$/;
   function taggable(l) { return !!l && TAGGABLE.test(l.kind); }
-  function tagDist(l) { var d = +l.permitDist; return l.permitDist != null && isFinite(d) && d >= 0 ? d : BUFFER; }
+  function distDefault(t) { return t === 'habitat' ? 0 : BUFFER; }
+  function tagDist(l) { var d = +l.permitDist; return l.permitDist != null && isFinite(d) && d >= 0 ? d : distDefault(l.permitTag); }
   function fmtM(m) { return (Math.round(m * 10) / 10) + ' m'; }
   /** {icon, cls, text} describing how permits use the layer, or null. */
   function tagInfo(l) {
     if (!l || !l.permitTag) return null;
     if (l.permitTag === 'nogo') return { icon: '⛔', cls: 'nogo', text: 'Permit checks: no-go zones (stops permits that overlap)' };
+    if (l.permitTag === 'habitat') { var dh = tagDist(l); return { icon: '🌿', cls: 'habitat', text: 'Permit checks: habitat / cultural heritage, warns ' + (dh ? 'within ' + fmtM(dh) : 'when a permit area overlaps it') }; }
     var st = l.permitLevel === 'stop', d = tagDist(l);
     return { icon: '⚡', cls: st ? 'stop' : 'warn', text: 'Permit checks: underground services, ' + (st ? 'stops' : 'warns') + ' ' + (d ? 'within ' + fmtM(d) : 'when it runs through the area') };
   }
-  function tagBadge(l) { var t = tagInfo(l); return t ? '<span class="ptag ' + t.cls + '" title="' + esc(t.text) + '" aria-label="' + esc(t.text) + '">' + t.icon + (t.cls === 'nogo' ? '' : '<small>' + esc(fmtM(tagDist(l)).replace(' ', '')) + '</small>') + '</span>' : ''; }
+  function tagBadge(l) { var t = tagInfo(l); return t ? '<span class="ptag ' + t.cls + '" title="' + esc(t.text) + '" aria-label="' + esc(t.text) + '">' + t.icon + (t.cls === 'nogo' || (t.cls === 'habitat' && !tagDist(l)) ? '' : '<small>' + esc(fmtM(tagDist(l)).replace(' ', '')) + '</small>') + '</span>' : ''; }
   /** The fields for one layer; ids start with pre. */
   function tagFields(l, pre) {
     var t = l.permitTag || '', d = tagDist(l), lv = l.permitLevel === 'stop' ? 'stop' : 'warn';
     return '<label class="field">Use in permit checks<select id="' + pre + '-ptag"><option value="">No</option>' +
       '<option value="services"' + (t === 'services' ? ' selected' : '') + '>Underground services: lines and points near a permit area</option>' +
+      '<option value="habitat"' + (t === 'habitat' ? ' selected' : '') + '>Habitat / cultural heritage: warn when a permit area overlaps or comes near</option>' +
       '<option value="nogo"' + (t === 'nogo' ? ' selected' : '') + '>No-go zones: stop permits that overlap its areas</option></select></label>' +
-      '<div class="ptag-more" id="' + pre + '-pmore"' + (t === 'services' ? '' : ' hidden') + '>' +
-      '<label class="field">Clash within (m)<input type="number" id="' + pre + '-pdist" min="0" max="200" step="0.5" inputmode="decimal" value="' + d + '"></label>' +
-      '<label class="field">When a permit is that close<select id="' + pre + '-plvl">' +
+      '<div class="ptag-more" id="' + pre + '-pmore"' + (t === 'services' || t === 'habitat' ? '' : ' hidden') + '>' +
+      '<label class="field">' + (t === 'habitat' ? 'Warn within (m, 0 = only when it overlaps)' : 'Clash within (m)') + '<input type="number" id="' + pre + '-pdist" min="0" max="200" step="0.5" inputmode="decimal" value="' + d + '"></label>' +
+      '<label class="field" id="' + pre + '-plvlw"' + (t === 'habitat' ? ' hidden' : '') + '>When a permit is that close<select id="' + pre + '-plvl">' +
       '<option value="warn"' + (lv === 'warn' ? ' selected' : '') + '>Warn: a clash to review before approving</option>' +
       '<option value="stop"' + (lv === 'stop' ? ' selected' : '') + '>Stop: shown in red as a stop, like a no-go zone</option></select></label></div>';
   }
@@ -425,22 +430,30 @@
     var g = function (x) { return root.querySelector('#' + pre + '-' + x); };
     if (!g('ptag')) return false;
     var before = JSON.stringify([l.permitTag, l.permitDist, l.permitLevel]), t = g('ptag').value;
-    g('pmore').hidden = t !== 'services';
+    tagShow(root, pre, t);
     if (t) l.permitTag = t; else delete l.permitTag;
-    if (t === 'services') {
+    if (t === 'services' || t === 'habitat') {
       var d = parseFloat(g('pdist').value);
-      if (isFinite(d) && d >= 0) { d = Math.min(200, d); if (d === BUFFER) delete l.permitDist; else l.permitDist = d; }
-      if (g('plvl').value === 'stop') l.permitLevel = 'stop'; else delete l.permitLevel;
+      if (isFinite(d) && d >= 0) { d = Math.min(200, d); if (d === distDefault(t)) delete l.permitDist; else l.permitDist = d; }
+      if (t === 'services' && g('plvl').value === 'stop') l.permitLevel = 'stop'; else delete l.permitLevel;
     } else { delete l.permitDist; delete l.permitLevel; }
     var changed = JSON.stringify([l.permitTag, l.permitDist, l.permitLevel]) !== before;
     if (changed) GC.markDirty(l.id);
     return changed;
+  }
+  /** Shows the distance (services, habitat) and the clash level (services only) for the kind chosen. */
+  function tagShow(root, pre, t) {
+    var g = function (x) { return root.querySelector('#' + pre + '-' + x); };
+    if (g('pmore')) g('pmore').hidden = !(t === 'services' || t === 'habitat');
+    if (g('plvlw')) g('plvlw').hidden = t !== 'services';
+    var lab = g('pdist') && g('pdist').parentNode.firstChild; if (lab && lab.nodeType === 3) lab.nodeValue = t === 'habitat' ? 'Warn within (m, 0 = only when it overlaps)' : 'Clash within (m)';
   }
   /** Updates the layer as its fields change (layer options). */
   function tagBind(root, pre, l) {
     ['ptag', 'pdist', 'plvl'].forEach(function (x) {
       var e = root.querySelector('#' + pre + '-' + x); if (!e) return;
       e.addEventListener('change', function () {
+        if (x === 'ptag' && root.querySelector('#' + pre + '-pdist')) root.querySelector('#' + pre + '-pdist').value = distDefault(e.value); // a new kind starts from its own default distance
         if (!tagRead(root, pre, l)) return;
         var t = tagInfo(l); GC.toast(t ? '“' + l.name + '”: ' + t.text.replace(/^Permit checks: /, '') + '. Every permit is checked against it.' : '“' + l.name + '” is no longer used in permit checks.', null, 5000);
         GC.refreshLayers();
@@ -450,10 +463,10 @@
   /** After an import: choose, for each new layer, whether permits are checked against it. */
   function tagDialog(layers) {
     layers = (layers || []).filter(taggable); if (!layers.length) return;
-    GC.modal('<h2>Use in permit checks</h2><p class="sub">Permits are checked against layers marked here: ⚡ underground services warn (or stop) when a permit area comes within the distance you set; ⛔ no-go zones stop any permit that overlaps them. You can change this later in the layer’s options (⋯).</p>' +
+    GC.modal('<h2>Use in permit checks</h2><p class="sub">Permits are checked against layers marked here: ⚡ underground services warn (or stop) when a permit area comes within the distance you set; 🌿 habitat and cultural heritage areas warn when a permit area overlaps them or comes within the distance you set; ⛔ no-go zones stop any permit that overlaps them. You can change this later in the layer’s options (⋯).</p>' +
       layers.map(function (l, i) { return '<div class="ptag-layer"><b>' + esc(l.name) + '</b>' + tagFields(l, 'ptd' + i) + '</div>'; }).join('') +
       '<div class="actions"><button class="btn" data-a="no">Not now</button><button class="btn primary" data-a="ok">Done</button></div>', function (el, close) {
-      layers.forEach(function (l, i) { var t = el.querySelector('#ptd' + i + '-ptag'); if (t) t.onchange = function () { el.querySelector('#ptd' + i + '-pmore').hidden = t.value !== 'services'; }; });
+      layers.forEach(function (l, i) { var t = el.querySelector('#ptd' + i + '-ptag'), last = l.permitTag || ''; if (t) t.onchange = function () { tagShow(el, 'ptd' + i, t.value); if ((t.value === 'services' || t.value === 'habitat') && t.value !== last) el.querySelector('#ptd' + i + '-pdist').value = distDefault(t.value); last = t.value; }; });
       el.querySelector('[data-a=no]').onclick = close;
       el.querySelector('[data-a=ok]').onclick = function () {
         var n = 0; layers.forEach(function (l, i) { tagRead(el, 'ptd' + i, l); if (l.permitTag) n++; });
@@ -463,9 +476,9 @@
     });
   }
   function clashHtml(list, empty) {
-    if (!list.length) return '<div class="pm-ok">✓ ' + esc(empty || 'No clashes with other permits, tagged services or no-go zones.') + '</div>';
+    if (!list.length) return '<div class="pm-ok">✓ ' + esc(empty || 'No clashes with other permits, tagged services, habitat / heritage areas or no-go zones.') + '</div>';
     return '<ul class="pm-clash">' + list.map(function (c) { return '<li class="' + c.lvl + '"' + (c.ref ? ' data-ref="' + esc(c.ref) + '"' : '') + '><span>' + (KIND_ICON[c.kind] || '•') + '</span><div><b>' + esc(c.t) + '</b><small>' + esc(c.d || '') + '</small></div></li>'; }).join('') + '</ul>' +
-      (layersTagged() ? '' : '<p class="hint">Tip: tag your services and no-go layers (layer options › Use in permit checks) so permits are checked against them.</p>');
+      (layersTagged() ? '' : '<p class="hint">Tip: tag your services, habitat / heritage and no-go layers (layer options › Use in permit checks) so permits are checked against them.</p>');
   }
   function layersTagged() { return GC.project.layers.some(function (l) { return !!l.permitTag; }); }
 
@@ -788,6 +801,8 @@
       '<p class="pm-title">' + esc(p.title || T.n) + '</p>' +
       (ro ? '<p class="hint">This permits layer is locked: unlock it in Layers to change permits.</p>' : '<div class="pm-acts">' + acts.map(function (a) { return '<button class="btn ' + a[2] + '" data-act="' + a[0] + '">' + esc(a[1]) + '</button>'; }).join('') + '</div>' + (GC.advanced() ? '' : '<p class="hint">Approving, issuing, suspending and closing permits are in Advanced mode (Settings).</p>')) +
       (s.stage === 'raised' && approveBlock(p) ? '<p class="hint">' + esc(approveBlock(p)) + '</p>' : '') +
+      nextHtml(p, acts, ro) + (p.type === 'dig' && global.PTE ? partsHtml(p, acts, ro) : '') +
+      docsHtml(p, ro) +
       (s.done ? '' : '<h3>Clash check</h3>' + clashHtml(cl)) +
       (function () { var as = assets(p); return '<h3>Assets in and near the area' + (as.length ? ' (' + as.length + ')' : '') + '</h3>' + assetsHtml(as); })() +
       '<h3>Details</h3><table class="gb-data pm-rows">' + rows(p).map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>' +
@@ -812,7 +827,106 @@
       if (q('[data-a=docx]')) q('[data-a=docx]').onclick = function () { docx(p.id); };
       [].forEach.call(el.querySelectorAll('.pm-clash [data-ref]'), function (li) { li.onclick = function () { sheet(li.getAttribute('data-ref')); }; });
       [].forEach.call(el.querySelectorAll('[data-act]'), function (b) { b.onclick = function () { act(b.getAttribute('data-act'), p.id); }; });
+      bindDocs(el, p.id);
     }, function () { $('modal').classList.remove('wide'); });
+  }
+
+  // ---------- what happens next, and (Permit to Excavate) each Part with who signed it ----------
+  /** The next step of a permit: who does what, and the button for it when this person can do it now. */
+  function nextOf(p) {
+    var s = status(p), st = s.stage, dig = p.type === 'dig', P = function (x) { return dig ? ' (' + x + ')' : ''; };
+    if (st === 'raised') return { a: 'approve', t: 'Waiting for the Permit Issuer to approve' + P('Part C'), d: dig ? 'The issuer reviews the clash check and Part B, ticks the six confirmations and signs.' : 'A team admin or the owner reviews the clash check and approves.' };
+    if (st === 'rejected') return { t: 'Rejected', d: 'Change it and submit again, or cancel it.' };
+    if (st === 'approved') return s.k === 'expired' ? { t: 'Expired before it was issued', d: 'Raise a new permit.' } : { a: 'issue', t: 'Approved: issue it on site' + P('Part D'), d: dig ? 'The Permit Acceptor reads Part D, accepts the conditions and signs.' : 'Walk the area with the crew; the receiver signs.' };
+    if (st === 'suspended') return { a: 'resume', t: 'Suspended', d: 'Re-check the area before work restarts.' };
+    if (st === 'closed') return { t: 'Closed', d: dig ? 'Parts E and F are signed.' : 'Handed back.' };
+    if (st === 'cancelled') return { t: 'Cancelled', d: '' };
+    if (s.k === 'expired') return dig ? { a: 'extend', t: 'Expired ' + fmtDay(p.to) + ': revalidate or close out', d: 'Revalidate for 7 more days (Part G, up to 28 days from issue), or close out (Parts E and F).' } : { a: 'close', t: 'Expired: close it out', d: '' };
+    if (s.k === 'recheck') return { a: 'revalidate', t: dig ? 'Daily excavation inspection due today (Part J)' : 'Daily re-check due today', d: dig ? 'A competent person checks the nine criteria and signs before work starts.' : 'Check the conditions still hold before work starts.' };
+    if (s.k === 'soon') return { a: dig ? 'extend' : 'close', t: 'Expires ' + fmtDay(p.to), d: dig ? 'Revalidate (Part G) to keep working, or close out when finished.' : 'Close it out when finished.' };
+    return { a: 'signon', t: 'Active until ' + fmtDay(p.to), d: dig ? 'Workers sign on (Part I). Daily inspection each day (Part J); close out (Parts E and F) when finished.' : 'Crew sign on before working.' };
+  }
+  function nextHtml(p, acts, ro) {
+    var n = nextOf(p), can = !ro && n.a && acts.some(function (a) { return a[0] === n.a; });
+    return '<div class="pm-next' + (can ? ' go' : '') + '"><div><b>' + esc(n.t) + '</b>' + (n.d ? '<small>' + esc(n.d) + '</small>' : '') + '</div>' +
+      (can ? '<button class="btn primary" data-act="' + n.a + '">' + esc((acts.filter(function (a) { return a[0] === n.a; })[0] || [])[1] || 'Next') + '</button>' : '') + '</div>';
+  }
+  /** The Permit to Excavate's Parts: done (who signed, when) or still to sign, each with its button when it can be signed now. */
+  function partsHtml(p, acts, ro) {
+    var R = PTE.record(p), raised = first(p, 'raise'), can = function (a) { return !ro && acts.some(function (x) { return x[0] === a; }); };
+    var who = function (e) { return e ? (e.name || e.by || '') + ' · ' + PTE.dmy(e.t) : ''; };
+    var parts = [
+      ['A–B', 'Permit details and pre-excavation checks', 'Permit Requester', raised, null],
+      ['C', 'Permit issue', 'Permit Issuer', R.approve, 'approve'],
+      ['D', 'Permit acceptance', 'Permit Acceptor', R.issue, 'issue'],
+      ['I', 'Workers signed on', R.crew.length + ' worker' + (R.crew.length === 1 ? '' : 's'), R.crew.length ? R.crew[R.crew.length - 1] : null, 'signon', true],
+      ['J', 'Daily excavation inspection', R.daily.length + ' inspection' + (R.daily.length === 1 ? '' : 's'), R.daily.length ? R.daily[R.daily.length - 1] : null, 'revalidate', true],
+      ['G', 'Revalidation', R.extend.length + ' of 3', R.extend.length ? R.extend[R.extend.length - 1] : null, 'extend', true],
+      ['H', 'Transfer', R.transfer.length ? R.transfer.length + ' transfer' + (R.transfer.length === 1 ? '' : 's') : 'only if needed', R.transfer.length ? R.transfer[R.transfer.length - 1] : null, 'transfer', true],
+      ['E', 'Cancellation (acceptor)', 'Permit Acceptor', R.closeA, 'close'],
+      ['F', 'Cancellation (issuer)', 'Permit Issuer', R.closeI ? { name: R.closeI.name, t: R.closeA.t } : null, R.closeA ? null : 'close']];
+    return '<h3>Permit to Excavate · Parts</h3><div class="pm-parts">' + parts.map(function (x) {
+      var done = !!x[3], again = x[5], b = x[4] && can(x[4]) && (!done || again);
+      return '<div class="pm-part-row' + (done ? ' done' : '') + '"><span class="pm-pt">' + x[0] + '</span><div class="grow"><b>' + esc(x[1]) + '</b><small>' + esc(done ? (again ? x[2] + ' · last: ' : '') + who(x[3]) : x[2] + ' · to sign') + '</small></div>' +
+        (done && !again ? '<span class="pm-ok-tick" aria-label="Signed">✓</span>' : '') + (b ? '<button class="btn' + (done ? '' : ' primary') + '" data-act="' + x[4] + '">' + (done ? 'Again' : 'Sign') + '</button>' : '') + '</div>';
+    }).join('') + '</div>';
+  }
+
+  // ---------- documents attached to a permit (SWMS, Before You Dig plans and drawings, other permits) ----------
+  // Kept like photos (IndexedDB "_photos", synced to the team cloud and backed up with the project); the permit keeps
+  // small references: docs: [{ id, name, cat, type, size, t, by, doc: true }].
+  var DOC_CATS = [['swms', 'SWMS / Work Pack'], ['byd', 'Before You Dig plans and drawings'], ['permit', 'Other permits and reports (isolation, confined space, engineer’s report)']];
+  var DOC_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.dwg,.dxf,image/*,application/pdf';
+  function catName(c) { return (DOC_CATS.filter(function (x) { return x[0] === c; })[0] || [0, 'Other'])[1]; }
+  function fmtSize(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+  function docsHtml(p, ro) {
+    var docs = p.docs || [], st = stage(p), edit = !ro && GC.advanced() && st !== 'closed' && st !== 'cancelled';
+    return '<h3>Attached documents' + (docs.length ? ' (' + docs.length + ')' : '') + '</h3>' +
+      (docs.length ? DOC_CATS.concat([['', 'Other']]).map(function (c) {
+        var ds = docs.filter(function (d) { return (d.cat || '') === c[0] || (!c[0] && !DOC_CATS.some(function (x) { return x[0] === d.cat; })); });
+        return ds.length ? '<div class="pm-docs"><small>' + esc(c[1]) + '</small>' + ds.map(function (d) {
+          return '<div class="pm-doc"><span class="pm-doc-ic">' + (/pdf/i.test(d.type || d.name) ? 'PDF' : /word|docx?$/i.test(d.type + ' ' + d.name) ? 'DOC' : /sheet|xlsx?$/i.test(d.type + ' ' + d.name) ? 'XLS' : /image/.test(d.type) ? 'IMG' : 'FILE') + '</span>' +
+            '<div class="grow"><b>' + esc(d.name) + '</b><small>' + esc(fmtSize(d.size || 0) + ' · ' + (d.by || '') + ' · ' + fmtDay(d.t)) + '</small></div>' +
+            '<button class="btn" data-doc="open" data-id="' + esc(d.id) + '">Open</button>' + (edit ? '<button class="btn" data-doc="del" data-id="' + esc(d.id) + '" aria-label="Remove ' + esc(d.name) + '">✕</button>' : '') + '</div>';
+        }).join('') + '</div>' : '';
+      }).join('') + '<button class="btn" data-doc="zip">Download all (ZIP)</button>' : '<p class="hint">None yet.' + (edit ? ' Attach the SWMS / Work Pack, Before You Dig plans and drawings, and other permits.' : '') + '</p>') +
+      (edit ? ' <button class="btn" data-doc="add">+ Attach documents</button>' : '');
+  }
+  function docLines(p) { return (p.docs || []).map(function (d) { return catName(d.cat).split(' (')[0] + ': ' + d.name + ' (' + fmtSize(d.size || 0) + ', attached by ' + (d.by || '') + ' ' + fmtDay(d.t) + ')'; }); }
+  function docBlob(d) { return Store.getFile(GC.project.id, '_photos', d.id + '.jpg').then(function (b) { if (!b) throw new Error('“' + d.name + '” is not on this device yet: it comes with the next sync.'); return new Blob([b], { type: d.type || 'application/octet-stream' }); }); }
+  /** Picks files and stores them; resolves the new references (category chosen first). */
+  function addDocs(cat) {
+    return new Promise(function (res) {
+      var inp = document.createElement('input'); inp.type = 'file'; inp.multiple = true; inp.accept = DOC_ACCEPT; inp.style.display = 'none';
+      inp.onchange = function () {
+        var fs = Array.prototype.slice.call(inp.files || []); document.body.removeChild(inp); if (!fs.length) { res([]); return; }
+        var big = fs.filter(function (f) { return f.size > 60 * 1048576; }); if (big.length) { GC.toast(big[0].name + ' is over 60 MB: too large to attach.', 'err', 7000); fs = fs.filter(function (f) { return big.indexOf(f) < 0; }); }
+        GC.busy('Attaching ' + fs.length + (fs.length === 1 ? ' document…' : ' documents…'));
+        var u = me(), out = [];
+        fs.reduce(function (ch, f) { return ch.then(function () { return f.arrayBuffer().then(function (buf) { var d = { id: Ink.uid(), name: f.name, cat: cat, type: f.type || '', size: f.size, t: Date.now(), by: u.name, doc: true }; return Store.putFile(GC.project.id, '_photos', d.id + '.jpg', buf).then(function () { out.push(d); }); }); }); }, Promise.resolve())
+          .then(function () { GC.busy(null); res(out); }, function (e) { GC.busy(null); GC.toast('Could not attach: ' + e.message, 'err'); res(out); });
+      };
+      document.body.appendChild(inp); inp.click();
+    });
+  }
+  function bindDocs(el, id) {
+    [].forEach.call(el.querySelectorAll('[data-doc]'), function (b) {
+      b.onclick = function () {
+        var x = find(id); if (!x) return; var p = x.p, k = b.getAttribute('data-doc'), d = (p.docs || []).filter(function (q) { return q.id === b.getAttribute('data-id'); })[0];
+        if (k === 'open' && d) docBlob(d).then(function (bl) { GC.saveBlob(bl, d.name); }, function (e) { GC.toast(e.message, 'err', 7000); });
+        else if (k === 'del' && d) GC.confirm('Remove document', 'Remove “' + d.name + '” from ' + p.no + '? It stays in the permit’s history.', 'Remove', true).then(function (yes) { if (!yes) return; var c = find(id); commit(c.l, c.p, ev('detach', { note: d.name }), { docs: (c.p.docs || []).filter(function (q) { return q.id !== d.id; }) }); sheet(id); });
+        else if (k === 'zip') { GC.busy('Packing the documents…'); var z = new JSZip(), seen = {}; Promise.all((p.docs || []).map(function (q) { return docBlob(q).then(function (bl) { var n = catName(q.cat).split(' (')[0].replace(/[\\/:*?"<>|]+/g, '') + '/' + q.name; while (seen[n]) n = n.replace(/(\.[^.]*)?$/, ' (2)$1'); seen[n] = 1; z.file(n, bl); }); })).then(function () { return z.generateAsync({ type: 'blob' }); }).then(function (bl) { GC.busy(null); GC.saveBlob(bl, p.no + ' documents.zip'); }, function (e) { GC.busy(null); GC.toast(e.message, 'err', 7000); }); }
+        else if (k === 'add') docDialog(function (cat) { addDocs(cat).then(function (ds) { if (!ds.length) return; var c = find(id); commit(c.l, c.p, ev('attach', { note: ds.map(function (q) { return q.name; }).join(', '), cat: cat }), { docs: (c.p.docs || []).concat(ds) }); GC.toast(ds.length + (ds.length === 1 ? ' document' : ' documents') + ' attached to ' + p.no + '.', 'ok'); sheet(id); }); sheet(id); }, function () { sheet(id); }); // the sheet comes back at once: a cancelled file picker tells nobody
+      };
+    });
+  }
+  /** Which kind of document: then the file picker (it must open from this tap). */
+  function docDialog(pick, cancel) {
+    GC.modal('<h2>Attach documents</h2><p class="sub">PDF, Word, Excel, drawings or photos, up to 60 MB each. They sync to the team with the permit.</p><div class="list pm-doccat">' +
+      DOC_CATS.map(function (c) { return '<button class="btn" data-c="' + c[0] + '">' + esc(c[1]) + '</button>'; }).join('') + '</div><div class="actions"><button class="btn" data-a="no">Cancel</button></div>', function (el, close) {
+      el.querySelector('[data-a=no]').onclick = function () { close(); cancel(); };
+      [].forEach.call(el.querySelectorAll('[data-c]'), function (b) { b.onclick = function () { var c = b.getAttribute('data-c'); close(); pick(c); }; });
+    });
   }
 
   /** Runs one action on a permit (the dialogs then record it in the log). */
@@ -1039,7 +1153,7 @@
     var p = x.p; GC.busy('Filling in the Permit to Excavate…');
     Promise.all([allSigs(p), mapPicture(p, 1600, 1000).then(function (mp) { return GC.pdf.canvasJpeg(mp.cv, 0.86).then(function (b) { return { bytes: b, w: mp.cv.width, h: mp.cv.height, note: mp.attr ? 'Imagery: ' + mp.attr : '' }; }); }).catch(function () { return null; })]).then(function (r) {
       var as = assets(p).map(function (a) { return [a.name, a.type, assetCh(a), assetService(a), a.m >= 0.05 ? assetWhere(a) : ''].filter(Boolean).join(' · '); });
-      return PTE.fillDocx(p, { sigs: r[0], plan: r[1], assets: as });
+      return PTE.fillDocx(p, { sigs: r[0], plan: r[1], assets: as, docs: docLines(p) });
     }).then(function (blob) { GC.busy(null); GC.saveBlob(blob, 'Permit to Excavate ' + p.no + '.docx'); GC.toast('Permit to Excavate ' + p.no + ' saved as a Word file.', 'ok'); })
       .catch(function (e) { GC.busy(null); GC.toast('Could not make the Word file: ' + e.message, 'err', 8000); });
   }
@@ -1093,8 +1207,11 @@
         if (p.conditions) { heading('Conditions and controls'); para(p.conditions); }
         var cl = s.done ? [] : clashes(p);
         heading('Clash check at print (' + (cl.length ? cl.length + ' found' : 'none found') + ')');
-        if (!cl.length) para('No clashes with other permits, tagged services or no-go zones.', 9, false, grey);
+        if (!cl.length) para('No clashes with other permits, tagged services, habitat / heritage areas or no-go zones.', 9, false, grey);
         cl.forEach(function (c) { para((c.lvl === 'stop' ? 'STOP  ' : '!  ') + c.t + ' - ' + (c.d || ''), 9, c.lvl === 'stop', c.lvl === 'stop' ? '#b71c1c' : ink); });
+        var dl = docLines(p);
+        heading('Attached documents (' + (dl.length || 'none') + ')');
+        if (!dl.length) para('No documents attached.', 9, false, grey); else dl.forEach(function (t) { para(t, 9); });
         var as = assets(p);
         heading('Assets in and near the area (' + (as.length || 'none') + ')');
         if (!as.length) para('No assets of the layers shown are in or near this area.', 9, false, grey);

@@ -798,7 +798,7 @@
     var p = GC.project, base = slug(p.name);
     if (fmt === 'kml') return Promise.resolve({ blob: new Blob([Exporters.kml(p, ids, outlines)], { type: 'application/vnd.google-earth.kml+xml' }), name: base + '.kml' });
     if (fmt === 'kmz') {
-      var z = new JSZip(), photoIds = Object.keys(GC.photos.refsIn(p.layers.filter(function (l) { return ids.indexOf(l.id) >= 0; })));
+      var z = new JSZip(), photoRefs = GC.photos.refsIn(p.layers.filter(function (l) { return ids.indexOf(l.id) >= 0; })), photoIds = Object.keys(photoRefs).filter(function (k) { return !photoRefs[k].doc; }); // not a permit's documents
       z.file('doc.kml', Exporters.kml(p, ids, outlines, { kmz: true }));
       // Images and icons inside imported KMZs (description photos, placemark icons) travel with them.
       var carry = p.layers.filter(function (l) { return ids.indexOf(l.id) >= 0 && l.kind === 'vector' && l.hasSources && /kmz/i.test(l.format || ''); }).map(function (l) {
