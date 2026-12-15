@@ -95,12 +95,11 @@
   function first(p, act) { return sorted(p).filter(function (e) { return e.act === act; })[0] || null; }
   function last(p, act) { var a = sorted(p).filter(function (e) { return e.act === act; }); return a[a.length - 1] || null; }
   function mine(p) { var r = first(p, 'raise'); return !!r && r.uid === me().uid; }
-  /** Approving: a team admin or the owner, never the person who raised it. With no team, you approve your own. */
+  /** Approving: a team admin or the owner (their own permits too). With no team, you approve your own. */
   function approveBlock(p) {
     var t = team();
     if (!t) return null;
     if (!isAdmin()) return 'Only a team admin or the owner can approve permits.';
-    if (mine(p)) return 'You raised this permit, so another admin or the owner approves it.';
     return null;
   }
   function canEdit(p) { return mine(p) || isAdmin(); }
@@ -663,7 +662,7 @@
         if (editing) { saveEdit(draft, o); return; }
         var l = layer(), p = Object.assign({ id: Ink.uid(), no: number(draft.type), type: draft.type, area: draft.area, created: Date.now(), log: [] }, o);
         p = commit(l, p, ev('raise', { clashes: cl.length }));
-        GC.toast('Permit ' + p.no + ' raised.' + (team() ? ' A team admin approves it next.' : ' Approve it when ready.'), null, 6000);
+        GC.toast('Permit ' + p.no + ' raised.' + (team() && !isAdmin() ? ' A team admin approves it next.' : ' Approve it when ready.'), null, 6000);
         sheet(p.id);
       };
     });

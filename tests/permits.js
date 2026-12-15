@@ -227,7 +227,7 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     const badge = await p.evaluate(() => { GC.permits.alerts(true); const b = document.querySelector('#btn-permits .pm-count'); return b && !b.hidden ? +b.textContent : 0; });
     ok(badge >= 1, dev + ': the Permits button shows how many need attention (' + badge + ')');
 
-    // team roles: a member cannot approve; an admin cannot approve their own; another admin can
+    // team roles: a member cannot approve; an admin can approve their own and others'
     const roles = await p.evaluate(() => {
       const realTeam = GC.cloud.team, realSigned = GC.cloud.signedIn, r = {};
       GC.cloud.signedIn = () => true;
@@ -241,7 +241,7 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     });
     ok(!roles.member[0] && /Only a team admin or the owner/.test(roles.member[1]), dev + ': a team member cannot approve');
     ok(roles.adminOther[0], dev + ': an admin can approve someone else’s permit');
-    ok(!roles.adminOwn[0] && /another admin or the owner/.test(roles.adminOwn[1]), dev + ': an admin cannot approve their own');
+    ok(roles.adminOwn[0] && !/another admin/.test(roles.adminOwn[1]), dev + ': an admin can approve their own permit');
 
     // two devices change the same permit offline: both log entries survive the merge
     const merged = await p.evaluate(() => {
