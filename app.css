@@ -1308,3 +1308,13 @@ body.phone .in-sk-t { flex-basis: 100%; }
 .pm-doc-ic { flex: none; width: 38px; text-align: center; font-size: 10.5px; font-weight: 800; padding: 6px 0; border-radius: 6px; background: #ffebee; color: #b71c1c; }
 .pm-doccat { display: grid; gap: 8px; margin: 10px 0; }
 .pm-doccat .btn { text-align: left; padding: 12px 14px; }
+/* the PDF permit: documents to add at the end */
+.pm-pdfdocs { margin: 4px 0 8px; }
+.pm-pdfdocs h3 { margin: 8px 0 2px; }
+.pm-pdfdocs label.opt { align-items: flex-start; border-top: 1px solid var(--line, #e3e8e4); }
+.pm-pdfdocs label.opt input { margin-top: 3px; flex: none; }
+.pm-pdfdocs label.opt span { min-width: 0; }
+.pm-pdfdocs label.opt b { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.pm-pdfdocs label.opt small { display: block; color: var(--muted); }
+.pm-pdfdocs label.opt.dis { opacity: .6; }
+.hint.err { color: #b71c1c; }

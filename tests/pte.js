@@ -7,6 +7,24 @@
 const { chromium, devices } = require('playwright');
 const fs = require('fs'), path = require('path');
 const JSZip = require('../vendor/jszip.min.js');
+const PDFLib = require('../vendor/pdflib/pdf-lib.min.js');
+const { execFileSync } = require('child_process');
+// real documents to attach: a two-page SWMS, a password-protected Before You Dig PDF (no password to open, like most
+// BYDA responses) and a PNG drawing
+async function testPdf(lines) {
+  const d = await PDFLib.PDFDocument.create(), f = await d.embedFont(PDFLib.StandardFonts.Helvetica);
+  lines.forEach(t => d.addPage([595, 842]).drawText(t, { x: 60, y: 700, size: 28, font: f }));
+  return Buffer.from(await d.save());
+}
+function encrypt(buf) {
+  const py = 'import sys,io\nfrom pypdf import PdfReader,PdfWriter\nw=PdfWriter(clone_from=PdfReader(io.BytesIO(sys.stdin.buffer.read())))\nw.encrypt(user_password="",owner_password="owner",algorithm="RC4-128")\no=io.BytesIO();w.write(o);sys.stdout.buffer.write(o.getvalue())';
+  return execFileSync('python3', ['-c', py], { input: buf });
+}
+function pdfPages(file) {
+  const py = 'import sys,json\nfrom pypdf import PdfReader\nr=PdfReader(sys.argv[1])\nprint(json.dumps([{"t":(pg.extract_text() or ""),"img":len(pg.images)} for pg in r.pages]))';
+  return JSON.parse(execFileSync('python3', ['-c', py, file]).toString());
+}
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 const serve = require('./serve');
 let fails = 0;
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
@@ -80,11 +98,11 @@ const out = process.argv[2];
   ok(parts.join(' ') === 'A–B✓ C[approve] D I J G H E F', dev + ': the Parts: A–B signed, Part C to sign with its button (' + parts.join(' ') + ')');
   await p.click('#modal [data-doc=add]'); await p.waitForSelector('#modal .pm-doccat');
   const [fc] = await Promise.all([p.waitForEvent('filechooser'), p.click('#modal .pm-doccat [data-c=swms]')]);
-  await fc.setFiles([{ name: 'SWMS-EX-012 Excavation.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% a test SWMS\n%%EOF') }]);
+  await fc.setFiles([{ name: 'SWMS-EX-012 Excavation.pdf', mimeType: 'application/pdf', buffer: await testPdf(['SWMS TEST PAGE ONE', 'SWMS TEST PAGE TWO']) }]);
   await p.waitForFunction(() => /SWMS-EX-012 Excavation\.pdf/.test((document.querySelector('#modal .pm-docs') || {}).textContent || ''), null, { timeout: 15000 });
   await p.click('#modal [data-doc=add]'); await p.waitForSelector('#modal .pm-doccat');
   const [fc2] = await Promise.all([p.waitForEvent('filechooser'), p.click('#modal .pm-doccat [data-c=byd]')]);
-  await fc2.setFiles([{ name: 'BYD 34567890 plans.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% BYD\n%%EOF') }, { name: 'Design long section.png', mimeType: 'image/png', buffer: Buffer.from('89504e470d0a1a0a', 'hex') }]);
+  await fc2.setFiles([{ name: 'BYD 34567890 plans.pdf', mimeType: 'application/pdf', buffer: encrypt(await testPdf(['BYD TEST PLAN'])) }, { name: 'Design long section.png', mimeType: 'image/png', buffer: PNG }]);
   await p.waitForFunction(() => document.querySelectorAll('#modal .pm-doc').length === 3, null, { timeout: 15000 });
   const docsTxt = await p.textContent('#modal');
   ok(/Attached documents \(3\)/.test(docsTxt) && /SWMS \/ Work Pack.*SWMS-EX-012 Excavation\.pdf/.test(docsTxt) && /Before You Dig plans and drawings.*BYD 34567890 plans\.pdf.*Design long section\.png/.test(docsTxt) && /Documents attached/.test(docsTxt), dev + ': documents are attached by kind (SWMS, BYD and drawings) and logged');
@@ -146,10 +164,24 @@ const out = process.argv[2];
   ok((x.match(/<w:sym w:font="Wingdings" w:char="F0FC"\/>/g) || []).length === 6 + 6, dev + ': the services table and Part C are ticked (' + (x.match(/F0FC/g) || []).length + ')');
   // the PDF: the form's parts first, then GeoCanvas's own record and the plan sheet
   await p.click('#modal [data-a=pdf]'); await p.waitForSelector('#modal [data-a=save]', { timeout: 60000 });
-  const pdfInfo = await p.textContent('#modal');
-  const pdf = await dl('save'), pdfTxt = fs.readFileSync(pdf, 'latin1');
+  // Save offers the attached documents, SWMS first, then Before You Dig; SWMS and BYD are ticked
+  const offered = await p.$$eval('#modal .pm-pdfdocs label.opt', ls => ls.map(l => l.querySelector('b').textContent + (l.querySelector('input').checked ? '✓' : '')));
+  ok(offered.join(' | ') === 'SWMS-EX-012 Excavation.pdf✓ | BYD 34567890 plans.pdf✓ | Design long section.png✓', dev + ': Save offers the documents to add, SWMS first, ticked (' + offered.join(' | ') + ')');
+  if (out) await p.screenshot({ path: path.join(out, 'pte-pdf-docs.png') });
+  const permitPages = +(/· (\d+) pages ·/.exec(await p.textContent('#modal .sub')) || [])[1];
+  await p.locator('#modal .pm-pdfdocs input').nth(2).uncheck();
+  ok((await p.textContent('#modal [data-a=save]')) === 'Add 2 documents…', dev + ': unticking one changes the button');
+  await p.locator('#modal .pm-pdfdocs input').nth(2).check();
+  await p.click('#modal [data-a=save]');
+  await p.waitForFunction(() => /PDF with documents ready/.test((document.querySelector('#modal h2') || {}).textContent || ''), null, { timeout: 60000 });
+  const joinedInfo = await p.textContent('#modal');
+  ok(/\+ SWMS-EX-012 Excavation\.pdf: 2 pages/.test(joinedInfo) && /\+ BYD 34567890 plans\.pdf: 1 page/.test(joinedInfo) && /\+ Design long section\.png: 1 page/.test(joinedInfo) && !/Not added/.test(joinedInfo), dev + ': the documents are added: ' + joinedInfo.slice(0, 200));
+  const pdf = await dl('save'), pdfTxt = execFileSync('pdftotext', ['-layout', pdf, '-']).toString(), pages = pdfPages(pdf);
   ok(/Permit to Excavate/.test(pdfTxt) && /PART A: PERMIT DETAILS/.test(pdfTxt) && /PART J: DAILY EXCAVATION INSPECTION/.test(pdfTxt) && /PART H: PERMIT TO WORK TRANSFER/.test(pdfTxt), dev + ': the PDF has the form’s parts A to J');
-  ok(/\(DETAILS\) Tj/.test(pdfTxt) && !/CHECKLIST/.test(pdfTxt), dev + ': GeoCanvas’s record page leaves out the checklist (Part J already lists it)');
+  ok(/\bDETAILS\b/.test(pdfTxt) && !/CHECKLIST/.test(pdfTxt), dev + ': GeoCanvas’s record page leaves out the checklist (Part J already lists it)');
+  const tail = pages.slice(permitPages);
+  ok(permitPages > 4 && pages.length === permitPages + 4 && /SWMS TEST PAGE ONE/.test(tail[0].t) && /SWMS TEST PAGE TWO/.test(tail[1].t) && tail[2].img === 1 && !/\w/.test(tail[2].t) && tail[3].img === 1 && /Before You Dig plans and drawings: Design long section\.png/.test(tail[3].t),
+    dev + ': after the permit (' + permitPages + ' pages): the SWMS pages, then the password-protected BYD plan (drawn as a picture), then the drawing (' + pages.length + ' pages)');
   ok(errs.length === 0, dev + ': no page errors' + (errs.length ? ' (' + errs.join('; ') + ')' : ''));
   await b.close(); srv.close();
   console.log(fails ? fails + ' FAILED' : 'ALL PASS'); process.exit(fails ? 1 : 0);

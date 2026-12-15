@@ -1,6 +1,6 @@
 /* GeoCanvas web — Permits drawn on the map: dig / ground disturbance, permit to work, land access, environmental and
    heritage clearance, and no-go zones.
-   Life of a permit: raise (draw the area, fill the form) → approve (a team admin or the owner, never your own) → issue on
+   Life of a permit: raise (draw the area, fill the form) → approve (a team admin or the owner, their own too) → issue on
    site (checklist, photos, the receiver signs) → crew sign on, daily re-check, suspend / resume → close out (photos,
    hand-back signature). Every step is an entry in the permit's log; its status comes from the log and the clock, so two
    devices that change a permit offline merge cleanly (js/cloud.js joins the logs).
@@ -928,6 +928,122 @@
     });
   }
 
+  // ---------- the PDF permit with its documents added at the end (SWMS first, then Before You Dig) ----------
+  var DOC_ORDER = ['swms', 'byd', 'permit'];
+  function docKind(d) { var t = (d.type || '') + ' ' + d.name; return /pdf/i.test(t) ? 'pdf' : /^image\//.test(d.type || '') || /\.(jpe?g|png|gif|webp|heic|heif|bmp)$/i.test(d.name) ? 'img' : ''; }
+  /** The documents in the order they go into the PDF: SWMS / Work Pack, Before You Dig, other permits, the rest. */
+  function pdfDocs(p) {
+    var rank = function (d) { var i = DOC_ORDER.indexOf(d.cat); return i < 0 ? DOC_ORDER.length : i; };
+    return (p.docs || []).map(function (d, i) { return { d: d, i: i }; }).sort(function (a, b) { return rank(a.d) - rank(b.d) || a.i - b.i; }).map(function (x) { return x.d; });
+  }
+  function loadPdfLib() {
+    if (global.PDFLib) return Promise.resolve(global.PDFLib);
+    return new Promise(function (res, rej) {
+      var s = document.createElement('script'); s.src = 'vendor/pdflib/pdf-lib.min.js';
+      s.onload = function () { res(global.PDFLib); };
+      s.onerror = function () { rej(new Error('the PDF joiner could not be loaded (offline before it was saved on this device?)')); };
+      document.head.appendChild(s);
+    });
+  }
+  function canvasJpeg(cv) { return new Promise(function (res) { cv.toBlob(function (b) { res(b.arrayBuffer()); }, 'image/jpeg', 0.85); }); }
+  /** Adds the documents to the end of the permit's PDF. Password-protected PDFs are drawn page by page (pdf.js opens
+      them), photos and drawings saved as images get a page each; Word, Excel and CAD files cannot go in. */
+  function joinDocs(blob, docs) {
+    var added = [], skipped = [];
+    return Promise.all([loadPdfLib(), blob.arrayBuffer()]).then(function (r) {
+      var PL = r[0];
+      return PL.PDFDocument.load(r[1]).then(function (out) {
+        var font = null;
+        var caption = function (pg, t) {
+          return (font ? Promise.resolve(font) : out.embedFont(PL.StandardFonts.Helvetica).then(function (f) { font = f; return f; })).then(function (f) {
+            pg.drawText(t.replace(/[^\x20-\x7e]/g, '-').slice(0, 110), { x: 28, y: pg.getHeight() - 22, size: 8, font: f, color: PL.rgb(0.36, 0.41, 0.38) });
+          });
+        };
+        var rasterPdf = function (u8) {
+          return GC.georef.loadPdfJs().then(function (pdfjs) { return pdfjs.getDocument({ data: u8 }).promise; }).then(function (pd) {
+            var n = pd.numPages, chain = Promise.resolve();
+            for (var k = 1; k <= n; k++) (function (k) {
+              chain = chain.then(function () { return pd.getPage(k); }).then(function (page) {
+                var v1 = page.getViewport({ scale: 1 }), sc = Math.min(150 / 72, 2600 / Math.max(v1.width, v1.height)), v = page.getViewport({ scale: sc });
+                var cv = document.createElement('canvas'); cv.width = Math.round(v.width); cv.height = Math.round(v.height);
+                var cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
+                return page.render({ canvasContext: cx, viewport: v }).promise.then(function () { return canvasJpeg(cv); }).then(function (jb) {
+                  cv.width = cv.height = 0; page.cleanup();
+                  return out.embedJpg(jb).then(function (im) { var pg = out.addPage([v1.width, v1.height]); pg.drawImage(im, { x: 0, y: 0, width: v1.width, height: v1.height }); });
+                });
+              });
+            })(k);
+            return chain.then(function () { pd.destroy(); });
+          });
+        };
+        var addPdf = function (buf) {
+          return PL.PDFDocument.load(buf, { ignoreEncryption: true }).then(function (src) {
+            if (src.isEncrypted) return rasterPdf(new Uint8Array(buf.slice(0)));
+            return out.copyPages(src, src.getPageIndices()).then(function (pages) { pages.forEach(function (pg) { out.addPage(pg); }); });
+          }, function () { return rasterPdf(new Uint8Array(buf.slice(0))); });
+        };
+        var addImage = function (buf, d) {
+          var jpg = /jpe?g/i.test(d.type || d.name), png = /png/i.test(d.type || d.name);
+          var emb = jpg ? out.embedJpg(buf) : png ? out.embedPng(buf) : createImageBitmap(new Blob([buf], { type: d.type || '' })).then(function (bm) {
+            var cv = document.createElement('canvas'); cv.width = bm.width; cv.height = bm.height; var cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height); cx.drawImage(bm, 0, 0);
+            return canvasJpeg(cv).then(function (jb) { cv.width = cv.height = 0; return out.embedJpg(jb); });
+          });
+          return Promise.resolve(emb).then(function (im) {
+            var land = im.width > im.height, W = land ? 841.89 : 595.28, H = land ? 595.28 : 841.89, m = 28, s = Math.min((W - 2 * m) / im.width, (H - 2 * m - 14) / im.height);
+            var pg = out.addPage([W, H]); pg.drawImage(im, { x: (W - im.width * s) / 2, y: (H - 14 - im.height * s) / 2, width: im.width * s, height: im.height * s });
+            return caption(pg, catName(d.cat).split(' (')[0] + ': ' + d.name);
+          });
+        };
+        return docs.reduce(function (ch, d, n) {
+          return ch.then(function () {
+            GC.busy('Adding ' + d.name + ' (' + (n + 1) + ' of ' + docs.length + ')…');
+            var kind = docKind(d), before = out.getPageCount();
+            if (!kind) { skipped.push(d.name + ' (a ' + (/word|docx?$/i.test(d.type + ' ' + d.name) ? 'Word' : /sheet|xlsx?$/i.test(d.type + ' ' + d.name) ? 'Excel' : 'drawing or other') + ' file cannot go into a PDF)'); return; }
+            return docBlob(d).then(function (b) { return b.arrayBuffer(); }).then(function (buf) { return kind === 'pdf' ? addPdf(buf) : addImage(buf, d); })
+              .then(function () { added.push({ name: d.name, pages: out.getPageCount() - before }); },
+                function (e) { while (out.getPageCount() > before) out.removePage(out.getPageCount() - 1); skipped.push(d.name + ' (' + (/not on this device/.test(e && e.message) ? 'not on this device yet' : 'could not be read') + ')'); });
+          });
+        }, Promise.resolve()).then(function () {
+          GC.busy('Saving the PDF…');
+          return out.save();
+        }).then(function (bytes) { GC.busy(null); return { blob: new Blob([bytes], { type: 'application/pdf' }), pages: out.getPageCount(), added: added, skipped: skipped }; });
+      });
+    }, function (e) { GC.busy(null); throw e; });
+  }
+  /** The "PDF ready" dialog: tick the documents to add at the end (SWMS and Before You Dig ticked), then save. */
+  function pdfReady(id, blob, name, pages) {
+    var x = find(id), docs = x ? pdfDocs(x.p) : [];
+    var row = function (d) {
+      var k = docKind(d), on = k && (d.cat === 'swms' || d.cat === 'byd');
+      return '<label class="opt' + (k ? '' : ' dis') + '"><input type="checkbox" data-d="' + esc(d.id) + '"' + (on ? ' checked' : '') + (k ? '' : ' disabled') + '><span><b>' + esc(d.name) + '</b><small>' + esc(catName(d.cat).split(' (')[0]) +
+        (k ? '' : ' · a ' + (/word|docx?$/i.test(d.type + ' ' + d.name) ? 'Word' : /sheet|xlsx?$/i.test(d.type + ' ' + d.name) ? 'Excel' : 'drawing') + ' file cannot go into a PDF (it is in Download all (ZIP))') + '</small></span></label>';
+    };
+    GC.modal('<h2>Permit PDF ready</h2><p class="sub">' + esc(name) + ' · ' + (pages ? pages + ' pages · ' : '') + fmtSize(blob.size) + '</p>' +
+      (docs.length ? '<div class="pm-pdfdocs"><h3>Add the attached documents at the end</h3><p class="hint">After the permit, in this order: SWMS / Work Pack first, then Before You Dig plans and drawings, then other permits and reports.</p>' + docs.map(row).join('') + '</div>' : '') +
+      '<div class="actions"><button class="btn" data-a="back">Back to the permit</button><button class="btn primary" data-a="save">Save / Share</button></div>', function (el, close) {
+      var save = el.querySelector('[data-a=save]'), ticked = function () { return [].filter.call(el.querySelectorAll('[data-d]'), function (c) { return c.checked; }).map(function (c) { return c.getAttribute('data-d'); }); };
+      var label = function () { var n = ticked().length; save.textContent = n ? 'Add ' + n + (n === 1 ? ' document' : ' documents') + '…' : 'Save / Share'; };
+      [].forEach.call(el.querySelectorAll('[data-d]'), function (c) { c.onchange = label; }); label();
+      el.querySelector('[data-a=back]').onclick = function () { close(); sheet(id); };
+      save.onclick = function () {
+        var ids = ticked();
+        if (!ids.length) { GC.saveBlob(blob, name); close(); sheet(id); return; }
+        close();
+        joinDocs(blob, docs.filter(function (d) { return ids.indexOf(d.id) >= 0; })).then(function (r) {
+          GC.permits._lastPdf = r.blob;
+          // a second tap to save: the share sheet only opens straight from a tap
+          GC.modal('<h2>PDF with documents ready</h2><p class="sub">' + esc(name) + ' · ' + r.pages + ' pages · ' + fmtSize(r.blob.size) + '</p>' +
+            '<div class="pm-done">' + (pages ? '<div>Permit: ' + pages + ' pages</div>' : '') + r.added.map(function (a) { return '<div>+ ' + esc(a.name) + ': ' + a.pages + (a.pages === 1 ? ' page' : ' pages') + '</div>'; }).join('') + '</div>' +
+            (r.skipped.length ? '<p class="hint err">Not added: ' + esc(r.skipped.join('; ')) + '.</p>' : '') +
+            '<div class="actions"><button class="btn" data-a="back">Back to the permit</button><button class="btn primary" data-a="save">Save / Share</button></div>', function (el2, close2) {
+            el2.querySelector('[data-a=back]').onclick = function () { close2(); sheet(id); };
+            el2.querySelector('[data-a=save]').onclick = function () { GC.saveBlob(r.blob, name); close2(); sheet(id); };
+          });
+        }, function (e) { GC.busy(null); GC.toast('Could not add the documents: ' + (e && e.message || e) + '. The permit PDF is unchanged.', 'err', 8000); pdfReady(id, blob, name, pages); });
+      };
+    });
+  }
+
   /** Runs one action on a permit (the dialogs then record it in the log). */
   function act(a, id) {
     var x = find(id); if (!x) return;
@@ -1251,10 +1367,7 @@
         var blob = doc.blob(p.no + ' ' + (p.title || T.n));
         GC.busy(null);
         var name = (p.no + ' ' + (p.title || '')).trim().replace(/[\\/:*?"<>|]+/g, ' ') + '.pdf';
-        GC.modal('<h2>Permit PDF ready</h2><p class="sub">' + esc(name) + ' · ' + Math.ceil(blob.size / 1024) + ' KB</p><div class="actions"><button class="btn" data-a="back">Back to the permit</button><button class="btn primary" data-a="save">Save / Share</button></div>', function (el, close) {
-          el.querySelector('[data-a=back]').onclick = function () { close(); sheet(id); };
-          el.querySelector('[data-a=save]').onclick = function () { GC.saveBlob(blob, name); close(); sheet(id); };
-        });
+        pdfReady(id, blob, name, doc.pages.length);
         if (planMissed) GC.toast('Plan sheet: ' + planMissed, 'warn', 8000);
         GC.permits._lastPdf = blob;
         });
