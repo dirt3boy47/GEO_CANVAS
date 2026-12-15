@@ -1109,7 +1109,8 @@
           });
         }
         var is = last(p, 'issue');
-        if (T.check.length) {
+        // A Permit to Excavate prints its own Part J (the same criteria) on the form's pages, so its record leaves the checklist out.
+        if (T.check.length && !T.pte) {
           heading(is ? 'Checklist at issue' : 'Checklist (ticked at issue)');
           T.check.forEach(function (c, i) { need(14); y += 13; var on = is && is.check && is.check[i]; doc.rect(M, y - 8.5, 9, 9, on ? '#2e9e44' : null, '#5c6862', 0.7); if (on) doc.text(M + 1.6, y - 1, 'x', 8, true, '#ffffff'); doc.text(M + 16, y, c, 9.5, false, ink); });
         }

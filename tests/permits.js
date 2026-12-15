@@ -238,6 +238,7 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     const pdf = await p.evaluate(() => window.__pdf);
     const buf = pdf ? Buffer.from(pdf.bytes) : Buffer.alloc(0), txt = buf.toString('latin1');
     ok(txt.indexOf('(' + no + ') Tj') >= 0 && /\(Trench for new hydrant\) Tj/.test(txt) && txt.indexOf('(CREW SIGN-ON \\(1\\)) Tj') >= 0 && /\(Sam Taylor\) Tj/.test(txt), dev + ': it has the number, title and crew sign-on');
+    ok(txt.indexOf('CHECKLIST') < 0, dev + ': a Permit to Excavate’s PDF leaves out the checklist (its Part J lists it)');
     ok(/#permit=/.test(txt) && /Scan to open in GeoCanvas/.test(txt), dev + ': it has the QR code and link to open the permit');
     ok((txt.match(/\/Subtype \/Image/g) || []).length >= 4, dev + ': with the map, the plan sheet and the signatures as pictures');
     ok(/\/MediaBox \[0 0 1190\.55 841\.89\]/.test(txt) && /\/MediaBox \[0 0 595\.28 841\.89\]/.test(txt) && txt.indexOf('(' + no + ' \\267 Trench') >= 0, dev + ': the last page is the A3 plan sheet, titled with the permit');

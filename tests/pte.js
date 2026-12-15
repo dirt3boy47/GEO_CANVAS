@@ -130,6 +130,7 @@ const out = process.argv[2];
   const pdfInfo = await p.textContent('#modal');
   const pdf = await dl('save'), pdfTxt = fs.readFileSync(pdf, 'latin1');
   ok(/Permit to Excavate/.test(pdfTxt) && /PART A: PERMIT DETAILS/.test(pdfTxt) && /PART J: DAILY EXCAVATION INSPECTION/.test(pdfTxt) && /PART H: PERMIT TO WORK TRANSFER/.test(pdfTxt), dev + ': the PDF has the form’s parts A to J');
+  ok(/\(DETAILS\) Tj/.test(pdfTxt) && !/CHECKLIST/.test(pdfTxt), dev + ': GeoCanvas’s record page leaves out the checklist (Part J already lists it)');
   ok(errs.length === 0, dev + ': no page errors' + (errs.length ? ' (' + errs.join('; ') + ')' : ''));
   await b.close(); srv.close();
   console.log(fails ? fails + ' FAILED' : 'ALL PASS'); process.exit(fails ? 1 : 0);
