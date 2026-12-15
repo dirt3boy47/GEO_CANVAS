@@ -128,6 +128,9 @@
       case 'foreign': return { cls: 'warn', short: 'Other team', long: 'This project belongs to a team this iPad has left, so it is kept on this iPad only and not saved to “' + (team() ? team().name : 'this team') + '”.' };
       case 'skip': if (GC.project && GC.project.job) return { cls: 'job', short: 'Kept on this device', long: 'A private job: kept on this device, works offline, and the team’s changes don’t come in. Projects › Send to team when it’s ready.' };
         return { cls: 'warn', short: 'Not in cloud', long: 'This project was removed from the team cloud on another device. Projects › Upload again to share it again.' };
+      case 'partial': return /still uploading/.test(status.msg) && !/did not|not downloaded|not uploaded/.test(status.msg)
+          ? { cls: 'busy', short: 'Uploading…', long: 'Saved to the cloud, and still uploading: ' + status.msg.replace(/ is still uploading/g, '') + '. The other devices already have everything else.' }
+          : { cls: 'warn', short: 'Partly saved', long: 'Saved to the cloud, except: ' + status.msg + '. It keeps trying by itself; everything else is up to date on your other devices.' };
       case 'ok': return { cls: 'ok', short: 'Saved ' + hhmm(status.at), long: 'All changes saved to the cloud at ' + hhmm(status.at) + '.' };
       default: return { cls: 'idle', short: 'Ready', long: 'Connected to ' + (team() ? '“' + team().name + '”' : 'the team cloud') + '. Changes save by themselves.' };
     }
@@ -177,10 +180,21 @@
         if (e.signedOut && c.session) signedOutHere();
         throw e;
       });
-    }, function (e) { clearTimeout(timer); var n = new Error('No connection to the cloud.'); n.offline = true; n.cause = e; throw n; });
+    }, function (e) {
+      clearTimeout(timer); var to = !!(ctl && ctl.signal.aborted);
+      var n = new Error(to ? 'The cloud took too long to answer.' : 'No connection to the cloud.'); n.offline = true; n.timeout = to; n.cause = e; throw n;
+    });
   }
   function getRemote(id) { return api('GET', 'projects/' + id).catch(function (e) { if (e.status === 404 && !/not available/.test(e.message)) return null; throw e; }); }
-  function getBlob(pid, h) { return api('GET', 'projects/' + pid + '/blobs/' + h, null, { text: true, cacheable: true }); }
+  function getBlob(pid, h) { return api('GET', 'projects/' + pid + '/blobs/' + h, null, { text: true, cacheable: true, timeout: 120000 }); }
+  /** Errors that stop a whole sync round (offline, signed out). Any other failure holds back only the item it hit. */
+  function fatal(e) { return !!(e && (e.signedOut || e.notMember || e.status === 401 || e.status === 403 || (e.offline && !e.timeout))); }
+  /** Runs promise-making tasks a few at a time. */
+  function pool(tasks, n) {
+    var i = 0, run = function () { if (i >= tasks.length) return Promise.resolve(); var t = tasks[i++]; return t().then(run); }, w = [];
+    for (var k = 0; k < Math.min(n, tasks.length); k++) w.push(run());
+    return Promise.all(w);
+  }
 
   function abToB64(buf) { var u8 = new Uint8Array(buf), s = '', CH = 0x8000; for (var i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH)); return btoa(s); }
   function b64ToAb(b) { var s = atob(b), u8 = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i); return u8.buffer; }
@@ -195,7 +209,7 @@
 
   /** Downloads remote layers the merge may need, and hashes local source files not yet known. */
   function prefetch(p, base, man) {
-    var pre = { remote: {} }, B = base || EMPTY, local = {}, packIndex = {}, geoIndex = {};
+    var pre = { remote: {}, defer: {}, names: {} }, B = base || EMPTY, local = {}, packIndex = {}, geoIndex = {}, fetches = [];
     synced(p).forEach(function (l) {
       local[l.id] = l; var c = info(l);
       if (c.spec) c.packs.forEach(function (pk) { packIndex[pk.h] = { l: l, pk: pk }; });
@@ -215,8 +229,10 @@
     if (man) Object.keys(man.layers).forEach(function (lid) {
       var rh = man.layers[lid], bh = B.layers[lid] && B.layers[lid].h, lh = local[lid] && info(local[lid]).h;
       if (rh === bh || rh === lh) return;
-      jobs.push(getBlob(p.id, rh).then(function (txt) {
-        var o = JSON.parse(txt), l = o.props, lo = local[lid];
+      var dk = p.id + ':' + rh, df = downFail[dk];
+      if (df && Date.now() - df.t < upWait(df.n)) { pre.defer[lid] = df.msg; return; }
+      fetches.push(function () { return getBlob(p.id, rh).then(function (txt) {
+        var o = JSON.parse(txt), l = o.props, lo = local[lid]; pre.names[lid] = l.name;
         delete l.stubOf; delete l.stubGeo; delete l.picked; // (never uploaded; just in case)
         // team workspace: a reference layer that is not on this device stays on the shelf (its data stays in the cloud),
         // unless an admin made it on-by-default and you have not switched it off yourself
@@ -239,8 +255,12 @@
           return getBlob(p.id, ph).then(JSON.parse);
         });
         return Promise.all(parts).then(function (ps) { l[o.coll] = [].concat.apply([], ps); pre.remote[lid] = l; });
-      }));
+      }).then(function () { delete downFail[dk]; }, function (e) {
+        if (fatal(e)) throw e;
+        var f = downFail[dk] || { n: 0 }; f.n++; f.t = Date.now(); f.msg = e && e.message || String(e); downFail[dk] = f; pre.defer[lid] = f.msg;
+      }); });
     });
+    jobs.push(pool(fetches, 3));
     // photo hashes (read once per photo)
     Object.keys(photoRefs(p.layers)).forEach(function (id) {
       var k = p.id + ':' + id; if (photoHash[k]) return;
@@ -275,19 +295,19 @@
 
   /** Pure merge of local project, base and remote manifest (+ prefetched remote layers). */
   function merge(p, base, man, pre) {
-    var B = base || EMPTY, R = man || EMPTY, local = {}, out = {}, src = {}, abort = false;
+    var B = base || EMPTY, R = man || EMPTY, local = {}, out = {}, src = {}, abort = false, defer = {};
     synced(p).forEach(function (l) { local[l.id] = l; });
     var lids = {}; [local, R.layers, B.layers].forEach(function (o) { Object.keys(o).forEach(function (k) { lids[k] = true; }); });
     Object.keys(lids).forEach(function (lid) {
       var lo = local[lid], lh = lo ? info(lo).h : undefined, rh = R.layers[lid], be = B.layers[lid], bh = be ? be.h : undefined;
-      var remote = function () { var o = pre.remote[lid]; if (!o) abort = true; return o; };
+      var remote = function () { var o = pre.remote[lid]; if (!o) { if (pre.defer && pre.defer[lid] != null) defer[lid] = pre.defer[lid]; else abort = true; } return o; };
       var keep = function () { if (lo) { out[lid] = lo; src[lid] = 'local'; } };
-      var take = function () { if (rh) { out[lid] = remote(); src[lid] = 'remote'; } };
+      var take = function () { if (rh) { var o = remote(); if (o) { out[lid] = o; src[lid] = 'remote'; } else keep(); } };
       if (lh === rh || rh === bh) keep();
       else if (lh === bh || !lo) take();
       else if (!rh || !COLL[lo.kind]) keep();
       else {
-        var ro = remote(); if (!ro) return;
+        var ro = remote(); if (!ro) { keep(); return; }
         var m = mergeLayer(lo, ro, be), mh = info(m).h;
         if (mh === lh) keep(); else if (mh === rh) { out[lid] = ro; src[lid] = 'remote'; } else { out[lid] = m; src[lid] = 'merged'; }
       }
@@ -312,7 +332,7 @@
     Object.keys(photoRefs(order.map(function (id) { return out[id]; }))).forEach(function (id) {
       var h = photoHash[p.id + ':' + id] || (R.photos || {})[id] || (B.photos || {})[id]; if (h) photos[id] = h;
     });
-    return { out: out, src: src, order: order, meta: meta, files: files, photos: photos };
+    return { out: out, src: src, order: order, meta: meta, files: files, photos: photos, defer: defer };
   }
 
   /** Puts the merged result into the project (and onto the map when it is the open one). */
@@ -381,6 +401,31 @@
     return { v: 1, device: cfg().device || '', meta: { name: res.meta.name, notes: res.meta.notes, basemap: res.meta.basemap, job: res.meta.job || undefined, view: p.view, created: p.created },
       order: res.order, layers: layers, files: res.files, photos: res.photos, blobs: blobs };
   }
+  /** The manifest with the cloud's own version kept for some layers: ones whose data has not uploaded yet, or could not
+      be fetched this round. A layer the cloud does not have yet stays out until its data is up. Every blob listed must be
+      in the cloud (the server checks, and drops the ones a manifest no longer lists), so failed uploads come out and the
+      cloud's previous blobs stay in. */
+  function keepCloud(mf, man, ids, failed) {
+    ids = ids || {}; failed = failed || {};
+    var keys = Object.keys(ids);
+    if (!keys.length && !Object.keys(failed).length) return mf;
+    var M = man || EMPTY, out = JSON.parse(JSON.stringify(mf)), order = out.order.filter(function (id) { return !ids[id] || M.layers[id]; });
+    keys.forEach(function (id) {
+      if (!M.layers[id] || order.indexOf(id) >= 0) return;
+      var ro = M.order || [], i = ro.indexOf(id), at = order.length;
+      for (var k = i - 1; k >= 0; k--) { var x = order.indexOf(ro[k]); if (x >= 0) { at = x + 1; break; } }
+      order.splice(at, 0, id);
+    });
+    keys.forEach(function (id) {
+      if (M.layers[id]) { out.layers[id] = M.layers[id]; if (M.files && M.files[id]) out.files[id] = M.files[id]; else delete out.files[id]; }
+      else { delete out.layers[id]; delete out.files[id]; }
+    });
+    Object.keys(out.photos || {}).forEach(function (id) { if (failed[out.photos[id]]) { if (M.photos && M.photos[id]) out.photos[id] = M.photos[id]; else delete out.photos[id]; } });
+    out.order = order;
+    var seen = {};
+    out.blobs = out.blobs.filter(function (h) { return !failed[h]; }).concat(man ? man.blobs || [] : []).filter(function (h) { if (seen[h]) return false; seen[h] = true; return true; });
+    return out;
+  }
   /** Whether a project is exactly as it was last synced (no change of its own since). */
   function unchanged(p) {
     var B = p && p.cloud; if (!B || !B.layers || !B.meta) return false;
@@ -403,54 +448,90 @@
     return b;
   }
 
-  function downloadFiles(p, res) {
+  /** Fetches the photos and source files this device is missing (a few at a time). One that cannot be fetched is tried
+      again next round instead of stopping the sync; resolves a note saying what is still to come, or ''. */
+  function downloadFiles(p, res, man) {
+    var misses = 0, tasks = [], R = (man && man.files) || {};
+    var get = function (h, put) { return function () { return getBlob(p.id, h).then(put).catch(function (e) { if (fatal(e)) throw e; misses++; }); }; };
     var photoJob = Store.fileNames(p.id, '_photos').then(function (names) {
       var have = {}; names.forEach(function (n) { have[n] = true; });
-      return Object.keys(res.photos).filter(function (id) { return !have[id + '.jpg']; }).reduce(function (chain, id) {
-        return chain.then(function () { return getBlob(p.id, res.photos[id]).then(function (b64) { photoHash[p.id + ':' + id] = res.photos[id]; return Store.putFile(p.id, '_photos', id + '.jpg', b64ToAb(b64)); }); });
-      }, Promise.resolve());
-    });
-    var jobs = [photoJob].concat(Object.keys(res.files).filter(function (id) { return res.src[id] !== 'local' && res.out[id].kind !== 'stub'; }).map(function (id) { // a shelf layer's files come when it is switched on
-      return Store.getFiles(p.id, id).then(function (have) {
-        var names = {}; have.forEach(function (f) { names[f.name] = true; });
-        return Promise.all(res.files[id].filter(function (f) { return !names[f.n]; }).map(function (f) {
-          return getBlob(p.id, f.h).then(function (b64) { return Store.putFile(p.id, id, f.n, b64ToAb(b64)); });
-        })).then(function () { fileCache[p.id + ':' + id] = res.files[id]; });
+      Object.keys(res.photos).filter(function (id) { return !have[id + '.jpg']; }).forEach(function (id) {
+        tasks.push(get(res.photos[id], function (b64) { photoHash[p.id + ':' + id] = res.photos[id]; return Store.putFile(p.id, '_photos', id + '.jpg', b64ToAb(b64)); }));
       });
-    }));
-    return Promise.all(jobs);
+    });
+    var fileJobs = Object.keys(res.files).filter(function (id) { return res.out[id] && res.out[id].kind !== 'stub' && !(res.defer && res.defer[id] != null); }).map(function (id) { // a shelf layer's files come when it is switched on
+      var want = res.src[id] !== 'local' ? res.files[id] : (R[id] || []);
+      if (!want.length) return Promise.resolve();
+      return Store.fileNames(p.id, id).then(function (names) {
+        var have = {}; names.forEach(function (n) { have[n] = true; });
+        var need = want.filter(function (f) { return !have[f.n]; }), left = need.length;
+        if (!left) { if (res.src[id] !== 'local') fileCache[p.id + ':' + id] = res.files[id]; return; }
+        need.forEach(function (f) { tasks.push(get(f.h, function (b64) { return Store.putFile(p.id, id, f.n, b64ToAb(b64)).then(function () { if (--left === 0 && res.src[id] !== 'local') fileCache[p.id + ':' + id] = res.files[id]; }); })); });
+      });
+    });
+    return Promise.all([photoJob].concat(fileJobs)).then(function () { return pool(tasks, 3); }).then(function () {
+      return misses ? misses + (misses === 1 ? ' file or photo has' : ' files or photos have') + ' not downloaded yet' : '';
+    });
   }
 
+  // An upload that failed is tried again after a growing wait, so one stuck item never holds the others up.
+  var upFail = {}, downFail = {}, bigNext = {}, held = {};
+  function upWait(n) { return Math.min(30000 * Math.pow(2, n - 1), 30 * 60000); }
+  /** Uploads the blobs the cloud is missing: small ones first (layer details, drawings, photos), then big data (imported
+      GIS layers, terrain, plans, source files). When both are missing, the big ones wait for the next round, so the
+      small ones are saved and reach the other devices straight away. Resolves {failed: {hash: why}, owner: {hash: layer
+      id}}; only offline / signed out stops the lot. */
   function upload(p, res, man) {
-    var producers = {};
+    var producers = {}, owner = {}, rank = {};
+    var own = function (h, lid, r) { if (owner[h] == null) { owner[h] = lid; rank[h] = r; } };
     res.order.forEach(function (id) {
       var l = res.out[id], c = info(l);
-      producers[c.h] = function () { return Promise.resolve(layerBlob(l)); };
-      if (c.spec) c.packs.forEach(function (pk) { producers[pk.h] = function () { return Promise.resolve(packBlob(l, pk)); }; });
-      if (c.gh) producers[c.gh] = l.kind === 'stub' && l.stubGeo ? function () { return Promise.reject(new Error('“' + l.name + '” is missing from the team cloud: switch it on on the device that added it, or add it again.')); } : function () { return Promise.resolve(bigText(l)); };
+      producers[c.h] = function () { return Promise.resolve(layerBlob(l)); }; own(c.h, id, 0);
+      if (c.spec) c.packs.forEach(function (pk) { producers[pk.h] = function () { return Promise.resolve(packBlob(l, pk)); }; own(pk.h, id, 1); });
+      if (c.gh) { producers[c.gh] = l.kind === 'stub' && l.stubGeo ? function () { return Promise.reject(new Error('“' + l.name + '” is missing from the team cloud: switch it on on the device that added it, or add it again.')); } : function () { return Promise.resolve(bigText(l)); }; own(c.gh, id, 3); }
       hostedOf(l).forEach(function (h) {
         producers[h] = producers[h] || function () { return GC.mapStore ? GC.mapStore.text(h).then(function (t) { if (!t) throw new Error('Part of a map is missing on this device; it will retry.'); return t; }) : Promise.reject(new Error('Map storage is not available.')); };
+        own(h, id, 3);
       });
     });
     Object.keys(res.files).forEach(function (id) {
       res.files[id].forEach(function (f) {
         producers[f.h] = producers[f.h] || function () {
-          return Store.getFiles(p.id, id).then(function (fs) { var hit = fs.filter(function (x) { return x.name === f.n; })[0]; if (!hit) throw new Error('An imported file of “' + res.out[id].name + '” is missing on this iPad.'); return fileB64(hit.data); });
+          return Store.getFiles(p.id, id).then(function (fs) { var hit = fs.filter(function (x) { return x.name === f.n; })[0]; if (!hit) throw new Error('An imported file of “' + res.out[id].name + '” is missing on this device.'); return fileB64(hit.data); });
         };
+        own(f.h, id, 3);
       });
     });
     Object.keys(res.photos).forEach(function (id) {
       producers[res.photos[id]] = producers[res.photos[id]] || function () {
-        return Store.getFile(p.id, '_photos', id + '.jpg').then(function (d) { if (!d) throw new Error('A photo is missing on this iPad.'); return fileB64(d); });
+        return Store.getFile(p.id, '_photos', id + '.jpg').then(function (d) { if (!d) throw new Error('A photo is missing on this device.'); return fileB64(d); });
       };
+      own(res.photos[id], '', 2);
     });
     return api('POST', 'projects/' + p.id + '/missing', { hashes: man.blobs }).then(function (r) {
-      var list = r.missing.slice(), next = function () {
+      var failed = {}, stop = null, now = Date.now();
+      var list = r.missing.filter(function (h) {
+        var f = upFail[p.id + ':' + h];
+        if (f && now - f.t < upWait(f.n)) { failed[h] = f.msg; return false; }
+        return true;
+      }).sort(function (a, b) { return (rank[a] || 0) - (rank[b] || 0); });
+      var small = list.filter(function (h) { return (rank[h] || 0) < 3; });
+      if (small.length && small.length < list.length && !bigNext[p.id]) { // save the small things first; the big ones go up next round
+        list.slice(small.length).forEach(function (h) { failed[h] = 'still uploading'; });
+        list = small; bigNext[p.id] = true;
+      } else bigNext[p.id] = false;
+      var next = function () {
+        if (stop) return Promise.resolve();
         var h = list.shift(); if (!h) return Promise.resolve();
-        if (!producers[h]) return Promise.reject(new Error('Sync data is out of step; it will retry.'));
-        return producers[h]().then(function (txt) { return api('PUT', 'projects/' + p.id + '/blobs/' + h, txt, { timeout: 180000 }); }).then(next);
+        if (!producers[h]) { stop = new Error('Sync data is out of step; it will retry.'); return Promise.resolve(); }
+        return producers[h]().then(function (txt) {
+          return api('PUT', 'projects/' + p.id + '/blobs/' + h, txt, { timeout: 120000 + Math.round(txt.length / 40) }); // ~40 KB/s at the slowest
+        }).then(function () { delete upFail[p.id + ':' + h]; }, function (e) {
+          if (fatal(e)) { stop = e; return; }
+          var k = p.id + ':' + h, f = upFail[k] || { n: 0 }; f.n++; f.t = Date.now(); f.msg = e && e.message || String(e); upFail[k] = f; failed[h] = f.msg;
+        }).then(next);
       };
-      return Promise.all([next(), next(), next()]);
+      return Promise.all([next(), next(), next()]).then(function () { if (stop) throw stop; return { failed: failed, owner: owner }; });
     });
   }
 
@@ -488,29 +569,52 @@
           if (res.abort) return 'busy';
           var rev = rem ? rem.rev : 0;
           return Promise.resolve(apply(p, res, isOpen)).then(function () {
-            var mf = manifestOf(p, res);
+            // a layer that could not be fetched: the cloud keeps its version, and this device's copy is not sent meanwhile
+            var skip = {};
+            Object.keys(res.defer).forEach(function (id) {
+              var l = res.out[id]; if (!l) return; var c = info(l);
+              [c.h, c.gh].concat(c.spec ? c.packs.map(function (pk) { return pk.h; }) : [], hostedOf(l), (res.files[id] || []).map(function (f) { return f.h; })).forEach(function (h) { if (h) skip[h] = 1; });
+            });
+            var mf = keepCloud(manifestOf(p, res), man, res.defer, skip);
             if (man) { // the cloud version is now merged in: remember it as the base
               var rl = {}; Object.keys(man.layers).forEach(function (id) { var o = pre.remote[id] || res.out[id]; if (o && info(o).h === man.layers[id]) rl[id] = o; });
               var prev = {}; Object.keys(man.layers).forEach(function (id) { if (base && base.layers[id] && base.layers[id].h === man.layers[id]) prev[id] = base.layers[id]; });
               p.cloud = baseOf(p, rl, man.order, man.meta, man.files, rev, prev);
               p.cloud.photos = man.photos || {};
+              // a layer that could not be fetched stays as it was last synced, so the next round fetches it again
+              Object.keys(res.defer).forEach(function (id) { if (base && base.layers[id]) p.cloud.layers[id] = base.layers[id]; else delete p.cloud.layers[id]; });
             }
-            var resBase = baseOf(p, res.out, res.order, res.meta, res.files, rev);
-            resBase.photos = res.photos;
-            return downloadFiles(p, res).then(function () {
-              if (!differs(mf, man)) { p.cloud = resBase; return Store.saveProject(p, {}).then(function () { return 'ok'; }); }
-              return upload(p, res, mf).then(function () {
-                return api('PUT', 'projects/' + p.id, { baseRev: rev, manifest: mf }, { conflict: true, space: spaceOf(p) || undefined });
-              }).then(function (r) {
-                if (r.conflict) {
-                  if (++attempts > 4) throw new Error('The project keeps changing on another device; will retry.');
-                  return Store.saveProject(p, {}).then(function () { return round(r.conflict.missing ? null : r.conflict); });
-                }
-                resBase.rev = r.rev; p.cloud = resBase;
-                return Store.saveProject(p, {}).then(function () { return 'ok'; });
-              }, function (e) {
-                if (e.retry && ++attempts <= 4) return round(undefined);
-                throw e;
+            var nameOf = function (id) { return (res.out[id] && res.out[id].name) || pre.names[id] || 'a layer'; };
+            // The base after this round: this device's version of each layer the cloud now has, the cloud's own for the rest.
+            var baseFor = function (send, rv) {
+              var mine = {}; send.order.forEach(function (id) { var l = res.out[id]; if (l && res.defer[id] == null && info(l).h === send.layers[id]) mine[id] = l; });
+              var b = baseOf(p, mine, send.order, res.meta, send.files, rv, p.cloud ? p.cloud.layers : null); b.photos = send.photos; return b;
+            };
+            var notes = Object.keys(res.defer).map(function (id) { return '“' + nameOf(id) + '” has not downloaded yet (' + res.defer[id] + ')'; });
+            var done = function (send, rv) {
+              p.cloud = baseFor(send, rv); held[p.id] = notes.join('; ');
+              return Store.saveProject(p, {}).then(function () { return notes.length ? 'partial' : 'ok'; });
+            };
+            return downloadFiles(p, res, man).then(function (dl) {
+              if (dl) notes.push(dl);
+              if (!differs(mf, man)) return done(mf, rev);
+              return upload(p, res, mf).then(function (u) {
+                var bad = {}, photos = 0;
+                Object.keys(u.failed).forEach(function (h) { var o = u.owner[h]; if (o) { if (bad[o] == null) bad[o] = u.failed[h]; } else photos++; });
+                Object.keys(bad).forEach(function (id) { notes.push('“' + nameOf(id) + '” ' + (bad[id] === 'still uploading' ? 'is still uploading' : 'did not upload (' + bad[id] + ')')); });
+                if (photos) notes.push(photos + (photos === 1 ? ' photo has' : ' photos have') + ' not uploaded yet');
+                var send = keepCloud(mf, man, bad, u.failed); // everything that is up is saved; the rest keeps its cloud version
+                if (!differs(send, man)) return done(send, rev);
+                return api('PUT', 'projects/' + p.id, { baseRev: rev, manifest: send }, { conflict: true, space: spaceOf(p) || undefined }).then(function (r) {
+                  if (r.conflict) {
+                    if (++attempts > 4) throw new Error('The project keeps changing on another device; will retry.');
+                    return Store.saveProject(p, {}).then(function () { return round(r.conflict.missing ? null : r.conflict); });
+                  }
+                  return done(send, r.rev);
+                }, function (e) {
+                  if (e.retry && ++attempts <= 4) return round(undefined);
+                  throw e;
+                });
               });
             });
           });
@@ -519,6 +623,7 @@
     }
     return round(undefined).then(function (r) {
       if (!isOpen && (r === 'ok' || r === 'skip' || r === 'unlinked' || r === 'deleted')) pending(p.id, false);
+      if (!isOpen && r === 'partial') pending(p.id, true);
       return r;
     });
   }
@@ -526,7 +631,8 @@
   // ---------- scheduling ----------
   var queue = Promise.resolve(), timer = null, running = false, again = false, lastCheck = 0, warned401 = false;
   function enqueue(fn) { var r = queue.then(fn, fn); queue = r.catch(function () {}); return r; }
-  function schedule(ms) { if (!on()) return; clearTimeout(timer); timer = setTimeout(function () { run(false); }, ms); }
+  var manual = false; // tests: rounds only when asked for
+  function schedule(ms) { if (!on() || manual) return; clearTimeout(timer); timer = setTimeout(function () { run(false); }, ms); }
   /** Syncs the open project. Quiet unless something is wrong. */
   function run(force) {
     if (!on() || !GC.project) return Promise.resolve();
@@ -542,10 +648,11 @@
     return enqueue(function () { return syncProject(p, true); }).then(function (r) {
       clearTimeout(slow); running = false; warned401 = false;
       // Edits made while this round ran are not in it: go again soon.
-      if (r !== 'busy') { if (dirtyGen === gen) pending(p.id, false); else again = true; }
+      if (r === 'partial') { pending(p.id, true); setStatus('partial', held[p.id]); schedule(bigNext[p.id] ? 1500 : 15000); }
+      else if (r !== 'busy') { if (dirtyGen === gen) pending(p.id, false); else again = true; }
       if (r === 'busy') { schedule(2500); }
-      else setStatus(r === 'skip' && (p.cloudOff || !p.cloud) ? (p.cloudOff ? 'skip' : 'idle') : (r === 'unlinked' ? 'skip' : 'ok'));
-      if (again) { again = false; clearTimeout(timer); timer = setTimeout(function () { run(true); }, 1000); }
+      else if (r !== 'partial') setStatus(r === 'skip' && (p.cloudOff || !p.cloud) ? (p.cloudOff ? 'skip' : 'idle') : (r === 'unlinked' ? 'skip' : 'ok'));
+      if (again && !manual) { again = false; clearTimeout(timer); timer = setTimeout(function () { run(true); }, 1000); }
     }, function (e) {
       clearTimeout(slow); running = false;
       if (e.offline) setStatus('offline'); else if (e.signedOut) setStatus('off'); else { setStatus('error', e.status === 401 && !signedIn() ? 'the team join code was changed. Tap ☁ and sign in (or join again with the new code).' : e.message); if (e.status === 401 && !signedIn() && !warned401) GC.toast('The team join code was changed. Tap ☁ (top bar) to sign in, or join again with the new code.', 'err', 9000); }
@@ -574,8 +681,8 @@
     }).catch(function () { /* offline or not set up: next time */ });
   }
 
-  setInterval(function () { if (document.visibilityState !== 'hidden') run(false); }, 15000);
-  setInterval(function () { if (document.visibilityState !== 'hidden') syncOthers(); }, 5 * 60000);
+  setInterval(function () { if (document.visibilityState !== 'hidden' && !manual) run(false); }, 15000);
+  setInterval(function () { if (document.visibilityState !== 'hidden' && !manual) syncOthers(); }, 5 * 60000);
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') run(true);
     else if (GC.project && pendingSet()[GC.project.id]) run(true); // push before Safari suspends the page
@@ -810,7 +917,8 @@
   GC.cloud = { api: api, signedIn: signedIn, spaceOf: spaceOf, refresh: refresh, on: on, run: run, renderSettings: renderSettings, openTeam: openTeam, team: team, otherTeam: otherTeam, normCode: normCode, describe: describe, remoteList: remoteList, download: download, deleteEverywhere: deleteEverywhere, linked: linked, edit: edit, hash: hash,
     blob: getBlob, missing: function (pid, hashes) { return api('POST', 'projects/' + pid + '/missing', { hashes: hashes }).then(function (r) { return r.missing; }); }, touch: function (id) { pending(id, true); }, isPending: function (id) { return !!pendingSet()[id]; }, unchanged: unchanged,
     shelfLoad: unstub, shelfUnload: stubify, SHELF: SHELF, kindOf: kindOf,
-    _test: { hash: hash, info: info, merge: merge, mergeLayer: mergeLayer, prefetch: prefetch, apply: apply, propsOf: propsOf } };
+    _test: { hash: hash, info: info, merge: merge, mergeLayer: mergeLayer, prefetch: prefetch, apply: apply, propsOf: propsOf, keepCloud: keepCloud,
+      manual: function (v) { manual = !!v; }, clearFails: function () { upFail = {}; downFail = {}; }, idle: function () { return enqueue(function () {}); } } };
 
   // start
   if ($('btn-cloud')) $('btn-cloud').onclick = openTeam;

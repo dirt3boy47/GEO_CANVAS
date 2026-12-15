@@ -402,6 +402,21 @@ async function projectApi(request, env, ctx, parts, m, team, own) {
     if (m === 'PUT') {
       const done = await env.DB.prepare('SELECT 1 AS x FROM blobs WHERE pid = ? AND hash = ? AND idx = 0').bind(id, hash).first();
       if (done) return json({ ok: true });
+      // A large upload goes straight through to R2 as it arrives: read into memory first, tens of MB (a big GIS layer,
+      // a terrain GeoTIFF) can take the Worker over its memory limit, so the upload failed every time.
+      const len = parseInt(request.headers.get('Content-Length') || '', 10);
+      if (len > MAX_BLOB) return json({ error: 'That item is too large for cloud sync (over 90 MB).' }, 413);
+      if (env.FILES && len >= R2_MIN && request.body && typeof FixedLengthStream === 'function') {
+        const { readable, writable } = new FixedLengthStream(len);
+        const piping = request.body.pipeTo(writable);
+        await env.FILES.put(r2key(id, hash), readable, { httpMetadata: { contentType: 'text/plain; charset=utf-8' } });
+        await piping;
+        await env.DB.batch([
+          env.DB.prepare('DELETE FROM blobs WHERE pid = ? AND hash = ?').bind(id, hash),
+          env.DB.prepare('INSERT INTO blobs (pid, hash, idx, data) VALUES (?, ?, 0, ?)').bind(id, hash, R2_MARK + len)
+        ]);
+        return json({ ok: true });
+      }
       const text = await request.text();
       if (text.length > MAX_BLOB) return json({ error: 'That item is too large for cloud sync (over 90 MB).' }, 413);
       if (env.FILES && text.length >= R2_MIN) { // R2 first, then the marker that says it is complete

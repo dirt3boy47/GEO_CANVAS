@@ -87,7 +87,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   await B.evaluate(() => GC.closeModal());
   await B.evaluate(() => GC.insertLayer({ id: 'mine', name: 'My KMZ', kind: 'vector', visible: true, opacity: 1, crs: 4326, format: 'KMZ', style: { color: '#00f', width: 2 }, geojson: { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [151.95, -27.56] } }] }, created: Date.now() }, true));
   ok(await B.evaluate(() => GC.shelf.canRemove(GC.layerById('mine'))), 'anyone adds: Jo can still take off a layer they just added, before it is in the team cloud');
-  await sync(B);
+  await sync(B); await sync(B); // a new GIS layer: its details first, its data the round after
   ok(await B.evaluate(() => !GC.shelf.canRemove(GC.layerById('mine'))), 'once in the team cloud only admins remove it');
   await sync(A);
   ok((await L(A, 'mine')).kind === 'stub', 'Jo’s new layer reaches Sam on the shelf (not loaded)');
