@@ -32,8 +32,10 @@
     drawing: { f: 'items', key: function (it) { return it.id; }, clean: function (it) { return Ink.stripCache(it); } },
     track: { f: 'tracks', key: function (t) { return 's' + t.started; }, clean: function (t) { return { name: t.name, points: t.points, distance: t.distance, started: t.started }; } },
     waypoints: { f: 'waypoints', key: function (w) { return w.time != null ? 't' + w.time : 'j' + hash(JSON.stringify(w)); }, clean: function (w) { return w; } },
-    // permits (js/permits.js): changed on two devices, the newer details win and both logs are kept
-    permits: { f: 'permits', key: function (p) { return p.id; }, clean: function (p) { return p; }, combine: function (a, b) { return GC.permits ? GC.permits.combine(a, b) : a; } }
+    // permits (js/permits.js): changed on two devices, the newer details win and both logs are kept. union: whenever this
+    // device and the cloud differ, the two are joined (every permit, every step of each) whatever this device believes it
+    // synced last, so a permit or a step of one (approved, closed…) is never lost: none is ever deleted, and a log only grows.
+    permits: { f: 'permits', union: true, key: function (p) { return p.id; }, clean: function (p) { return p; }, combine: function (a, b) { return GC.permits ? GC.permits.combine(a, b) : a; } }
   };
   var linfo = new WeakMap(), icache = new WeakMap(), gcache = new WeakMap(), dirtyGen = 0;
   // Imported GIS geometry is stored as its own blob, so showing/hiding placemarks or restyling re-sends only a few bytes.
@@ -254,7 +256,8 @@
     if (man) Object.keys(man.layers).forEach(function (lid) {
       var rh = man.layers[lid], bh = B.layers[lid] && B.layers[lid].h, lh = local[lid] && info(local[lid]).h;
       var legacy = ws && local[lid] && local[lid].kind === 'stub' && !local[lid].dl; // on the shelf of an older version: listed now (below)
-      if ((rh === bh || rh === lh) && !legacy) return;
+      var un = local[lid] && COLL[local[lid].kind] && COLL[local[lid].kind].union; // permits: joined with the cloud's whenever they differ
+      if ((rh === lh || (rh === bh && !un)) && !legacy) return;
       if (legacy) pre.conv[lid] = 1;
       var dk = p.id + ':' + rh, df = downFail[dk];
       if (df && Date.now() - df.t < upWait(df.n)) { pre.defer[lid] = df.msg; return; }
@@ -307,6 +310,12 @@
     var lmap = {}, larr = lo[spec.f] || [], rarr = ro[spec.f] || [];
     li.keys.forEach(function (k, i) { lmap[k] = i; });
     var items = [], seen = {};
+    if (spec.union) { // permits: all of both, a permit on both sides joined (whatever the base says)
+      ri.keys.forEach(function (k, i) { seen[k] = true; var j = lmap[k]; items.push(j == null ? rarr[i] : li.ih[j] === ri.ih[i] ? larr[j] : spec.combine(larr[j], rarr[i])); });
+      li.keys.forEach(function (k, j) { if (!seen[k]) items.push(larr[j]); });
+      out[spec.f] = items;
+      return out;
+    }
     ri.keys.forEach(function (k, i) {
       seen[k] = true;
       var r = ri.ih[i], j = lmap[k], l = j == null ? undefined : li.ih[j], b = bk[k];
@@ -334,6 +343,14 @@
       var keep = function () { if (lo) { out[lid] = lo; src[lid] = 'local'; } };
       if (pre.conv && pre.conv[lid] && pre.remote[lid] && (lh === rh || rh === bh)) { out[lid] = pre.remote[lid]; src[lid] = 'remote'; return; } // an older version's shelf stub, now listed
       var take = function () { if (rh) { var o = remote(); if (o) { out[lid] = o; src[lid] = 'remote'; } else keep(); } };
+      if (lo && rh && lh !== rh && COLL[lo.kind] && COLL[lo.kind].union && !(pre.defer && pre.defer[lid] != null)) { // permits: always joined
+        var ru = remote(); if (!ru) { keep(); return; }
+        if (ru.kind === lo.kind) {
+          var mu = mergeLayer(lo, ru, be), hu = info(mu).h;
+          if (hu === lh) keep(); else if (hu === rh) { out[lid] = ru; src[lid] = 'remote'; } else { out[lid] = mu; src[lid] = 'merged'; }
+          return;
+        }
+      }
       if (lh === rh || rh === bh) keep();
       else if (lh === bh || !lo) take();
       else if (!rh || !COLL[lo.kind]) keep();
@@ -574,6 +591,10 @@
     });
   }
 
+  /** Saves the project with its new sync base (p.cloud), in one go with every layer the base now says was synced in a
+      different version than the base stored before (js/store.js saveProject): the base is never stored ahead of the layers. */
+  function saveBase(p) { return Store.saveProject(p, {}, { base: true }); }
+
   /** One full sync of a project: fetch, merge, apply, push. Returns 'ok' | 'skip' | 'busy' | 'unlinked' | 'deleted'. */
   function syncProject(p, isOpen) {
     var attempts = 0;
@@ -588,7 +609,7 @@
           }
           if (base) { // deleted from the cloud on another device: keep this copy, stop sharing it
             delete p.cloud; p.cloudOff = true;
-            return Store.saveProject(p, {}).then(function () {
+            return Store.saveProject(p, {}, { base: true }).then(function () {
               if (isOpen) GC.toast('“' + p.name + '” was removed from the cloud on another device. It is still on this iPad, no longer shared.', 'warn', 9000);
               return 'unlinked';
             });
@@ -633,7 +654,7 @@
             var notes = Object.keys(res.defer).map(function (id) { return '“' + nameOf(id) + '” ' + (res.defer[id] === STILL ? 'is still downloading' : 'has not downloaded yet (' + res.defer[id] + ')'); });
             var done = function (send, rv) {
               p.cloud = baseFor(send, rv); held[p.id] = notes.join('; ');
-              return Store.saveProject(p, {}).then(function () { return notes.length ? 'partial' : 'ok'; });
+              return saveBase(p).then(function () { return notes.length ? 'partial' : 'ok'; });
             };
             return downloadFiles(p, res, man).then(function (dl) {
               if (dl) notes.push(dl);
@@ -648,7 +669,7 @@
                 return api('PUT', 'projects/' + p.id, { baseRev: rev, manifest: send }, { conflict: true, space: spaceOf(p) || undefined }).then(function (r) {
                   if (r.conflict) {
                     if (++attempts > 4) throw new Error('The project keeps changing on another device; will retry.');
-                    return Store.saveProject(p, {}).then(function () { return round(r.conflict.missing ? null : r.conflict); });
+                    return saveBase(p).then(function () { return round(r.conflict.missing ? null : r.conflict); });
                   }
                   return done(send, r.rev);
                 }, function (e) {
@@ -1038,7 +1059,7 @@
             var man = rem && rem.manifest, here = {}; synced(p).forEach(function (l) { here[l.id] = 1; });
             if (man && p.cloud && p.cloud.layers) man.order.forEach(function (id) { if (!here[id]) delete p.cloud.layers[id]; });
             linfo = new WeakMap();
-            return Store.saveProject(p, {});
+            return Store.saveProject(p, {}, { base: true }); // entries only taken out: the base gets older, never ahead of the layers
           });
         }).then(function () {
           lastCheck = 0; var go = function (n) { return run(true).then(function () { return enqueue(function () {}); }).then(function () { return n > 1 && (pendingSet()[p.id]) ? go(n - 1) : null; }); };

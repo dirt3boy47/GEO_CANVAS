@@ -913,7 +913,7 @@
       b.onclick = function () {
         var x = find(id); if (!x) return; var p = x.p, k = b.getAttribute('data-doc'), d = (p.docs || []).filter(function (q) { return q.id === b.getAttribute('data-id'); })[0];
         if (k === 'open' && d) docBlob(d).then(function (bl) { GC.saveBlob(bl, d.name); }, function (e) { GC.toast(e.message, 'err', 7000); });
-        else if (k === 'del' && d) GC.confirm('Remove document', 'Remove “' + d.name + '” from ' + p.no + '? It stays in the permit’s history.', 'Remove', true).then(function (yes) { if (!yes) return; var c = find(id); commit(c.l, c.p, ev('detach', { note: d.name }), { docs: (c.p.docs || []).filter(function (q) { return q.id !== d.id; }) }); sheet(id); });
+        else if (k === 'del' && d) GC.confirm('Remove document', 'Remove “' + d.name + '” from ' + p.no + '? It stays in the permit’s history.', 'Remove', true).then(function (yes) { if (!yes) return; var c = find(id); commit(c.l, c.p, ev('detach', { note: d.name, doc: d.id }), { docs: (c.p.docs || []).filter(function (q) { return q.id !== d.id; }) }); sheet(id); });
         else if (k === 'zip') { GC.busy('Packing the documents…'); var z = new JSZip(), seen = {}; Promise.all((p.docs || []).map(function (q) { return docBlob(q).then(function (bl) { var n = catName(q.cat).split(' (')[0].replace(/[\\/:*?"<>|]+/g, '') + '/' + q.name; while (seen[n]) n = n.replace(/(\.[^.]*)?$/, ' (2)$1'); seen[n] = 1; z.file(n, bl); }); })).then(function () { return z.generateAsync({ type: 'blob' }); }).then(function (bl) { GC.busy(null); GC.saveBlob(bl, p.no + ' documents.zip'); }, function (e) { GC.busy(null); GC.toast(e.message, 'err', 7000); }); }
         else if (k === 'add') docDialog(function (cat) { addDocs(cat).then(function (ds) { if (!ds.length) return; var c = find(id); commit(c.l, c.p, ev('attach', { note: ds.map(function (q) { return q.name; }).join(', '), cat: cat }), { docs: (c.p.docs || []).concat(ds) }); GC.toast(ds.length + (ds.length === 1 ? ' document' : ' documents') + ' attached to ' + p.no + '.', 'ok'); sheet(id); }); sheet(id); }, function () { sheet(id); }); // the sheet comes back at once: a cancelled file picker tells nobody
       };
@@ -1411,11 +1411,22 @@
   if ($('btn-permits')) $('btn-permits').onclick = open;
 
   GC.permits = { sigPad: sigPad, assets: assets, assetService: assetService, assetType: assetType, assetCh: assetCh, taggable: taggable, tagFields: tagFields, tagBind: tagBind, tagRead: tagRead, tagInfo: tagInfo, tagBadge: tagBadge, tagDialog: tagDialog, tagDist: tagDist, open: open, create: create, sheet: sheet, act: act, render: render, paint: paint, inspect: inspect, status: status, clashes: clashes, all: all, find: find, alerts: alerts, pdf: pdf, csv: csv,
-    combine: function (a, b) { // the same permit changed on two devices: the newer details, both logs
-      var w = (b.edited || 0) > (a.edited || 0) ? b : a, seen = {}, log = [];
+    combine: function (a, b) { // the same permit changed on two devices: the newer details, both logs (the status comes from the log)
+      // the same answer on every device, whichever is a and b, so devices agree after one sync
+      var ea = a.edited || 0, eb = b.edited || 0, w = eb > ea ? b : ea > eb ? a : JSON.stringify(b) > JSON.stringify(a) ? b : a, o = w === a ? b : a, seen = {}, log = [];
       (a.log || []).concat(b.log || []).forEach(function (e) { if (e && !seen[e.id]) { seen[e.id] = 1; log.push(e); } });
-      log.sort(function (x, y) { return (x.t - y.t) || (x.id < y.id ? -1 : 1); });
-      return Object.assign({}, w, { log: log });
+      log.sort(function (x, y) { return (x.t - y.t) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0); });
+      var r = Object.assign({}, w, { log: log });
+      if (w.docs || o.docs) { // documents attached on either device, less the ones removed on either (a "detach" in the log)
+        var gone = log.filter(function (e) { return e.act === 'detach'; }), ds = {}, docs = [];
+        (w.docs || []).concat(o.docs || []).forEach(function (d) {
+          if (!d || ds[d.id]) return; ds[d.id] = 1;
+          if (gone.some(function (e) { return e.doc ? e.doc === d.id : e.note === d.name && e.t >= (d.t || 0); })) return;
+          docs.push(d);
+        });
+        r.docs = docs;
+      }
+      return r;
     },
     TYPES: TYPES, ST: ST, _lastPdf: null };
 })(window);

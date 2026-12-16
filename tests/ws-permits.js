@@ -132,6 +132,53 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   await reopen(B);
   ok(await B.evaluate(() => GC.project.layers.find(l => l.kind === 'permits').permits.some(p => p.no === 'PTE-after-drop')), 'iPad: and it was saved on the device (still there after a restart)');
 
+  // ----- a permit closed on the iPad stays closed -----
+  // The iPad case: the close was synced, but Safari dropped the save of the Permits layer itself while the record of what
+  // had been synced was saved (older versions saved the two apart). After a restart the iPad had the permit open again
+  // and took that for an edit of its own: the sync sent it back up, and the close was undone for everyone.
+  const stageOf = (p, id) => p.evaluate(id => { const l = GC.project.layers.find(l => l.kind === 'permits'), q = l && l.permits.find(x => x.id === id); return q ? GC.permits.status(q).k : 'missing'; }, id);
+  const closeOn = (p, id, by) => p.evaluate(([id, by]) => { const l = GC.project.layers.find(l => l.kind === 'permits'), i = l.permits.findIndex(x => x.id === id), q = Object.assign({}, l.permits[i]);
+    q.log = q.log.concat([{ id: 'close-' + id + '-' + by, t: Date.now(), act: 'close', by, uid: by }]); q.edited = Date.now(); l.permits = l.permits.slice(); l.permits[i] = q; GC.markDirty(l.id, true); }, [id, by]);
+  const oldPermits = await B.evaluate(() => JSON.parse(JSON.stringify(GC.project.layers.find(l => l.kind === 'permits').permits)));
+  await closeOn(B, 'pm2', 'iPad');
+  await sync(B); await sync(A);
+  ok(await stageOf(A, 'pm2') === 'closed', 'a permit closed on the iPad is closed on the PC');
+  await B.evaluate(old => Store.loadProject(GC.project.id).then(q => { q.layers.find(l => l.kind === 'permits').permits = old; return Store.saveProject(q, { permits: true }); }), oldPermits); // the stored layer from before the close; the synced record stays
+  await reopen(B);
+  await sync(B); await sync(B); await sync(A); await sync(B);
+  const sB = await stageOf(B, 'pm2'), sA = await stageOf(A, 'pm2');
+  ok(sB === 'closed' && sA === 'closed', 'the iPad’s stored copy from before the close does not open the permit again, here or for anyone (iPad ' + sB + ', PC ' + sA + ')');
+  // closed on the PC while the iPad, offline, changed the same permit: both steps kept everywhere
+  await closeOn(A, 'pm3', 'PC');
+  await B.evaluate(() => { const l = GC.project.layers.find(l => l.kind === 'permits'), i = l.permits.findIndex(x => x.id === 'pm3'), q = Object.assign({}, l.permits[i]);
+    q.log = q.log.concat([{ id: 'note-pm3', t: Date.now() - 1000, act: 'note', by: 'iPad', uid: 'iPad', note: 'checked' }]); q.edited = Date.now() + 5000; l.permits = l.permits.slice(); l.permits[i] = q; GC.markDirty(l.id, true); });
+  await sync(A); await sync(B); await sync(A); await sync(B);
+  const both = await Promise.all([A, B].map(p => p.evaluate(() => { const q = GC.project.layers.find(l => l.kind === 'permits').permits.find(x => x.id === 'pm3'); return GC.permits.status(q).k + ':' + q.log.map(e => e.act).join(','); })));
+  ok(both[0] === both[1] && /^closed:/.test(both[0]) && /note/.test(both[0]), 'changed on both devices at once: the close and the other device’s step are both kept, the same on both (' + both.join(' / ') + ')');
+  const permH = p => p.evaluate(() => GC.cloud._test.info(GC.project.layers.find(l => l.kind === 'permits')).h);
+  ok(await permH(A) === await permH(B), 'the Permits layer is exactly the same on both devices');
+  for (const [p, nm] of [[A, 'PC'], [B, 'iPad']]) {
+    await p.evaluate(() => GC.cloud.check());
+    await p.waitForFunction(() => /Different here/.test((document.querySelector('#sc-body') || {}).textContent || ''), null, { timeout: 30000 });
+    const t = (await p.textContent('#sc-body')).replace(/\s+/g, ' ');
+    ok(/Different here\s*none/.test(t) && /Only in the cloud\s*none/.test(t) && /Only on this device\s*none/.test(t), nm + ': Sync check finds nothing different (' + t.slice(t.indexOf('In the cloud')) + ')');
+    await p.evaluate(() => GC.closeModal());
+  }
+  // what is stored on each device: the record of what was synced matches the layers stored
+  for (const [p, nm] of [[A, 'PC'], [B, 'iPad']]) {
+    const bad = await p.evaluate(() => GC.saveNow().then(() => Store.loadProject(GC.project.id)).then(q => q.layers.filter(l => q.cloud.layers[l.id] && q.cloud.layers[l.id].h !== GC.cloud._test.info(l).h).map(l => l.name)));
+    ok(bad.length === 0, nm + ': its stored layers are the ones its sync record says (' + bad.join(', ') + ')');
+  }
+  // storage: the sync record is never stored ahead of the layers it describes
+  const keep = await B.evaluate(() => Store.loadProject(GC.project.id).then(q => {
+    q.id = 'scratch-store'; delete q.job; return Store.saveProject(q, null).then(() => {
+      const l = q.layers.find(x => x.kind === 'permits'); q.cloud = JSON.parse(JSON.stringify(q.cloud)); q.cloud.layers[l.id].h = 'newer'; l.permits = l.permits.concat([{ id: 'zz', no: 'X', log: [] }]);
+      return Store.saveProject(q, {}).then(() => Store.loadProject(q.id)).then(r => { const a = r.cloud.layers[l.id].h, n1 = r.layers.find(x => x.id === l.id).permits.length;
+        return Store.saveProject(q, {}, { base: true }).then(() => Store.loadProject(q.id)).then(r2 => { const out = { kept: a !== 'newer' && n1 === l.permits.length - 1, base: r2.cloud.layers[l.id].h === 'newer' && r2.layers.find(x => x.id === l.id).permits.length === l.permits.length }; return Store.deleteProject(q.id).then(() => out); }); });
+    });
+  }));
+  ok(keep.kept && keep.base, 'storage: an ordinary save keeps the stored sync record; the sync saves its record together with the layers it changed for (' + JSON.stringify(keep) + ')');
+
   ok(errs.length === 0, 'no page errors' + (errs.length ? ': ' + errs.join('; ') : ''));
   await b.close();
   console.log(fails ? fails + ' FAILED' : 'ALL PASS'); process.exit(fails ? 1 : 0);

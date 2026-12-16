@@ -35,7 +35,7 @@
   /** A closed or lost connection (not a full disk): worth opening the database again and retrying once. */
   function lost(e) { if (e && e.dropped) return true; var n = e && e.name, m = String(e && e.message || ''); return n === 'InvalidStateError' || n === 'UnknownError' || /closing|closed|connection|server lost/i.test(m); }
   function tx(store, mode, fn, retried) {
-    if (memory) return Promise.resolve(fn(null, memory[store]));
+    if (memory) return Promise.resolve(fn(null, Array.isArray(store) ? memory : memory[store]));
     var again = function (e) {
       if (retried || !lost(e)) throw e;
       if (db) { try { db.close(); } catch (x) { /* already closed */ } }
@@ -45,7 +45,7 @@
     return (db ? Promise.resolve(db) : connect()).then(function (d) {
       return new Promise(function (res, rej) {
         var t, s, out;
-        try { t = d.transaction(store, mode); s = t.objectStore(store); out = fn(s, null); } catch (e) { rej(e); return; }
+        try { t = d.transaction(store, mode); s = Array.isArray(store) ? t : t.objectStore(store); out = fn(s, null); } catch (e) { rej(e); return; } // several stores: fn gets the transaction
         t.oncomplete = function () { res(out && typeof out === 'object' && 'readyState' in out ? out.result : out); };
         t.onerror = function () { rej(t.error || new Error('Storage error')); };
         t.onabort = function () { var e = t.error; if (!e) { e = new Error('Storage was full or blocked'); e.dropped = true; } rej(e); }; // no reason given: the connection went
@@ -95,14 +95,34 @@
         });
       });
     },
-    /** Saves metadata and the given layers (all when dirty is null). */
-    saveProject: function (p, dirty) {
+    /** Saves metadata and the given layers (all when dirty is null), all or nothing.
+        The cloud sync's record of what was last synced (p.cloud, its base) must never be stored ahead of the layers it
+        describes: after a reload, the older stored copy of a layer would look like an edit made here, and the sync would
+        send it back up, undoing the newer version (a closed permit open again) for everyone. So p.cloud is written only
+        when all layers are, when it is removed, or with opts.base (js/cloud.js), which also writes every layer whose entry
+        in it changed from the one stored; any other save keeps the stored one. */
+    saveProject: function (p, dirty, opts) {
       var meta = {}; for (var k in p) if (k !== 'layers') meta[k] = p[k];
       meta.layerOrder = p.layers.map(function (l) { return l.id; });
       meta.modified = Date.now();
       p.modified = meta.modified;
-      var jobs = p.layers.filter(function (l) { return !dirty || dirty[l.id]; }).map(function (l) { return put('layers', p.id + ':' + l.id, clean(l)); });
-      return Promise.all(jobs).then(function () { return put('projects', p.id, meta); });
+      var key = function (l) { return p.id + ':' + l.id; };
+      var ls = p.layers.filter(function (l) { return !dirty || dirty[l.id]; });
+      var base = !!(opts && opts.base), asIs = !dirty || !('cloud' in meta);
+      var settle = function (old, putLayer) { // old: the stored record
+        if (base && !asIs) {
+          var ob = (old && old.cloud && old.cloud.layers) || {}, nb = (meta.cloud && meta.cloud.layers) || {};
+          p.layers.forEach(function (l) { var a = nb[l.id], b = ob[l.id]; if (a && !dirty[l.id] && (!b || a.h !== b.h)) putLayer(l); });
+        } else if (!asIs && old) { if ('cloud' in old) meta.cloud = old.cloud; else delete meta.cloud; }
+      };
+      return tx(['layers', 'projects'], 'readwrite', function (t, m) {
+        if (m) { ls.forEach(function (l) { m.layers[key(l)] = clean(l); }); settle(m.projects[p.id], function (l) { m.layers[key(l)] = clean(l); }); m.projects[p.id] = meta; return; }
+        var sl = t.objectStore('layers'), sp = t.objectStore('projects'), putLayer = function (l) { sl.put(clean(l), key(l)); };
+        ls.forEach(putLayer);
+        if (asIs) { sp.put(meta, p.id); return; }
+        var r = sp.get(p.id);
+        r.onsuccess = function () { settle(r.result, putLayer); sp.put(meta, p.id); };
+      });
     },
     deleteLayer: function (pid, lid) { return Promise.all([del('layers', pid + ':' + lid), delPrefix('files', pid + ':' + lid + ':')]); },
     deleteProject: function (id) { return Promise.all([del('projects', id), delPrefix('layers', id + ':'), delPrefix('files', id + ':')]); },
