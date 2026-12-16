@@ -128,8 +128,10 @@
       case 'foreign': return { cls: 'warn', short: 'Other team', long: 'This project belongs to a team this iPad has left, so it is kept on this iPad only and not saved to “' + (team() ? team().name : 'this team') + '”.' };
       case 'skip': if (GC.project && GC.project.job) return { cls: 'job', short: 'Kept on this device', long: 'A private job: kept on this device, works offline, and the team’s changes don’t come in. Projects › Send to team when it’s ready.' };
         return { cls: 'warn', short: 'Not in cloud', long: 'This project was removed from the team cloud on another device. Projects › Upload again to share it again.' };
-      case 'partial': return /still uploading/.test(status.msg) && !/did not|not downloaded|not uploaded/.test(status.msg)
-          ? { cls: 'busy', short: 'Uploading…', long: 'Saved to the cloud, and still uploading: ' + status.msg.replace(/ is still uploading/g, '') + '. The other devices already have everything else.' }
+      case 'partial': return /still (up|down)loading/.test(status.msg) && !/did not|not downloaded|not uploaded/.test(status.msg)
+          ? (/still uploading/.test(status.msg)
+            ? { cls: 'busy', short: 'Uploading…', long: 'Saved to the cloud, and still uploading: ' + status.msg + '. The other devices already have everything else.' }
+            : { cls: 'busy', short: 'Downloading…', long: 'Bringing in the cloud’s changes, one big layer at a time: ' + status.msg + '. Everything else is here already.' })
           : { cls: 'warn', short: 'Partly saved', long: 'Saved to the cloud, except: ' + status.msg + '. It keeps trying by itself; everything else is up to date on your other devices.' };
       case 'ok': return { cls: 'ok', short: 'Saved ' + hhmm(status.at), long: 'All changes saved to the cloud at ' + hhmm(status.at) + '.' };
       default: return { cls: 'idle', short: 'Ready', long: 'Connected to ' + (team() ? '“' + team().name + '”' : 'the team cloud') + '. Changes save by themselves.' };
@@ -209,7 +211,7 @@
 
   /** Downloads remote layers the merge may need, and hashes local source files not yet known. */
   function prefetch(p, base, man) {
-    var pre = { remote: {}, defer: {}, names: {} }, B = base || EMPTY, local = {}, packIndex = {}, geoIndex = {}, fetches = [];
+    var bigLeft = 1, pre = { remote: {}, defer: {}, names: {} }, B = base || EMPTY, local = {}, packIndex = {}, geoIndex = {}, fetches = [];
     synced(p).forEach(function (l) {
       local[l.id] = l; var c = info(l);
       if (c.spec) c.packs.forEach(function (pk) { packIndex[pk.h] = { l: l, pk: pk }; });
@@ -243,6 +245,8 @@
         }
         if (o.geo) {
           var field = BIG[kindOf(l)] || 'geojson';
+          // one big layer's data per round: each is applied and saved as it arrives, and an iPad never holds several at once
+          if (geoIndex[o.geo] == null) { if (bigLeft <= 0) { pre.defer[lid] = STILL; pre.more = true; return; } bigLeft--; }
           return (geoIndex[o.geo] != null ? Promise.resolve(geoIndex[o.geo]) : getBlob(p.id, o.geo).then(function (t) { return field === 'dataURL' ? t : JSON.parse(t); })).then(function (g) { l[field] = g; pre.remote[lid] = l; });
         }
         if (!o.coll) { pre.remote[lid] = l; return; }
@@ -452,7 +456,13 @@
       again next round instead of stopping the sync; resolves a note saying what is still to come, or ''. */
   function downloadFiles(p, res, man) {
     var misses = 0, tasks = [], R = (man && man.files) || {};
-    var get = function (h, put) { return function () { return getBlob(p.id, h).then(put).catch(function (e) { if (fatal(e)) throw e; misses++; }); }; };
+    var heavy = false, later = 0;
+    var get = function (h, put) {
+      return function () {
+        if (heavy) { later++; return Promise.resolve(); } // after a big file, the rest come next round (memory)
+        return getBlob(p.id, h).then(function (b64) { if (b64.length > 4e6) heavy = true; return put(b64); }).catch(function (e) { if (fatal(e)) throw e; misses++; });
+      };
+    };
     var photoJob = Store.fileNames(p.id, '_photos').then(function (names) {
       var have = {}; names.forEach(function (n) { have[n] = true; });
       Object.keys(res.photos).filter(function (id) { return !have[id + '.jpg']; }).forEach(function (id) {
@@ -469,13 +479,15 @@
         need.forEach(function (f) { tasks.push(get(f.h, function (b64) { return Store.putFile(p.id, id, f.n, b64ToAb(b64)).then(function () { if (--left === 0 && res.src[id] !== 'local') fileCache[p.id + ':' + id] = res.files[id]; }); })); });
       });
     });
-    return Promise.all([photoJob].concat(fileJobs)).then(function () { return pool(tasks, 3); }).then(function () {
-      return misses ? misses + (misses === 1 ? ' file or photo has' : ' files or photos have') + ' not downloaded yet' : '';
+    return Promise.all([photoJob].concat(fileJobs)).then(function () { return pool(tasks, 1); }).then(function () {
+      if (later) bigNext[p.id + ':files'] = true; else delete bigNext[p.id + ':files'];
+      return (later ? later + (later === 1 ? ' file is' : ' files are') + ' still downloading' : '') + (later && misses ? '; ' : '') +
+        (misses ? misses + (misses === 1 ? ' file or photo has' : ' files or photos have') + ' not downloaded yet' : '');
     });
   }
 
   // An upload that failed is tried again after a growing wait, so one stuck item never holds the others up.
-  var upFail = {}, downFail = {}, bigNext = {}, held = {};
+  var upFail = {}, downFail = {}, bigNext = {}, held = {}, STILL = 'still downloading';
   function upWait(n) { return Math.min(30000 * Math.pow(2, n - 1), 30 * 60000); }
   /** Uploads the blobs the cloud is missing: small ones first (layer details, drawings, photos), then big data (imported
       GIS layers, terrain, plans, source files). When both are missing, the big ones wait for the next round, so the
@@ -590,7 +602,8 @@
               var mine = {}; send.order.forEach(function (id) { var l = res.out[id]; if (l && res.defer[id] == null && info(l).h === send.layers[id]) mine[id] = l; });
               var b = baseOf(p, mine, send.order, res.meta, send.files, rv, p.cloud ? p.cloud.layers : null); b.photos = send.photos; return b;
             };
-            var notes = Object.keys(res.defer).map(function (id) { return '“' + nameOf(id) + '” has not downloaded yet (' + res.defer[id] + ')'; });
+            bigNext[p.id + ':down'] = !!pre.more;
+            var notes = Object.keys(res.defer).map(function (id) { return '“' + nameOf(id) + '” ' + (res.defer[id] === STILL ? 'is still downloading' : 'has not downloaded yet (' + res.defer[id] + ')'); });
             var done = function (send, rv) {
               p.cloud = baseFor(send, rv); held[p.id] = notes.join('; ');
               return Store.saveProject(p, {}).then(function () { return notes.length ? 'partial' : 'ok'; });
@@ -648,7 +661,7 @@
     return enqueue(function () { return syncProject(p, true); }).then(function (r) {
       clearTimeout(slow); running = false; warned401 = false;
       // Edits made while this round ran are not in it: go again soon.
-      if (r === 'partial') { pending(p.id, true); setStatus('partial', held[p.id]); schedule(bigNext[p.id] ? 1500 : 15000); }
+      if (r === 'partial') { pending(p.id, true); setStatus('partial', held[p.id]); schedule(bigNext[p.id] || bigNext[p.id + ':down'] || bigNext[p.id + ':files'] ? 1500 : 15000); }
       else if (r !== 'busy') { if (dirtyGen === gen) pending(p.id, false); else again = true; }
       if (r === 'busy') { schedule(2500); }
       else if (r !== 'partial') setStatus(r === 'skip' && (p.cloudOff || !p.cloud) ? (p.cloudOff ? 'skip' : 'idle') : (r === 'unlinked' ? 'skip' : 'ok'));

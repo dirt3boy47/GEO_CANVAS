@@ -84,6 +84,19 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   lb = await layers(B.p);
   ok(lb.some(x => /^CD DBYD Utilities \(5999\)/.test(x)) && st.short !== 'Partly saved', 'B: once it downloads, B has the newer layer (' + st.short + ')');
 
+  // ----- B brings in big layers one per round, each saved as it arrives; small ones come straight away -----
+  await A.p.evaluate(([x, y]) => { GC.insertLayer(x); GC.insertLayer(y); }, [big('Survey A', 1500), big('Survey B', 1500)]);
+  await note(A.p, 'five');
+  await sync(A.p); await sync(A.p);
+  st = await sync(B.p);
+  lb = await layers(B.p);
+  const got1 = lb.filter(x => /^Survey [AB] \(1500\)/.test(x)).length;
+  ok(st.short === 'Downloading…' && got1 === 1 && /five/.test(await notes(B.p)), 'B: the note and one big layer arrive in the first round, the other is still downloading (' + st.short + ': ' + st.long + ')');
+  st = await sync(B.p);
+  lb = await layers(B.p);
+  ok(lb.filter(x => /^Survey [AB] \(1500\)/.test(x)).length === 2 && st.cls === 'ok', 'B: the second big layer arrives next round (' + st.short + ')');
+  ok(await B.p.evaluate(() => Store.loadProject(GC.project.id).then(q => q.layers.filter(l => /^Survey/.test(l.name) && l.geojson && l.geojson.features.length === 1500).length)) === 2, 'B: both are saved on the device');
+
   // ----- keepCloud: what a partial manifest keeps -----
   const kc = await A.p.evaluate(() => {
     const man = { order: ['a', 'b'], layers: { a: 'ha', b: 'hb' }, files: { b: [{ n: 'f', h: 'hf' }] }, photos: { p1: 'hp' }, blobs: ['ha', 'hb', 'hf', 'hp'] };
