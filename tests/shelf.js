@@ -21,7 +21,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
     await p.waitForFunction(() => GC.workspace.isWs(GC.project));
     return p;
   }
-  const sync = p => p.evaluate(() => GC.saveNow().then(() => GC.cloud.run(true)));
+  const sync = p => p.evaluate(() => GC.saveNow().then(() => GC.cloud.run(true)).then(() => GC.cloud._test.downloads())); // and the background downloads it started
   const rev = p => p.evaluate(() => GC.cloud.api('GET', 'projects/' + GC.project.id).then(r => r.rev));
   const L = (p, id) => p.evaluate(id => { const l = GC.layerById(id); return l && { kind: l.kind, stubOf: l.stubOf, stubGeo: !!l.stubGeo, visible: l.visible, opacity: l.opacity, n: l.geojson ? l.geojson.features.length : null, img: !!l.dataURL, shelfOn: !!l.shelfOn, h: GC.cloud._test.info(l).h }; }, id);
 
@@ -29,9 +29,9 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   const A = await device('Sam');
   await A.evaluate(() => {
     const feats = []; for (let i = 0; i < 200; i++) feats.push({ type: 'Feature', properties: { name: 'Gas ' + i }, geometry: { type: 'LineString', coordinates: [[151.95 + i * 1e-4, -27.56], [151.95 + i * 1e-4, -27.559]] } });
-    GC.insertLayer({ id: 'kml', name: 'Gas mains', kind: 'vector', visible: true, opacity: 1, locked: true, crs: 4326, format: 'KML', style: { color: '#ff9800', width: 2 }, geojson: { type: 'FeatureCollection', features: feats }, permitTag: 'services', created: Date.now() }, true);
+    GC.insertLayer({ id: 'kml', name: 'Gas mains', kind: 'vector', visible: false, opacity: 1, locked: true, crs: 4326, format: 'KML', style: { color: '#ff9800', width: 2 }, geojson: { type: 'FeatureCollection', features: feats }, permitTag: 'services', created: Date.now() }, true);
     const cv = document.createElement('canvas'); cv.width = cv.height = 16; cv.getContext('2d').fillRect(0, 0, 8, 8);
-    GC.insertLayer({ id: 'plan', name: 'Stage 2 plan', kind: 'raster', visible: true, opacity: 0.85, locked: true, dataURL: cv.toDataURL(), bounds: [[-27.565, 151.945], [-27.555, 151.955]], format: 'Plan', created: Date.now() }, true);
+    GC.insertLayer({ id: 'plan', name: 'Stage 2 plan', kind: 'raster', visible: false, opacity: 0.85, locked: true, dataURL: cv.toDataURL(), bounds: [[-27.565, 151.945], [-27.555, 151.955]], format: 'Plan', created: Date.now() }, true);
     const d = GC.drawingLayers()[0]; GC.editLayer(d.id, items => items.concat([{ id: 'n1', type: 'text', at: [-27.56, 151.95], text: 'Start here', size: 16, color: '#f00', opacity: 1, z0: 16, created: Date.now() }]));
     GC.map.setView([-27.5595, 151.951], 16, { animate: false });
   });
@@ -53,7 +53,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   ok(pl && pl.kind === 'stub' && !pl.img, 'the plan is on the shelf too (no picture downloaded)');
   ok(k.h === hA.h && pl.h === hPlan.h, 'a shelf layer hashes exactly like the full layer (it syncs without being downloaded)');
   ok(await B.evaluate(id => { const l = GC.layerById(id); return l && l.items.length === 1 && l.visible; }, ann), 'annotations are shared and on for everyone');
-  ok(await B.evaluate(() => !document.querySelector('#layer-list .layer[data-id="kml"]') && !document.querySelector('#layer-list .layer[data-id="plan"]')), 'shelf layers not on the device are not in the layer list');
+  ok(await B.evaluate(() => ['kml', 'plan'].every(id => { const r = document.querySelector('#layer-list .layer[data-id="' + id + '"]'); return r && /in the cloud · switch it on/.test(r.textContent); })), 'every shelf layer is in the layer list, the ones not on the device marked “in the cloud · switch it on”');
   ok(await B.evaluate(() => { const s = document.getElementById('shelf-bar'); return s && !s.hidden && /2 reference layers · 0 on your map/.test(s.textContent); }), 'the Team shelf bar shows 2 reference layers, 0 on your map');
   ok(await B.evaluate(() => GC.permits.clashes({ id: 'x', type: 'dig', area: { type: 'Polygon', coordinates: [[[151.949, -27.561], [151.953, -27.561], [151.953, -27.558], [151.949, -27.558], [151.949, -27.561]]] }, f: { byda: '1' } }).some(c => /Gas mains is not on this device/.test(c.t))), 'a permit check warns that a services layer is on the shelf, not on this device');
   const r0 = await rev(B);
@@ -90,7 +90,8 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   await sync(B); await sync(B); // a new GIS layer: its details first, its data the round after
   ok(await B.evaluate(() => !GC.shelf.canRemove(GC.layerById('mine'))), 'once in the team cloud only admins remove it');
   await sync(A);
-  ok((await L(A, 'mine')).kind === 'stub', 'Jo’s new layer reaches Sam on the shelf (not loaded)');
+  const mA = await L(A, 'mine');
+  ok(mA.kind === 'vector' && mA.n === 1 && mA.visible && await A.evaluate(() => !!document.querySelector('#layer-list .layer[data-id="mine"]')), 'Jo’s new layer reaches Sam listed and on, as Jo added it, its data downloaded (' + JSON.stringify(mA) + ')');
 
   // ----- admin: on for everyone -----
   await A.click('#shelf-bar');
@@ -139,7 +140,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   const tgt = await C.evaluate(() => { const r = document.querySelector('#layer-list .layer[data-id="plan"]').getBoundingClientRect(); return r.y + 4; });
   await C.mouse.move(g[0], g[1]); await C.mouse.down(); await C.mouse.move(g[0], g[1] - 10, { steps: 2 }); await C.mouse.move(g[0], tgt - 20, { steps: 6 }); await C.mouse.up();
   const ord1 = await C.evaluate(() => GC.project.layers.map(l => l.id));
-  ok(ord1[ord1.length - 1] === ann && ord1.indexOf('mine') === ord0.indexOf('mine'), 'drag Annotations to the top: the shelf layer not on this device keeps its place (' + ord0.join(',') + ' → ' + ord1.join(',') + ')');
+  ok(ord1[ord1.length - 1] === ann && ord1.filter(x => x !== ann).join() === ord0.filter(x => x !== ann).join(), 'drag Annotations to the top: the others keep their order, the layer not on this device included (' + ord0.join(',') + ' → ' + ord1.join(',') + ')');
   ok(!errs.length, 'no page errors' + (errs.length ? ': ' + errs.join(' | ') : ''));
   await b.close();
 })().catch(e => { console.log('FAIL ' + e.stack); process.exitCode = 1; process.exit(1); });

@@ -55,6 +55,15 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   ok(await B.evaluate(() => Promise.all([1, 2, 3, 4].map(i => Store.getFile(GC.project.id, '_photos', 'doc' + i + '.jpg').then(d => !!d && d.byteLength === 3e6))).then(a => a.every(Boolean))), 'iPad: the permits’ documents open');
   ok(st.cls === 'ok', 'iPad: in step (' + st.short + ': ' + st.long + ')');
 
+  // ----- the same layer list on both devices: every layer, same order, same folders, its data downloaded -----
+  const listOf = p => p.evaluate(() => Array.from(document.querySelectorAll('#layer-list > li')).map(li => li.classList.contains('folder-head') ? '[' + li.getAttribute('data-folder') + ']' : li.querySelector('.lname').textContent.replace(/^(Downloading…|To download)/, '')));
+  await A.evaluate(() => { GC.project.layers.forEach(l => { if (l.folder) GC.setOpen('fold:' + l.folder, true); }); GC.refreshLayers(); });
+  await B.evaluate(() => { GC.project.layers.forEach(l => { if (l.folder) GC.setOpen('fold:' + l.folder, true); }); GC.refreshLayers(); });
+  const la0 = await listOf(A), lb0 = await listOf(B);
+  ok(la0.join('|') === lb0.join('|') && lb0.indexOf('[Habitat]') >= 0 && lb0.length === la0.length, 'iPad: the same layer list as the PC, in the same order, Habitat folder included (' + lb0.length + ' rows: ' + lb0.join(' | ') + ')');
+  const full = await B.evaluate(() => GC.project.layers.every(l => l.kind !== 'stub') && GC.project.layers.find(l => l.id === 'dbyd').geojson.features.length === 16114 && GC.project.layers.find(l => l.id === 'lidar').dataURL.length > 1000);
+  ok(full, 'iPad: every layer’s data is downloaded (they were on at the PC), the big ones included');
+
   // a permit raised on the iPad reaches the PC, and one raised on the PC reaches the iPad
   await B.evaluate(() => { const l = GC.project.layers.find(l => l.kind === 'permits'); l.permits = l.permits.concat([Object.assign({}, l.permits[0], { id: 'pmB', no: 'PTE-iPad' })]); GC.markDirty(l.id); });
   await sync(B); await sync(A);
@@ -73,9 +82,34 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   ok(lb.length === 1 && lb[0].n === 6 && lb[0].listed, 'iPad: a Permits layer missing from its storage comes back from the cloud (' + JSON.stringify(lb) + ')');
   ok(la.length === 1 && la[0].n === 6, 'PC: still has the Permits layer with all 6 permits (' + JSON.stringify(la) + ')');
 
+  // ----- an iPad from an older version had reference layers hidden on the shelf: they are listed again -----
+  await B.evaluate(() => { const p = GC.project; ['hab0', 'hab1', 'surv'].forEach(id => { const l = p.layers.find(x => x.id === id), gh = GC.cloud._test.info(l).gh; l.kind = 'stub'; l.stubOf = 'vector'; l.stubGeo = gh; delete l.geojson; l.visible = false; }); return Store.saveProject(p, null); });
+  await B.reload(); await B.waitForFunction(() => window.GC && GC.project && GC.cloud && GC.workspace && GC.workspace.isWs(GC.project));
+  await B.evaluate(() => GC.cloud._test.manual(true));
+  const hidden0 = await B.evaluate(() => ['hab0', 'hab1', 'surv'].filter(id => document.querySelector('#layer-list .layer[data-id="' + id + '"]')).length);
+  await sync(B);
+  const conv = await B.evaluate(() => ['hab0', 'hab1', 'surv'].map(id => { const l = GC.layerById(id); return { k: l.kind, v: l.visible, n: l.geojson ? l.geojson.features.length : 0, row: !!document.querySelector('#layer-list .layer[data-id="' + id + '"]') }; }));
+  ok(hidden0 === 0 && conv.every(c => c.k === 'vector' && c.v && c.n > 0 && c.row), 'iPad: layers an older version kept hidden on the shelf are listed, on and downloaded after one sync (' + JSON.stringify(conv) + ')');
+  ok((await listOf(B)).join('|') === (await listOf(A)).join('|'), 'iPad: its layer list matches the PC again');
+
+  // ----- Sync check: shows the team and workspace IDs, spots a layer missing here, and Fix now brings it back -----
+  await B.evaluate(() => { const ls = GC.project.layers, i = ls.findIndex(l => l.id === 'hab2'); ls.splice(i, 1); GC.refreshLayers(); }); // lost here, the device still thinking it has it
+  await B.evaluate(() => GC.cloud.check());
+  await B.waitForFunction(() => /Only in the cloud/.test(document.querySelector('#sc-body').textContent));
+  const sc = await B.textContent('#sc-body');
+  ok(/Team.*T2W · ID [0-9A-Z]{6}/.test(sc) && /Project.*ID [0-9A-Z]{6}.*team workspace/.test(sc) && /Only in the cloud\s*Habitat 2/.test(sc), 'Sync check: team and workspace IDs, and the layer only in the cloud by name (' + sc.replace(/\s+/g, ' ').slice(0, 400) + ')');
+  await B.click('#modal [data-a=fix]');
+  await B.waitForFunction(() => /Only in the cloud\s*none/.test((document.querySelector('#sc-body') || {}).textContent || ''), null, { timeout: 120000 });
+  await B.evaluate(() => GC.cloud._test.downloads());
+  ok(await B.evaluate(() => { const l = GC.layerById('hab2'); return !!l && l.kind === 'vector' && l.geojson.features.length === 300; }), 'Fix now: the missing layer is back, with its data');
+  ok(await A.evaluate(() => !!GC.layerById('hab2')), 'and the PC still has it (nothing was deleted)');
+  await B.evaluate(() => GC.closeModal());
+
   // ----- in a private job, the permit register points to the team's permits -----
   await B.evaluate(() => GC.workspace.newJob('Test', false));
   await B.waitForFunction(() => GC.project && GC.project.job);
+  const bar = await B.textContent('#shelf-bar');
+  ok(/T2W workspace/.test(bar) && /private job/.test(bar) && /Open team workspace/.test(bar), 'private job: the bar above the layer list says the team’s layers are in the team workspace (' + bar + ')');
   await B.evaluate(() => GC.permits.open());
   const note1 = await B.textContent('.pm-wsnote');
   ok(/team’s permits are in the team workspace/.test(note1), 'private job: the permit register says where the team’s permits are (' + note1 + ')');

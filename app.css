@@ -1062,6 +1062,9 @@ body.plan-on #toolbar, body.plan-on #selbar, body.plan-on #locate, body.plan-on 
 /* team shelf (js/shelf.js) */
 .shelf-bar { box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: calc(100% - 8px); margin: 0 4px 8px; padding: 8px 10px; border: 1px solid var(--line, rgba(127,127,127,.3)); border-radius: 10px; background: var(--chip, rgba(127,127,127,.08)); color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .shelf-bar[hidden] { display: none; }
+.shelf-bar.ws-go { background: #e3f2fd; border-color: #90caf9; color: #0d47a1; }
+.shelf-bar.ws-go .sh-t small { color: #0d47a1; white-space: normal; }
+.shelf-bar.ws-go .sh-go { color: #0d47a1; font-weight: 700; }
 .shelf-bar .sh-ic svg { width: 20px; height: 20px; display: block; }
 .shelf-bar .sh-t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .shelf-bar .sh-t small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1324,3 +1327,12 @@ body.phone .in-sk-t { flex-basis: 100%; }
 .pm-pdfdocs label.opt small { display: block; color: var(--muted); }
 .pm-pdfdocs label.opt.dis { opacity: .6; }
 .hint.err { color: #b71c1c; }
+
+/* Sync check (js/cloud.js) */
+.sc-body { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.sc-row { display: flex; gap: 10px; padding: 6px 8px; border-radius: 8px; background: var(--chip, rgba(127,127,127,.08)); font-size: 13px; }
+.sc-row > span { flex: 0 0 140px; color: var(--muted); }
+.sc-row > b { flex: 1; font-weight: 600; overflow-wrap: anywhere; }
+.sc-row.bad { background: #fff3e0; color: #8a4b00; }
+.sc-row.bad > span { color: #8a4b00; }
+.sc-row.good > b { color: var(--accent); }

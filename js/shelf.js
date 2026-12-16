@@ -1,11 +1,12 @@
 /* GeoCanvas web — the team shelf (team workspace only).
    Drawings, actions (waypoints and photos), GPS tracks and permits are always shared and on for everyone. Reference
    layers (KML/KMZ, shapefiles and other GIS files, CAD drawings, plans, GeoTIFFs, GeoPDFs, online maps and My maps
-   references) go on the team shelf: anyone can add one, nothing loads on a device until it is switched on there, and
-   only admins remove one (or mark a few "on for everyone", which loads them on everyone's device until they switch
-   them off themselves). Showing, hiding and opacity are each person's own, on each of their devices (js/cloud.js keeps
-   them out of the sync). A shelf layer that is not on this device is a "stub" (js/cloud.js): its details without its
-   data, which stays in the cloud until it is switched on. */
+   references) go on the team shelf: anyone can add one, and only admins remove one (or mark a few "on for everyone").
+   Every device lists every layer of the workspace, in the same order and folders: one new to a device starts on or off
+   as whoever added it had it, and its data downloads in the background when it is on (when switched on, when off).
+   Showing, hiding and opacity are then each person's own, on each of their devices (js/cloud.js keeps them out of the
+   sync). A layer whose data is not on this device is a "stub" with dl set (js/cloud.js): its details without its data.
+   Outside the team workspace the bar above the layer list says where the team's layers are. */
 (function (global) {
   'use strict';
   var GC = global.GC, $ = GC.$, esc = GC.esc;
@@ -68,13 +69,20 @@
     var bar = $('shelf-bar');
     if (!bar) {
       bar = document.createElement('button'); bar.id = 'shelf-bar'; bar.className = 'shelf-bar'; bar.type = 'button';
-      bar.onclick = function () { open(); };
       list.parentNode.insertBefore(bar, list);
     }
     var all = shelf();
-    bar.hidden = !ws();
-    if (!ws()) return;
-    var on = all.filter(function (l) { return l.kind !== 'stub' && l.visible; }).length;
+    if (!ws()) { // a private job or an older project: the team's layers are in the team workspace
+      var c = GC.cloud, t = c && c.on() && c.team(), wsOn = !!(t && GC.workspace && GC.workspace.id());
+      bar.hidden = false; bar.className = 'shelf-bar ws-go';
+      bar.innerHTML = '<span class="sh-ic">' + GC.icon('layers') + '</span><span class="sh-t"><b>' + (wsOn ? esc(t.name || 'Team') + ' workspace' : c && c.on() ? 'Not in a team yet' : 'Not signed in') + '</b><small>' +
+        (wsOn ? (GC.project.job ? 'This is a private job: ' : 'This is an older project: ') + 'the team’s layers and permits are in the team workspace' : 'Tap to ' + (c && c.on() ? 'join your team' : 'sign in') + ' and see the team’s layers and permits') +
+        '</small></span><span class="sh-go">' + (wsOn ? 'Open team workspace ›' : 'Team & cloud ›') + '</span>';
+      bar.onclick = function () { if (wsOn) GC.workspace.openTeam(); else if (c) c.openTeam(); };
+      return;
+    }
+    bar.hidden = false; bar.className = 'shelf-bar'; bar.onclick = function () { open(); };
+    var on = all.filter(function (l) { return l.visible; }).length;
     bar.innerHTML = '<span class="sh-ic">' + GC.icon('layers') + '</span><span class="sh-t"><b>Team shelf</b><small>' +
       (all.length ? all.length + ' reference layer' + (all.length === 1 ? '' : 's') + ' · ' + on + ' on your map' : 'CAD, KMZ, shapefiles, plans: add them and switch on what you need') +
       '</small></span><span class="sh-go">Open ›</span>';
@@ -97,7 +105,7 @@
   function open() {
     if (!ws()) return;
     var html = '<h2>Team shelf</h2><p class="sub">Reference layers anyone in the team has added: CAD, KMZ/KML, shapefiles, plans, GeoPDFs and online maps. ' +
-      'Nothing loads on your device until you switch it on, and your switches only change your own map.' + (admin() ? ' As an admin you can make a layer come on for everyone (★) or remove it.' : ' Admins can make a layer come on for everyone, or remove it.') + '</p>' +
+      'Every one is in everyone’s layer list; its data downloads on your device when it is switched on, and your switches only change your own map.' + (admin() ? ' As an admin you can make a layer come on for everyone (★) or remove it.' : ' Admins can make a layer come on for everyone, or remove it.') + '</p>' +
       '<input type="search" id="sh-q" placeholder="Find a layer" autocomplete="off"' + (shelf().length > 8 ? '' : ' hidden') + '>' +
       '<div class="list sh-list" id="sh-list"></div>' +
       '<p class="hint">Drawings, actions, GPS tracks and permits are always shared and on for everyone; hiding one (the eye in Layers) only changes your map.</p>' +

@@ -5,7 +5,7 @@
   'use strict';
   var Geo = global.Geo, Ink = global.Ink, Store = global.Store;
   var $ = function (id) { return document.getElementById(id); };
-  var GC = global.GC = { $: $, VERSION: '2026-12-16.4' };
+  var GC = global.GC = { $: $, VERSION: '2026-12-16.5' };
   var TOOWOOMBA = [-27.5598, 151.9507];
   GC.TOOWOOMBA = TOOWOOMBA;
 
@@ -620,7 +620,7 @@
   };
 
   GC.layerCount = function (l) {
-    if (l.kind === 'stub' && l.dl) { var ds = GC.cloud ? GC.cloud.dlState(l) : 'waiting'; return ds === 'now' ? 'downloading now…' : ds === 'next' ? 'downloads next' : ds === 'waiting' ? 'tap to download it now' : 'not downloaded yet (' + ds + ') · tap to try now'; }
+    if (l.kind === 'stub' && l.dl) { var ds = GC.cloud ? GC.cloud.dlState(l) : 'waiting'; return ds === 'now' ? 'downloading now…' : ds === 'next' ? 'downloads next' : ds === 'waiting' ? 'tap to download it now' : ds === 'off' ? 'in the cloud · switch it on to download it' : 'not downloaded yet (' + ds + ') · tap to try now'; }
     if (l.kind === 'stub') return 'on the team shelf';
     if (l.kind === 'drawing') return l.items.length + (l.items.length === 1 ? ' item' : ' items');
     if (l.kind === 'vector') { var n = (l.geojson.features || []).length; return n + (n === 1 ? ' feature' : ' features'); }
@@ -762,7 +762,7 @@
       var h = '<li class="' + cls + '" data-id="' + l.id + '"><div class="lrow"><span class="grip" title="Drag to reorder">' + ICON('grip') + '</span>' +
         (tree ? '<button class="tw' + (open ? ' open' : '') + '" data-act="tw" title="' + (open ? 'Collapse' : 'Expand') + '">' + ICON('caret') + '</button>' : '<span class="tw-sp"></span>') +
         '<span class="sw" style="background:' + sw + '"></span>' +
-        '<div class="ltext"><div class="lname">' + (dls ? '<span class="dl-tag' + (dls === 'now' ? ' now' : /^(next|waiting)$/.test(dls) ? '' : ' err') + '">' + (dls === 'now' ? 'Downloading…' : /^(next|waiting)$/.test(dls) ? 'To download' : 'Not downloaded') + '</span>' : '') + (GC.permits ? GC.permits.tagBadge(l) : '') + GC.esc(l.name) + '</div><div class="lsub">' + GC.esc(layerSub(l)) + '</div></div>' +
+        '<div class="ltext"><div class="lname">' + (dls && dls !== 'off' ? '<span class="dl-tag' + (dls === 'now' ? ' now' : /^(next|waiting)$/.test(dls) ? '' : ' err') + '">' + (dls === 'now' ? 'Downloading…' : /^(next|waiting)$/.test(dls) ? 'To download' : 'Not downloaded') + '</span>' : '') + (GC.permits ? GC.permits.tagBadge(l) : '') + GC.esc(l.name) + '</div><div class="lsub">' + GC.esc(layerSub(l)) + '</div></div>' +
         (l.kind === 'drawing' ? '<button class="ib' + (l.locked ? ' locked' : '') + '" data-act="lock" title="' + (l.locked ? 'Unlock' : 'Lock') + '">' + ICON(l.locked ? 'lock' : 'unlock') + '</button>' : '') +
         '<button class="ib" data-act="more" title="Layer options">' + ICON('more') + '</button>' +
         '<button class="ib eye" data-act="vis" title="' + (l.visible ? 'Hide' : 'Show') + '">' + ICON(l.visible ? 'eye' : 'eyeoff') + '</button></div>';
@@ -906,7 +906,7 @@
     var fh = e.target.closest('.folder-head');
     if (fh) {
       var fo = fh.getAttribute('data-folder'), fa = e.target.closest('[data-act]'), fact = fa && fa.getAttribute('data-act');
-      if (fact === 'fvis') { var ls = inFolder(fo).filter(function (l) { return !shelved(l); }), on = ls.some(function (l) { return l.visible; }); ls.forEach(function (l) { l.visible = !on; l.picked = true; GC.markDirty(l.id); }); GC.applyLayerState(); GC.refreshLayers(); }
+      if (fact === 'fvis') { var ls = inFolder(fo).filter(function (l) { return !shelved(l); }), on = ls.some(function (l) { return l.visible; }); ls.forEach(function (l) { l.visible = !on; l.picked = true; GC.markDirty(l.id); }); GC.applyLayerState(); GC.refreshLayers(); if (!on && GC.cloud) GC.cloud.kick(); }
       else if (fact === 'fmore') folderMenu(fo);
       else if (!e.target.closest('.grip')) { GC.setOpen('fold:' + fo, !GC.isOpen('fold:' + fo, true)); GC.refreshLayers(); } // tap the folder: open / close it
       return;
@@ -931,7 +931,7 @@
       return;
     }
     if (act === 'tw') { GC.setOpen(l.id, !GC.isOpen(l.id, false)); GC.refreshLayers(); return; }
-    if (act === 'vis') { l.visible = !l.visible; l.picked = true; GC.applyLayerState(); GC.markDirty(l.id); GC.refreshLayers(); return; }
+    if (act === 'vis') { l.visible = !l.visible; l.picked = true; GC.applyLayerState(); GC.markDirty(l.id); GC.refreshLayers(); if (l.kind === 'stub' && l.visible && GC.cloud) GC.cloud.kick(); return; } // still in the cloud: switching it on downloads it
     if (act === 'lock') { l.locked = !l.locked; GC.markDirty(l.id); GC.refreshLayers(); if (l.locked && GC.clearSelection) GC.clearSelection(); return; }
     if (e.target.closest('.grip')) return;
     if (l.kind === 'stub') { GC.cloud.fetchNow(l); return; } // still downloading: tap to get it now (its options come with it)

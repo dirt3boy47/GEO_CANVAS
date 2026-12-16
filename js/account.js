@@ -119,7 +119,7 @@
         return '<div class="item' + (d.current ? ' current' : '') + '" data-d="' + esc(d.id) + '"><div class="grow"><b>' + esc(d.device || 'Device') + (d.current ? ' (this one)' : '') + '</b><small>signed in ' + GC.fmtTime(d.created) + ' · last seen ' + GC.fmtTime(d.seen) + '</small></div>' + (d.current ? '' : '<button class="btn" data-a="devout">Sign out</button>') + '</div>';
       }).join('') + '</div>' : '<p class="hint">Offline: the device list needs a connection.</p>') +
       '<div class="row-btns"><button class="btn primary" data-a="pair">Add a device</button></div>' +
-      '<div class="row-btns" style="margin-top:14px"><button class="link" data-a="rename">Change name</button><button class="link" data-a="pw">Change password</button><button class="link" data-a="now">Save now</button></div>' +
+      '<div class="row-btns" style="margin-top:14px"><button class="link" data-a="rename">Change name</button><button class="link" data-a="pw">Change password</button><button class="link" data-a="now">Save now</button><button class="link" data-a="check">Sync check</button></div>' +
       '<div class="actions"><button class="btn danger" data-a="out">Sign out</button><span class="spacer"></span><button class="btn primary" data-a="ok">Done</button></div>',
     function (el, close) {
       GC.cloud.refresh(true);
@@ -137,6 +137,7 @@
         else if (act === 'rename') { close(); GC.prompt('Your name', me.user.name, 'e.g. Sam Taylor', 'Save').then(function (n) { if (!n) { open(); return; } api('POST', 'me', { name: n }).then(function (r) { GC.settings.cloud.user = r.user; GC.settings.cloud.device = r.user.name; GC.saveSettings(); open(); }, function (er) { GC.toast(er.message, 'err'); }); }); }
         else if (act === 'pw') { close(); changePassword(); }
         else if (act === 'now') { GC.cloud.refresh(); }
+        else if (act === 'check') { close(); GC.cloud.check(); }
         else if (act === 'out') { close(); signOut(); }
       });
     });

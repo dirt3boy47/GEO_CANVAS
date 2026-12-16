@@ -124,7 +124,7 @@
     if (signedIn() && !team() && !(GC.project && GC.project.job)) return { cls: 'idle', short: 'No team', long: 'Signed in as ' + (cfg().user ? cfg().user.name : '') + ', not in a team yet: tap ☁ to join or create one. Private jobs save to your account.' };
     var n = waiting();
     if (dlBusy && (status.state === 'ok' || status.state === 'idle')) {
-      var left = GC.project ? GC.project.layers.filter(isDl).length : 1;
+      var left = GC.project ? GC.project.layers.filter(function (l) { return isDl(l) && l.visible; }).length : 1;
       return { cls: 'busy', short: 'Downloading…', long: 'Everything is saved. Downloading “' + dlBusy.name + '”' + (left > 1 ? ' (' + left + ' layers to come)' : '') + ' in the background; the layers still to come are marked in the layer list.' };
     }
     switch (status.state) {
@@ -234,7 +234,7 @@
 
   /** Downloads remote layers the merge may need, and hashes local source files not yet known. */
   function prefetch(p, base, man) {
-    var bigLeft = 1, pre = { remote: {}, defer: {}, names: {} }, B = base || EMPTY, local = {}, packIndex = {}, geoIndex = {}, fetches = [];
+    var bigLeft = 1, pre = { remote: {}, defer: {}, names: {}, conv: {} }, B = base || EMPTY, local = {}, packIndex = {}, geoIndex = {}, fetches = [];
     synced(p).forEach(function (l) {
       local[l.id] = l; var c = info(l);
       if (c.spec) c.packs.forEach(function (pk) { packIndex[pk.h] = { l: l, pk: pk }; });
@@ -253,21 +253,20 @@
     });
     if (man) Object.keys(man.layers).forEach(function (lid) {
       var rh = man.layers[lid], bh = B.layers[lid] && B.layers[lid].h, lh = local[lid] && info(local[lid]).h;
-      if (rh === bh || rh === lh) return;
+      var legacy = ws && local[lid] && local[lid].kind === 'stub' && !local[lid].dl; // on the shelf of an older version: listed now (below)
+      if ((rh === bh || rh === lh) && !legacy) return;
+      if (legacy) pre.conv[lid] = 1;
       var dk = p.id + ':' + rh, df = downFail[dk];
       if (df && Date.now() - df.t < upWait(df.n)) { pre.defer[lid] = df.msg; return; }
       fetches.push(function () { return getBlob(p.id, rh).then(function (txt) {
         var o = JSON.parse(txt), l = o.props, lo = local[lid]; pre.names[lid] = l.name;
         delete l.stubOf; delete l.stubGeo; delete l.picked; // (never uploaded; just in case)
-        // team workspace: a reference layer that is not on this device stays on the shelf (its data stays in the cloud),
-        // unless an admin made it on-by-default and you have not switched it off yourself
-        if (ws && SHELF[l.kind] && (!lo || lo.kind === 'stub') && !(l.shelfOn && !(lo && lo.picked))) {
-          var real = l.kind; l.kind = 'stub'; l.stubOf = real; l.visible = false; // kind changed in place: the hash keeps its key order
-          if (!o.geo) { pre.remote[lid] = l; return; }
-          if (BIG[real] !== 'pieces') { l.stubGeo = o.geo; pre.remote[lid] = l; return; } // a GeoPDF's sheet list is small and names the pictures the cloud must keep: it comes along
-        }
+        // team workspace: every device lists every reference layer. One not on this device yet starts on or off as whoever
+        // added it had it (or on, when an admin made it on for everyone), unless you switched it yourself here.
+        if (ws && SHELF[l.kind] && (!lo || lo.kind === 'stub')) l.visible = lo && lo.picked ? !!lo.visible : !!l.shelfOn || l.visible !== false;
         // a big layer this device does not have yet: listed now as a placeholder, its data downloaded in the background
-        if (!ws && o.geo && BIG[l.kind] && BIG[l.kind] !== 'pieces' && geoIndex[o.geo] == null && (!lo || lo.kind === 'stub')) {
+        // (straight away when it is on, when switched on when it is off)
+        if (o.geo && BIG[l.kind] && BIG[l.kind] !== 'pieces' && geoIndex[o.geo] == null && (!lo || lo.kind === 'stub')) {
           var rk = l.kind; l.kind = 'stub'; l.stubOf = rk; l.stubGeo = o.geo; l.dl = 1; pre.remote[lid] = l; return;
         }
         if (o.geo) {
@@ -333,6 +332,7 @@
       var lo = local[lid], lh = lo ? info(lo).h : undefined, rh = R.layers[lid], be = B.layers[lid], bh = be ? be.h : undefined;
       var remote = function () { var o = pre.remote[lid]; if (!o) { if (pre.defer && pre.defer[lid] != null) defer[lid] = pre.defer[lid]; else abort = true; } return o; };
       var keep = function () { if (lo) { out[lid] = lo; src[lid] = 'local'; } };
+      if (pre.conv && pre.conv[lid] && pre.remote[lid] && (lh === rh || rh === bh)) { out[lid] = pre.remote[lid]; src[lid] = 'remote'; return; } // an older version's shelf stub, now listed
       var take = function () { if (rh) { var o = remote(); if (o) { out[lid] = o; src[lid] = 'remote'; } else keep(); } };
       if (lh === rh || rh === bh) keep();
       else if (lh === bh || !lo) take();
@@ -378,7 +378,7 @@
       var cur = byId[id];
       if (!cur) { // new here: shown, at the opacity it was added with (a shelf layer not switched on stays hidden)
         if (o.kind === 'stub' && !o.dl) o.visible = false;
-        else if (ws || o.visible == null) o.visible = true;
+        else if (o.visible == null || (ws && !SHELF[kindOf(o)])) o.visible = true; // drawings, actions, tracks and permits: on for everyone
         return o;
       }
       // Update in place: other code (GPS recording, open sheets) may hold this layer object. Whether it is shown, and
@@ -387,7 +387,7 @@
       Object.keys(cur).forEach(function (k) { if (k !== '_leaflet' && !(k in o) && !PERSONAL[k]) delete cur[k]; });
       Object.keys(o).forEach(function (k) { if (!PERSONAL[k] || cur[k] == null) cur[k] = o[k]; });
       if (cur.kind === 'stub' && !cur.dl) cur.visible = false;
-      else if (wasStub) cur.visible = true; // switched on for everyone by an admin
+      else if (wasStub) cur.visible = o.visible !== false; // an older version's shelf stub, now listed (on or off as worked out above)
       else if (ws && cur.shelfOn && !wasDefault && !cur.picked) cur.visible = true;
       linfo.delete(cur);
       return cur;
@@ -672,6 +672,7 @@
   var queue = Promise.resolve(), timer = null, running = false, again = false, lastCheck = 0, warned401 = false;
   function enqueue(fn) { var r = queue.then(fn, fn); queue = r.catch(function () {}); return r; }
   var manual = false; // tests: rounds only when asked for
+  var lastRound = null; // the open project's last sync round, for the Sync check
   function schedule(ms) { if (!on() || manual) return; clearTimeout(timer); timer = setTimeout(function () { run(false); }, ms); }
   /** Syncs the open project. Quiet unless something is wrong. */
   function run(force) {
@@ -686,7 +687,7 @@
     var gen = dirtyGen;
     var slow = setTimeout(function () { setStatus('syncing'); }, 600);
     return enqueue(function () { return syncProject(p, true); }).then(function (r) {
-      clearTimeout(slow); running = false; warned401 = false;
+      clearTimeout(slow); running = false; warned401 = false; lastRound = { t: Date.now(), pid: p.id, r: r, msg: r === 'partial' ? held[p.id] : '' };
       // Edits made while this round ran are not in it: go again soon.
       if (r === 'partial') { pending(p.id, true); setStatus('partial', held[p.id]); schedule(bigNext[p.id] || bigNext[p.id + ':down'] || bigNext[p.id + ':files'] ? 1500 : 15000); }
       else if (r !== 'busy') { if (dirtyGen === gen) pending(p.id, false); else again = true; }
@@ -695,7 +696,7 @@
       if (again && !manual) { again = false; clearTimeout(timer); timer = setTimeout(function () { run(true); }, 1000); }
       loadNext();
     }, function (e) {
-      clearTimeout(slow); running = false;
+      clearTimeout(slow); running = false; lastRound = { t: Date.now(), pid: p.id, r: 'error', msg: e && e.message || String(e) };
       if (e.offline) setStatus('offline'); else if (e.signedOut) setStatus('off'); else { setStatus('error', e.status === 401 && !signedIn() ? 'the team join code was changed. Tap ☁ and sign in (or join again with the new code).' : e.message); if (e.status === 401 && !signedIn() && !warned401) GC.toast('The team join code was changed. Tap ☁ (top bar) to sign in, or join again with the new code.', 'err', 9000); }
       if (e.status === 401) warned401 = true;
       if (again) { again = false; schedule(5000); }
@@ -792,8 +793,9 @@
   /** Settings section (panels.js puts an empty #st-cloud in the Settings sheet). */
   function renderSettings(box) {
     if (!box) return;
-    box.innerHTML = '<p class="hint" style="margin:0 0 6px">' + esc(describe().long) + '</p><div class="row-btns" style="margin:0"><button class="btn' + (on() ? '' : ' primary') + '" id="cl-team">' + (on() ? 'Team & cloud…' : 'Join your team…') + '</button></div>';
+    box.innerHTML = '<p class="hint" style="margin:0 0 6px">' + esc(describe().long) + '</p><div class="row-btns" style="margin:0"><button class="btn' + (on() ? '' : ' primary') + '" id="cl-team">' + (on() ? 'Team & cloud…' : 'Join your team…') + '</button>' + (on() ? '<button class="btn" id="cl-check">Sync check…</button>' : '') + '</div>';
     box.querySelector('#cl-team').onclick = function () { GC.closeModal(); openTeam(); };
+    if (box.querySelector('#cl-check')) box.querySelector('#cl-check').onclick = function () { GC.closeModal(); syncCheck(); };
   }
   function copyText(t) {
     if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(t);
@@ -941,7 +943,7 @@
       if (!b || b.h !== c.h) return false;
       var real = l.kind;
       l.kind = 'stub'; l.stubOf = real; l.visible = false;
-      if (c.gh && BIG[real] !== 'pieces') { l.stubGeo = c.gh; delete l[BIG[real]]; }
+      if (c.gh && BIG[real] !== 'pieces') { l.stubGeo = c.gh; l.dl = 1; delete l[BIG[real]]; } // still listed: switch it on to download it again
       linfo.delete(l); delete fileCache[p.id + ':' + l.id];
       return Store.deleteLayer(p.id, l.id).then(function () { return Store.saveProject(p, mk(l.id)); }).then(function () { return true; });
     });
@@ -951,13 +953,14 @@
   // ---------- layers still downloading (stubs with dl): their data comes in the background, one layer at a time ----------
   var dlBusy = null, dlFirst = null, dlFail = {}, dlWaiters = [];
   function isDl(l) { return !!(l && l.kind === 'stub' && l.dl); }
-  function dlWaiting(p) { return p.layers.filter(function (l) { var f = dlFail[p.id + ':' + l.stubGeo]; return isDl(l) && !(f && Date.now() - f.t < upWait(f.n)); }); }
-  /** Loads the open project's next waiting layer: the one tapped, else the top visible one, else the top one. */
+  function dlWaiting(p) { return p.layers.filter(function (l) { var f = dlFail[p.id + ':' + l.stubGeo]; return isDl(l) && (l.visible || l.id === dlFirst) && !(f && Date.now() - f.t < upWait(f.n)); }); }
+  /** Loads the open project's next waiting layer: the one tapped, else the top one that is on (one that is off waits
+      until it is switched on). */
   function loadNext() {
     var p = GC.project;
     if (dlBusy || !p || !on() || navigator.onLine === false) return settleDl();
     var ls = dlWaiting(p); if (!ls.length) return settleDl();
-    var l = ls.filter(function (x) { return x.id === dlFirst; })[0] || ls.filter(function (x) { return x.visible; }).pop() || ls[ls.length - 1];
+    var l = ls.filter(function (x) { return x.id === dlFirst; })[0] || ls[ls.length - 1];
     dlBusy = l; paintDl(p);
     unstub(p, l).then(function () {
       delete dlFail[p.id + ':' + l.stubGeo];
@@ -975,7 +978,7 @@
     if (!isDl(l)) return '';
     if (dlBusy === l) return 'now';
     var f = GC.project && dlFail[GC.project.id + ':' + l.stubGeo]; if (f) return f.msg;
-    return dlFirst === l.id ? 'next' : 'waiting';
+    return dlFirst === l.id ? 'next' : l.visible ? 'waiting' : 'off';
   }
   /** Tapped in the layer list: this layer comes next (straight away if nothing else is downloading). */
   function fetchNow(l) {
@@ -988,6 +991,63 @@
     loadNext(); GC.refreshLayers();
   }
 
+  // ---------- Sync check: what this device has against what the cloud has, and a repair ----------
+  function shortId(id) { return String(id || '').replace(/^ws/, '').slice(-6).toUpperCase(); }
+  function syncCheck() {
+    var p = GC.project; if (!p) return;
+    GC.modal('<h2>Sync check</h2><p class="sub">Compare this screen on each of your devices: the team ID and the workspace ID must be the same on all of them.</p><div id="sc-body" class="sc-body"><p class="hint">Asking the cloud…</p></div>' +
+      '<div class="actions"><button class="btn" data-a="fix" disabled>Fix now</button><span class="spacer"></span><button class="btn primary" data-a="ok">Done</button></div>', function (el, close) {
+      var body = el.querySelector('#sc-body'), fixB = el.querySelector('[data-a=fix]');
+      el.querySelector('[data-a=ok]').onclick = close;
+      var row = function (k, v, cls) { return '<div class="sc-row' + (cls ? ' ' + cls : '') + '"><span>' + esc(k) + '</span><b>' + v + '</b></div>'; };
+      var names = function (ls) { return ls.length ? ls.map(function (n) { return esc(n); }).join(', ') : 'none'; };
+      var c = cfg(), t = team(), mates = (c.teams || []).filter(function (x) { return t && x.id !== t.id && (x.name || '').trim().toLowerCase() === (t.name || '').trim().toLowerCase(); });
+      var head = row('GeoCanvas', esc(GC.VERSION)) +
+        row('Signed in', c.user ? esc(c.user.email || c.user.name) : c.key ? 'with a team join code (no account)' : 'no') +
+        row('Team', t ? esc(t.name) + ' · ID ' + shortId(t.id) : 'none', mates.length ? 'bad' : '') +
+        (mates.length ? '<p class="fail">Your account is in ' + (mates.length + 1) + ' teams called “' + esc(t.name) + '” (IDs ' + [t].concat(mates).map(function (x) { return shortId(x.id); }).join(', ') + '). Each has its own workspace: make every device work in the same one (☁ › Your teams › Switch to).</p>' : '') +
+        row('Project', esc(p.name) + ' · ID ' + shortId(p.id) + (shelfOn(p) ? ' · team workspace' : p.job ? ' · private job' : '')) +
+        row('Last sync', lastRound && lastRound.pid === p.id ? GC.fmtTime(lastRound.t) + ' · ' + esc(lastRound.r === 'ok' || lastRound.r === 'skip' ? 'done' : lastRound.r) + (lastRound.msg ? ' · ' + esc(lastRound.msg) : '') : 'not yet since the app opened', lastRound && lastRound.r === 'error' ? 'bad' : '');
+      body.innerHTML = head + '<p class="hint">Asking the cloud…</p>';
+      if (!on() || p.cloudOff || otherTeam(p)) { body.innerHTML = head + '<p class="fail">' + esc(describe().long) + '</p>'; return; }
+      getRemote(p.id).then(function (rem) {
+        var man = rem && !rem.deleted && rem.manifest;
+        if (!man) { body.innerHTML = head + row('In the cloud', 'not yet (this project has not been saved to the cloud)', 'bad'); fixB.disabled = false; return; }
+        var here = {}; synced(p).forEach(function (l) { here[l.id] = l; });
+        var cloudOnly = man.order.filter(function (id) { return !here[id]; }), hereOnly = Object.keys(here).filter(function (id) { return !man.layers[id]; });
+        var differ = Object.keys(here).filter(function (id) { return man.layers[id] && info(here[id]).h !== man.layers[id]; });
+        var nm = {}, tasks = cloudOnly.slice(0, 80).map(function (id) { return function () { return getBlob(p.id, man.layers[id]).then(function (t) { nm[id] = (JSON.parse(t).props || {}).name || id; }, function () { nm[id] = '(a layer)'; }); }; });
+        return pool(tasks, 3).then(function () {
+          var hn = function (id) { return here[id].name + (here[id].kind === 'stub' ? (here[id].dl ? ' (data not downloaded yet)' : ' (on the shelf)') : ''); };
+          body.innerHTML = head +
+            row('In the cloud', man.order.length + ' layers · revision ' + rem.rev) +
+            row('On this device', Object.keys(here).length + ' layers') +
+            row('Only in the cloud', names(cloudOnly.map(function (id) { return nm[id] || '(a layer)'; })), cloudOnly.length ? 'bad' : 'good') +
+            row('Only on this device', names(hereOnly.map(hn)), hereOnly.length ? 'bad' : 'good') +
+            row('Different here', names(differ.map(hn)), differ.length ? 'bad' : 'good') +
+            (cloudOnly.length || hereOnly.length || differ.length ? '<p class="hint">Fix now syncs again straight away, brings in every layer the cloud has that this device is missing, and sends up what only this device has.</p>' : '<p class="hint">This device and the cloud are the same.</p>');
+          fixB.disabled = false;
+        });
+      }).catch(function (e) { body.innerHTML = head + '<p class="fail">Could not reach the cloud: ' + esc(e.message) + '</p>'; fixB.disabled = false; });
+      fixB.onclick = function () {
+        fixB.disabled = true; fixB.textContent = 'Fixing…';
+        upFail = {}; downFail = {}; dlFail = {}; bigNext = {};
+        // layers the cloud has that this device is missing: forget that they were synced here, so the merge brings them in
+        enqueue(function () {
+          return getRemote(p.id).then(function (rem) {
+            var man = rem && rem.manifest, here = {}; synced(p).forEach(function (l) { here[l.id] = 1; });
+            if (man && p.cloud && p.cloud.layers) man.order.forEach(function (id) { if (!here[id]) delete p.cloud.layers[id]; });
+            linfo = new WeakMap();
+            return Store.saveProject(p, {});
+          });
+        }).then(function () {
+          lastCheck = 0; var go = function (n) { return run(true).then(function () { return enqueue(function () {}); }).then(function () { return n > 1 && (pendingSet()[p.id]) ? go(n - 1) : null; }); };
+          return go(4);
+        }).then(function () { loadNext(); close(); syncCheck(); }, function (e) { GC.toast(e.message, 'err'); close(); syncCheck(); });
+      };
+    });
+  }
+
   function linked(meta) { return on() && meta && !!meta.cloud && !meta.cloudOff && !otherTeam(meta); }
 
   /** After signing in or out, switching team, or from the account screen: show the state and sync now. */
@@ -997,7 +1057,7 @@
   }
   GC.cloud = { api: api, signedIn: signedIn, spaceOf: spaceOf, refresh: refresh, on: on, run: run, renderSettings: renderSettings, openTeam: openTeam, team: team, otherTeam: otherTeam, normCode: normCode, describe: describe, remoteList: remoteList, download: download, deleteEverywhere: deleteEverywhere, linked: linked, edit: edit, hash: hash,
     blob: getBlob, missing: function (pid, hashes) { return api('POST', 'projects/' + pid + '/missing', { hashes: hashes }).then(function (r) { return r.missing; }); }, touch: function (id) { pending(id, true); }, isPending: function (id) { return !!pendingSet()[id]; }, unchanged: unchanged,
-    shelfLoad: unstub, shelfUnload: stubify, SHELF: SHELF, kindOf: kindOf, isDl: isDl, dlState: dlState, fetchNow: fetchNow,
+    shelfLoad: unstub, shelfUnload: stubify, SHELF: SHELF, kindOf: kindOf, isDl: isDl, dlState: dlState, fetchNow: fetchNow, kick: function () { loadNext(); }, check: syncCheck,
     _test: { hash: hash, info: info, merge: merge, mergeLayer: mergeLayer, prefetch: prefetch, apply: apply, propsOf: propsOf, keepCloud: keepCloud,
       manual: function (v) { manual = !!v; }, clearFails: function () { upFail = {}; downFail = {}; }, idle: function () { return enqueue(function () {}); },
       downloads: function () { loadNext(); return dlBusy ? new Promise(function (r) { dlWaiters.push(r); }) : Promise.resolve(); } } };
