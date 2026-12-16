@@ -24,6 +24,8 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
     return p;
   }
   const sync = p => p.evaluate(() => GC.saveNow().then(() => GC.cloud.run(true)).then(() => GC.cloud._test.idle()).then(() => GC.cloud._test.downloads()).then(() => GC.cloud.describe()));
+  // after a reload the app syncs by itself (300 ms and 1.5 s after start): let that happen before the test goes on
+  const reopen = async p => { await p.reload(); await p.waitForFunction(() => window.GC && GC.project && GC.cloud && GC.workspace && GC.workspace.isWs(GC.project)); await p.evaluate(() => GC.cloud._test.manual(true)); await p.waitForTimeout(2500); await p.evaluate(() => GC.cloud._test.idle()); };
   const permits = p => p.evaluate(() => GC.project.layers.filter(l => l.kind === 'permits').map(l => ({ id: l.id, n: (l.permits || []).length, listed: !!document.querySelector('#layer-list .layer[data-id="' + l.id + '"]') })));
 
   const A = await device('PC', 'owner');
@@ -75,8 +77,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   // ----- the iPad loses its stored copy of the Permits layer (a save cut short): it comes back; nothing is deleted for anyone -----
   const wsid = await B.evaluate(() => GC.project.id);
   await B.evaluate(id => Store.deleteLayer(id, 'permits'), wsid);
-  await B.reload(); await B.waitForFunction(() => window.GC && GC.project && GC.cloud && GC.workspace && GC.workspace.isWs(GC.project));
-  await B.evaluate(() => GC.cloud._test.manual(true));
+  await reopen(B);
   await sync(B); await sync(B); await sync(A);
   const lb = await permits(B), la = await permits(A);
   ok(lb.length === 1 && lb[0].n === 6 && lb[0].listed, 'iPad: a Permits layer missing from its storage comes back from the cloud (' + JSON.stringify(lb) + ')');
@@ -84,12 +85,11 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
 
   // ----- an iPad from an older version had reference layers hidden on the shelf: they are listed again -----
   await B.evaluate(() => { const p = GC.project; ['hab0', 'hab1', 'surv'].forEach(id => { const l = p.layers.find(x => x.id === id), gh = GC.cloud._test.info(l).gh; l.kind = 'stub'; l.stubOf = 'vector'; l.stubGeo = gh; delete l.geojson; l.visible = false; }); return Store.saveProject(p, null); });
-  await B.reload(); await B.waitForFunction(() => window.GC && GC.project && GC.cloud && GC.workspace && GC.workspace.isWs(GC.project));
-  await B.evaluate(() => GC.cloud._test.manual(true));
-  const hidden0 = await B.evaluate(() => ['hab0', 'hab1', 'surv'].filter(id => document.querySelector('#layer-list .layer[data-id="' + id + '"]')).length);
+  const hidden0 = await B.evaluate(() => Store.loadProject(GC.project.id).then(q => q.layers.filter(l => ['hab0', 'hab1', 'surv'].indexOf(l.id) >= 0 && l.kind === 'stub' && !l.dl && !l.visible).length));
+  await reopen(B);
   await sync(B);
   const conv = await B.evaluate(() => ['hab0', 'hab1', 'surv'].map(id => { const l = GC.layerById(id); return { k: l.kind, v: l.visible, n: l.geojson ? l.geojson.features.length : 0, row: !!document.querySelector('#layer-list .layer[data-id="' + id + '"]') }; }));
-  ok(hidden0 === 0 && conv.every(c => c.k === 'vector' && c.v && c.n > 0 && c.row), 'iPad: layers an older version kept hidden on the shelf are listed, on and downloaded after one sync (' + JSON.stringify(conv) + ')');
+  ok(hidden0 === 3 && conv.every(c => c.k === 'vector' && c.v && c.n > 0 && c.row), 'iPad: layers an older version kept hidden on the shelf are listed, on and downloaded after one sync (' + JSON.stringify(conv) + ')');
   ok((await listOf(B)).join('|') === (await listOf(A)).join('|'), 'iPad: its layer list matches the PC again');
 
   // ----- Sync check: shows the team and workspace IDs, spots a layer missing here, and Fix now brings it back -----
@@ -101,7 +101,8 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   await B.click('#modal [data-a=fix]');
   await B.waitForFunction(() => /Only in the cloud\s*none/.test((document.querySelector('#sc-body') || {}).textContent || ''), null, { timeout: 120000 });
   await B.evaluate(() => GC.cloud._test.downloads());
-  ok(await B.evaluate(() => { const l = GC.layerById('hab2'); return !!l && l.kind === 'vector' && l.geojson.features.length === 300; }), 'Fix now: the missing layer is back, with its data');
+  const h2 = await B.evaluate(() => { const l = GC.layerById('hab2'); return l ? { kind: l.kind, dl: l.dl, vis: l.visible, n: l.geojson ? l.geojson.features.length : null, st: GC.cloud.dlState(l), d: GC.cloud.describe().long } : null; });
+  ok(h2 && h2.kind === 'vector' && h2.n === 300, 'Fix now: the missing layer is back, with its data (' + JSON.stringify(h2) + ')');
   ok(await A.evaluate(() => !!GC.layerById('hab2')), 'and the PC still has it (nothing was deleted)');
   await B.evaluate(() => GC.closeModal());
 
@@ -117,6 +118,19 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   await B.waitForFunction(() => GC.workspace.isWs(GC.project) && document.querySelector('#pr-count'));
   const cnt = await B.textContent('#pr-count');
   ok(/ of 6$/.test(cnt) && !(await B.$('.pm-wsnote')), '“Open team permits” opens the team workspace’s register with all 6 (' + cnt + ')');
+
+  // ----- Safari closes the app's storage underneath it ("The database connection is closing"): it opens again, saving goes on -----
+  await B.evaluate(() => GC.workspace.openTeam());
+  await B.waitForFunction(() => GC.workspace.isWs(GC.project));
+  await B.evaluate(() => Store._drop());
+  await A.evaluate(() => { const l = GC.project.layers.find(l => l.kind === 'permits'); l.permits = l.permits.concat([Object.assign({}, l.permits[0], { id: 'pmC', no: 'PTE-after-drop' })]); GC.markDirty(l.id); });
+  await sync(A);
+  st = await sync(B);
+  const nDrop = (await permits(B))[0].n;
+  ok(st.cls === 'ok' && nDrop === 7, 'iPad: with its storage closed underneath it, the sync still works and the new permit arrives (' + st.short + ': ' + st.long + ', ' + nDrop + ' permits)');
+  await B.evaluate(() => Store._drop());
+  await reopen(B);
+  ok(await B.evaluate(() => GC.project.layers.find(l => l.kind === 'permits').permits.some(p => p.no === 'PTE-after-drop')), 'iPad: and it was saved on the device (still there after a restart)');
 
   ok(errs.length === 0, 'no page errors' + (errs.length ? ': ' + errs.join('; ') : ''));
   await b.close();

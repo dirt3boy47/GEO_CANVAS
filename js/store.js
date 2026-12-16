@@ -6,25 +6,51 @@
   'use strict';
   var db = null, memory = null;
 
-  function open() {
-    return new Promise(function (res) {
-      if (!global.indexedDB) { memory = { projects: {}, layers: {}, files: {} }; return res(false); }
+  /** Opens the database. Safari on iPad closes it now and then (after the app was in the background, or short of memory:
+      "The database connection is closing", "Connection to Indexed Database server lost"): it is then opened again. */
+  var opening = null;
+  function connect() {
+    if (opening) return opening;
+    opening = new Promise(function (res, rej) {
       var req;
-      try { req = indexedDB.open('geocanvas', 1); } catch (e) { memory = { projects: {}, layers: {}, files: {} }; return res(false); }
+      try { req = indexedDB.open('geocanvas', 1); } catch (e) { rej(e); return; }
       req.onupgradeneeded = function () { var d = req.result; ['projects', 'layers', 'files'].forEach(function (s) { if (!d.objectStoreNames.contains(s)) d.createObjectStore(s); }); };
-      req.onsuccess = function () { db = req.result; res(true); };
-      req.onerror = function () { memory = { projects: {}, layers: {}, files: {} }; res(false); };
+      req.onsuccess = function () {
+        var d = req.result;
+        d.onclose = function () { if (db === d) db = null; }; // closed by the browser: the next use opens it again
+        d.onversionchange = function () { d.close(); if (db === d) db = null; };
+        db = d; res(d);
+      };
+      req.onerror = function () { rej(req.error || new Error('Could not open storage')); };
+      req.onblocked = function () { /* another tab holds an older version: wait for it */ };
     });
+    var done = function () { opening = null; };
+    opening.then(done, done);
+    return opening;
   }
-  function tx(store, mode, fn) {
+  function open() {
+    if (!global.indexedDB) { memory = { projects: {}, layers: {}, files: {} }; return Promise.resolve(false); }
+    return connect().then(function () { return true; }, function () { memory = { projects: {}, layers: {}, files: {} }; return false; });
+  }
+  /** A closed or lost connection (not a full disk): worth opening the database again and retrying once. */
+  function lost(e) { if (e && e.dropped) return true; var n = e && e.name, m = String(e && e.message || ''); return n === 'InvalidStateError' || n === 'UnknownError' || /closing|closed|connection|server lost/i.test(m); }
+  function tx(store, mode, fn, retried) {
     if (memory) return Promise.resolve(fn(null, memory[store]));
-    return new Promise(function (res, rej) {
-      var t = db.transaction(store, mode), s = t.objectStore(store), out;
-      out = fn(s, null);
-      t.oncomplete = function () { res(out && typeof out === 'object' && 'readyState' in out ? out.result : out); };
-      t.onerror = function () { rej(t.error || new Error('Storage error')); };
-      t.onabort = function () { rej(t.error || new Error('Storage was full or blocked')); };
-    });
+    var again = function (e) {
+      if (retried || !lost(e)) throw e;
+      if (db) { try { db.close(); } catch (x) { /* already closed */ } }
+      db = null;
+      return tx(store, mode, fn, true); // reads and puts/deletes are safe to repeat
+    };
+    return (db ? Promise.resolve(db) : connect()).then(function (d) {
+      return new Promise(function (res, rej) {
+        var t, s, out;
+        try { t = d.transaction(store, mode); s = t.objectStore(store); out = fn(s, null); } catch (e) { rej(e); return; }
+        t.oncomplete = function () { res(out && typeof out === 'object' && 'readyState' in out ? out.result : out); };
+        t.onerror = function () { rej(t.error || new Error('Storage error')); };
+        t.onabort = function () { var e = t.error; if (!e) { e = new Error('Storage was full or blocked'); e.dropped = true; } rej(e); }; // no reason given: the connection went
+      });
+    }).catch(again);
   }
   function put(store, key, val) { return tx(store, 'readwrite', function (s, m) { if (m) { m[key] = val; return; } s.put(val, key); }); }
   function get(store, key) { return tx(store, 'readonly', function (s, m) { return m ? m[key] : s.get(key); }); }
@@ -49,6 +75,8 @@
       });
     },
     isMemoryOnly: function () { return !!memory; },
+    /** Tests: closes the connection the way Safari does. */
+    _drop: function () { if (db) db.close(); },
     /** Projects, newest first. The My maps library (id "mylib…") is stored like a project but only listed when all === true. */
     listProjects: function (all) {
       return keys('projects').then(function (ks) { return Promise.all(ks.map(function (k) { return get('projects', k); })); })
