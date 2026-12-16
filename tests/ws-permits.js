@@ -1,0 +1,90 @@
+// Permits reach every device of a team workspace (js/cloud.js), however big the rest of the workspace is: an admin's
+// workspace with a Permits layer (permits with signatures and attached documents), big reference layers, a terrain
+// image and annotations; a new device joining the team gets the Permits layer, all its permits and their documents.
+// node tests/ws-permits.js [base url, default http://127.0.0.1:8787]
+const { chromium } = require('playwright');
+const BASE = process.argv[2] || 'http://127.0.0.1:8787';
+let fails = 0;
+const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
+(async () => {
+  const b = await chromium.launch(), errs = [];
+  const team = await (await fetch(BASE + '/api/teams', { method: 'POST', headers: { 'X-GC-Key': '-', 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'T2W' }) })).json();
+  async function device(name, role) {
+    const ctx = await b.newContext({ viewport: { width: 1180, height: 820 } });
+    await ctx.addInitScript(() => localStorage.setItem('gc.welcomed', '1'));
+    await ctx.route(/arcgisonline|openstreetmap|opentopomap|spatial-gis|spatial-img|nominatim|basemap|tile/, r => r.abort());
+    const p = await ctx.newPage(); p.on('pageerror', e => errs.push(name + ': ' + e.message));
+    await p.goto(BASE + '/'); await p.waitForFunction(() => window.GC && GC.project && GC.cloud && GC.workspace);
+    await p.evaluate(([code, t, name, role]) => {
+      GC.cloud._test.manual(true);
+      GC.settings.cloud = { key: GC.cloud.normCode(code), device: name, team: Object.assign({}, t, { role }) }; GC.saveSettings();
+      return GC.workspace.onJoin();
+    }, [team.code, team.team, name, role]);
+    await p.waitForFunction(() => GC.workspace.isWs(GC.project));
+    return p;
+  }
+  const sync = p => p.evaluate(() => GC.saveNow().then(() => GC.cloud.run(true)).then(() => GC.cloud._test.idle()).then(() => GC.cloud._test.downloads()).then(() => GC.cloud.describe()));
+  const permits = p => p.evaluate(() => GC.project.layers.filter(l => l.kind === 'permits').map(l => ({ id: l.id, n: (l.permits || []).length, listed: !!document.querySelector('#layer-list .layer[data-id="' + l.id + '"]') })));
+
+  const A = await device('PC', 'owner');
+  await A.evaluate(() => {
+    const vec = (id, name, n, folder) => { const f = []; for (let i = 0; i < n; i++) f.push({ type: 'Feature', properties: { name: name + ' ' + i, desc: 'pipe '.repeat(30) }, geometry: { type: 'LineString', coordinates: [[151.95 + i * 1e-5, -27.56], [151.95 + i * 1e-5, -27.559 + (i % 7) * 1e-5]] } });
+      const l = { id, name, kind: 'vector', visible: true, opacity: 1, locked: true, crs: 4326, format: '12d Ascii', style: { color: '#e91e63', width: 2 }, geojson: { type: 'FeatureCollection', features: f }, created: Date.now() }; if (folder) l.folder = folder; GC.insertLayer(l); };
+    vec('dbyd', 'CD DBYD Utilities', 16114); vec('surv', 'CD SURVEYED Utilities', 16042);
+    for (let k = 0; k < 7; k++) vec('hab' + k, 'Habitat ' + k, 300, 'Habitat');
+    const cv = document.createElement('canvas'); cv.width = cv.height = 1200; const x = cv.getContext('2d'); for (let i = 0; i < 4000; i++) { x.fillStyle = 'hsl(' + (i * 37 % 360) + ',60%,50%)'; x.fillRect(Math.random() * 1200, Math.random() * 1200, 9, 9); }
+    GC.insertLayer({ id: 'lidar', name: 'QLD LiDAR terrain 1 m', kind: 'raster', visible: true, opacity: 0.7, locked: true, dataURL: cv.toDataURL('image/png'), bounds: [[-27.565, 151.945], [-27.555, 151.955]], format: 'Terrain', created: Date.now() });
+    const sig = cv.toDataURL('image/jpeg', 0.3).slice(0, 60000);
+    const area = { type: 'Polygon', coordinates: [[[151.949, -27.561], [151.953, -27.561], [151.953, -27.558], [151.949, -27.558], [151.949, -27.561]]] };
+    const ps = [1, 2, 3, 4].map(i => ({ id: 'pm' + i, no: 'PTE-26121' + i, type: 'dig', area, f: { title: 'Dig ' + i }, from: Date.now(), to: Date.now() + 864e5, docs: [{ id: 'doc' + i, name: 'SWMS ' + i + '.pdf', cat: 'swms', type: 'application/pdf', size: 3e6, t: Date.now(), by: 'PC', doc: true }],
+      log: [{ id: 'e' + i, t: Date.now(), act: 'raise', by: 'PC', uid: 'PC', sig }], edited: Date.now() }));
+    GC.insertLayer({ id: 'permits', name: 'Permits', kind: 'permits', visible: true, opacity: 1, locked: false, permits: ps, created: Date.now() }, true);
+    const big = new Uint8Array(3e6); for (let i = 0; i < big.length; i++) big[i] = (i * 7919) & 255;
+    return Promise.all([1, 2, 3, 4].map(i => Store.putFile(GC.project.id, '_photos', 'doc' + i + '.jpg', big.buffer)));
+  });
+  let st; for (let i = 0; i < 6; i++) { st = await sync(A); if (st.cls === 'ok') break; }
+  ok(st.cls === 'ok', 'PC: the whole workspace is saved (' + st.short + ': ' + st.long + ')');
+  ok(await A.evaluate(() => !!(GC.project.cloud.layers.permits)), 'PC: the Permits layer is in the cloud');
+
+  const B = await device('iPad', 'member');
+  const first = await permits(B);
+  ok(first.length === 1 && first[0].n === 4 && first[0].listed, 'iPad: right after joining, the Permits layer is there with its 4 permits (' + JSON.stringify(first) + ')');
+  for (let i = 0; i < 4; i++) st = await sync(B);
+  const pb = await permits(B);
+  ok(pb.length === 1 && pb[0].n === 4 && pb[0].listed, 'iPad: after syncing, still one Permits layer with 4 permits (' + JSON.stringify(pb) + ')');
+  ok(await B.evaluate(() => Promise.all([1, 2, 3, 4].map(i => Store.getFile(GC.project.id, '_photos', 'doc' + i + '.jpg').then(d => !!d && d.byteLength === 3e6))).then(a => a.every(Boolean))), 'iPad: the permits’ documents open');
+  ok(st.cls === 'ok', 'iPad: in step (' + st.short + ': ' + st.long + ')');
+
+  // a permit raised on the iPad reaches the PC, and one raised on the PC reaches the iPad
+  await B.evaluate(() => { const l = GC.project.layers.find(l => l.kind === 'permits'); l.permits = l.permits.concat([Object.assign({}, l.permits[0], { id: 'pmB', no: 'PTE-iPad' })]); GC.markDirty(l.id); });
+  await sync(B); await sync(A);
+  await A.evaluate(() => { const l = GC.project.layers.find(l => l.kind === 'permits'); l.permits = l.permits.concat([Object.assign({}, l.permits[0], { id: 'pmA', no: 'PTE-PC' })]); GC.markDirty(l.id); });
+  await sync(A); await sync(B);
+  const na = await permits(A), nb = await permits(B);
+  ok(na[0].n === 6 && nb[0].n === 6, 'new permits go both ways (PC ' + na[0].n + ', iPad ' + nb[0].n + ')');
+
+  // ----- the iPad loses its stored copy of the Permits layer (a save cut short): it comes back; nothing is deleted for anyone -----
+  const wsid = await B.evaluate(() => GC.project.id);
+  await B.evaluate(id => Store.deleteLayer(id, 'permits'), wsid);
+  await B.reload(); await B.waitForFunction(() => window.GC && GC.project && GC.cloud && GC.workspace && GC.workspace.isWs(GC.project));
+  await B.evaluate(() => GC.cloud._test.manual(true));
+  await sync(B); await sync(B); await sync(A);
+  const lb = await permits(B), la = await permits(A);
+  ok(lb.length === 1 && lb[0].n === 6 && lb[0].listed, 'iPad: a Permits layer missing from its storage comes back from the cloud (' + JSON.stringify(lb) + ')');
+  ok(la.length === 1 && la[0].n === 6, 'PC: still has the Permits layer with all 6 permits (' + JSON.stringify(la) + ')');
+
+  // ----- in a private job, the permit register points to the team's permits -----
+  await B.evaluate(() => GC.workspace.newJob('Test', false));
+  await B.waitForFunction(() => GC.project && GC.project.job);
+  await B.evaluate(() => GC.permits.open());
+  const note1 = await B.textContent('.pm-wsnote');
+  ok(/team’s permits are in the team workspace/.test(note1), 'private job: the permit register says where the team’s permits are (' + note1 + ')');
+  await B.click('.pm-wsnote [data-a=ws]');
+  await B.waitForFunction(() => GC.workspace.isWs(GC.project) && document.querySelector('#pr-count'));
+  const cnt = await B.textContent('#pr-count');
+  ok(/ of 6$/.test(cnt) && !(await B.$('.pm-wsnote')), '“Open team permits” opens the team workspace’s register with all 6 (' + cnt + ')');
+
+  ok(errs.length === 0, 'no page errors' + (errs.length ? ': ' + errs.join('; ') : ''));
+  await b.close();
+  console.log(fails ? fails + ' FAILED' : 'ALL PASS'); process.exit(fails ? 1 : 0);
+})().catch(e => { console.log('FAIL ' + (e.stack || e)); process.exit(1); });

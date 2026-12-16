@@ -1118,6 +1118,9 @@
       navigator.serviceWorker.register('sw.js').then(function (reg) {
         // A Home Screen app can stay open for days: look for a new version whenever it comes back to the front.
         document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') reg.update().catch(function () {}); });
+        // A browser tab on a PC can stay in front all day: look every 10 minutes too, and when the connection comes back.
+        setInterval(function () { if (document.visibilityState !== 'hidden' && navigator.onLine !== false) reg.update().catch(function () {}); }, 10 * 60000);
+        window.addEventListener('online', function () { reg.update().catch(function () {}); });
       }, function () { /* offline support unavailable */ });
     }
   }

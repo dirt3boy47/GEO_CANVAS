@@ -476,6 +476,8 @@ body.draw #hud { bottom: calc(82px + var(--safe-b)); }
 .ptag { display: inline-flex; align-items: center; gap: 1px; margin-right: 5px; padding: 0 5px; border-radius: 6px; font-size: 11px; line-height: 17px; vertical-align: 1px; background: #fff3e0; color: #8a4b00; border: 1px solid #ffcc80; }
 .ptag small { font-size: 10px; font-weight: 600; }
 .ptag.stop, .ptag.nogo { background: #ffebee; color: #b71c1c; border-color: #ef9a9a; }
+.pm-wsnote { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 2px; padding: 8px 10px; border-radius: 10px; background: #e3f2fd; color: #0d47a1; font-size: 13px; }
+.pm-wsnote span { flex: 1 1 220px; }
 .dl-tag { display: inline-block; margin-right: 5px; padding: 0 6px; border-radius: 6px; font-size: 11px; font-weight: 600; line-height: 17px; vertical-align: 1px; background: #e3f2fd; color: #0d47a1; border: 1px solid #90caf9; cursor: pointer; }
 .dl-tag.now { animation: lc-wait 1.4s ease-in-out infinite; }
 .dl-tag.err { background: #fff3e0; color: #8a4b00; border-color: #ffcc80; }

@@ -1163,6 +1163,13 @@
         [].forEach.call(q('#pr-list').querySelectorAll('[data-id]'), function (b) { b.onclick = function () { sheet(b.getAttribute('data-id')); }; });
       };
       paint();
+      // in a private job or an older project: the team's permits are in the team workspace
+      if (GC.workspace && GC.workspace.id() && !GC.workspace.isWs(GC.project)) {
+        var wn = document.createElement('div'); wn.className = 'pm-wsnote';
+        wn.innerHTML = '<span>' + (all().length ? 'These are this project’s permits.' : 'This project has no permits.') + ' The team’s permits are in the <b>team workspace</b>.</span><button class="btn primary" data-a="ws">Open team permits</button>';
+        q('.pm-regtop').appendChild(wn);
+        wn.querySelector('[data-a=ws]').onclick = function () { close(); GC.workspace.openTeam().then(function (p) { if (p && GC.workspace.isWs(GC.project)) open(); }); };
+      }
       q('#pr-q').oninput = function () { reg.q = q('#pr-q').value.trim(); paint(); };
       q('#pr-type').onchange = function () { reg.type = q('#pr-type').value; paint(); };
       q('#pr-f').onclick = function (e) { var b = e.target.closest('[data-f]'); if (!b) return; reg.f = b.getAttribute('data-f'); [].forEach.call(this.children, function (c) { c.classList.toggle('on', c === b); }); paint(); };

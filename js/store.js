@@ -58,7 +58,12 @@
       return get('projects', id).then(function (meta) {
         if (!meta) throw new Error('Project not found.');
         return Promise.all(meta.layerOrder.map(function (lid) { return get('layers', id + ':' + lid); })).then(function (ls) {
-          var p = JSON.parse(JSON.stringify(meta)); p.layers = ls.filter(Boolean); return p;
+          var p = JSON.parse(JSON.stringify(meta)); p.layers = ls.filter(Boolean);
+          // A layer whose record is missing (a save cut short) was not deleted here: forget that it was synced, so the
+          // next cloud sync brings it back instead of taking it for a deletion on this device.
+          var lost = meta.layerOrder.filter(function (lid, i) { return !ls[i]; });
+          if (lost.length && p.cloud && p.cloud.layers) lost.forEach(function (lid) { delete p.cloud.layers[lid]; });
+          return p;
         });
       });
     },
