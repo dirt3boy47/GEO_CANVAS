@@ -32,7 +32,7 @@
    PUT    /api/projects/:id                 {baseRev, manifest} → new revision, or 409 with the current one
    DELETE /api/projects/:id                 delete for everyone (leaves a tombstone so other devices know)
    POST   /api/projects/:id/missing         {hashes} → the ones the server does not have
-   PUT    /api/projects/:id/blobs/:hash     store a blob (text: JSON, or base64 for binary files)
+   PUT    /api/projects/:id/blobs/:hash     store a blob (text: JSON, or base64 for binary files; X-GC-Enc: gzip = sent gzipped)
    GET    /api/projects/:id/blobs/:hash     fetch a blob
    POST   /api/projects/:id/copyfrom        {from, hashes} → copy blobs from another of your projects (accounts only)
    Blobs of 32 KB or more live in R2 (binding FILES) when it is bound; D1 keeps a marker row for each. */
@@ -393,6 +393,8 @@ async function projectApi(request, env, ctx, parts, m, team, own) {
       if (rows.length === 1 && rows[0].data.startsWith(R2_MARK)) {
         const obj = env.FILES ? await env.FILES.get(r2key(id, hash)) : null;
         if (!obj) return json({ error: 'Blob not found.' }, 404);
+        // stored gzipped (sent so by GeoCanvas 2026-12-16.3 on): the browser unpacks it
+        if (obj.httpMetadata && obj.httpMetadata.contentEncoding === 'gzip') return new Response(obj.body, { headers: Object.assign({ 'Content-Encoding': 'gzip' }, head), encodeBody: 'manual' });
         return new Response(obj.body, { headers: head });
       }
       const text = rows.map((r) => r.data).join('');
@@ -406,10 +408,13 @@ async function projectApi(request, env, ctx, parts, m, team, own) {
       // a terrain GeoTIFF) can take the Worker over its memory limit, so the upload failed every time.
       const len = parseInt(request.headers.get('Content-Length') || '', 10);
       if (len > MAX_BLOB) return json({ error: 'That item is too large for cloud sync (over 90 MB).' }, 413);
-      if (env.FILES && len >= R2_MIN && request.body && typeof FixedLengthStream === 'function') {
+      // Sent gzipped (X-GC-Enc: gzip): kept so in R2, whatever its size, and served with Content-Encoding: gzip.
+      const gz = request.headers.get('X-GC-Enc') === 'gzip';
+      if (gz && !(env.FILES && len > 0 && request.body && typeof FixedLengthStream === 'function')) return json({ error: 'Send it as text.' }, 415);
+      if (env.FILES && (len >= R2_MIN || gz) && request.body && typeof FixedLengthStream === 'function') {
         const { readable, writable } = new FixedLengthStream(len);
         const piping = request.body.pipeTo(writable);
-        await env.FILES.put(r2key(id, hash), readable, { httpMetadata: { contentType: 'text/plain; charset=utf-8' } });
+        await env.FILES.put(r2key(id, hash), readable, { httpMetadata: gz ? { contentType: 'text/plain; charset=utf-8', contentEncoding: 'gzip' } : { contentType: 'text/plain; charset=utf-8' } });
         await piping;
         await env.DB.batch([
           env.DB.prepare('DELETE FROM blobs WHERE pid = ? AND hash = ?').bind(id, hash),
@@ -523,7 +528,7 @@ async function copyBlobs(request, env, me, to) {
     if (!rows.length) continue;
     if (typeof rows[0].data === 'string' && rows[0].data.indexOf(R2_MARK) === 0) {
       const obj = env.FILES ? await env.FILES.get(r2key(from, h)) : null; if (!obj) continue;
-      await env.FILES.put(r2key(to, h), await obj.text(), { httpMetadata: { contentType: 'text/plain; charset=utf-8' } });
+      await env.FILES.put(r2key(to, h), await obj.arrayBuffer(), { httpMetadata: obj.httpMetadata || { contentType: 'text/plain; charset=utf-8' } }); // as stored (gzipped or not)
     }
     await env.DB.batch(rows.map((x) => env.DB.prepare('INSERT OR REPLACE INTO blobs (pid, hash, idx, data) VALUES (?, ?, ?, ?)').bind(to, h, x.idx, x.data)));
     copied++;

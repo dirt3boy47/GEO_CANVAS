@@ -44,7 +44,9 @@
   // switched on: kind 'stub', stubOf = its real kind, stubGeo = the hash of its data, which is left in the cloud. It hashes
   // exactly like the full layer, so it syncs (and keeps its data in the cloud) without being downloaded.
   // Personal, never synced: whether a layer is shown, its opacity, and whether you chose that yourself (picked).
-  var PERSONAL = { visible: 1, opacity: 1, picked: 1 }, NOHASH = { _leaflet: 1, visible: 1, opacity: 1, picked: 1, stubOf: 1, stubGeo: 1 };
+  var PERSONAL = { visible: 1, opacity: 1, picked: 1 }, NOHASH = { _leaflet: 1, visible: 1, opacity: 1, picked: 1, stubOf: 1, stubGeo: 1, dl: 1 };
+  // Outside the team workspace a big layer new to this device arrives as a stub too, with dl set: it is in the layer list
+  // straight away ("Downloading…") and its data comes in the background, one layer at a time (loadNext below).
   function kindOf(l) { return l.kind === 'stub' ? l.stubOf : l.kind; }
   /** Reference layers: on the team workspace's shelf, loaded on a device only when switched on there. */
   var SHELF = { vector: 1, raster: 1, cad: 1, geopdf: 1, service: 1, libmap: 1 };
@@ -121,6 +123,10 @@
     if (!on()) return { cls: 'off', short: 'Not signed in', long: 'Not signed in: projects are only on this device. Tap ☁ to sign in, so your teams and private jobs are on all your devices.' };
     if (signedIn() && !team() && !(GC.project && GC.project.job)) return { cls: 'idle', short: 'No team', long: 'Signed in as ' + (cfg().user ? cfg().user.name : '') + ', not in a team yet: tap ☁ to join or create one. Private jobs save to your account.' };
     var n = waiting();
+    if (dlBusy && (status.state === 'ok' || status.state === 'idle')) {
+      var left = GC.project ? GC.project.layers.filter(isDl).length : 1;
+      return { cls: 'busy', short: 'Downloading…', long: 'Everything is saved. Downloading “' + dlBusy.name + '”' + (left > 1 ? ' (' + left + ' layers to come)' : '') + ' in the background; the layers still to come are marked in the layer list.' };
+    }
     switch (status.state) {
       case 'syncing': return { cls: 'busy', short: 'Saving…', long: 'Saving to the cloud…' };
       case 'offline': return { cls: 'warn', short: 'Offline', long: n ? 'Offline. Changes to ' + n + ' project' + (n > 1 ? 's are' : ' are') + ' kept on this iPad and upload by themselves when the internet is back.' : 'Offline. Everything was saved before the connection dropped.' };
@@ -166,8 +172,11 @@
     else o.headers['X-GC-Key'] = opts.key || c.key || '';
     if (!opts.cacheable) o.cache = 'no-store';
     if (body != null) {
-      if (typeof body === 'string') { o.body = body; o.headers['Content-Type'] = 'text/plain;charset=utf-8'; } else { o.body = JSON.stringify(body); o.headers['Content-Type'] = 'application/json'; }
+      if (typeof body === 'string') { o.body = body; o.headers['Content-Type'] = 'text/plain;charset=utf-8'; }
+      else if (body instanceof ArrayBuffer) { o.body = body; o.headers['Content-Type'] = 'application/octet-stream'; }
+      else { o.body = JSON.stringify(body); o.headers['Content-Type'] = 'application/json'; }
     }
+    for (var hk in opts.headers || {}) o.headers[hk] = opts.headers[hk];
     var ctl = global.AbortController ? new AbortController() : null, timer = null;
     if (ctl) { o.signal = ctl.signal; timer = setTimeout(function () { ctl.abort(); }, opts.timeout || 60000); }
     return fetch('api/' + path, o).then(function (r) {
@@ -188,6 +197,20 @@
     });
   }
   function getRemote(id) { return api('GET', 'projects/' + id).catch(function (e) { if (e.status === 404 && !/not available/.test(e.message)) return null; throw e; }); }
+  // Items of 16 KB or more go up gzipped (GIS data shrinks to a fifth or less). The Worker keeps them so in R2 and serves them
+  // with Content-Encoding: gzip, which every browser unpacks by itself, so downloads need nothing (older versions included).
+  var GZ_MIN = 16384, noGz = !global.CompressionStream;
+  function gzip(txt) { return new Response(new Blob([txt]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer(); }
+  function putBlob(pid, h, txt) {
+    var plain = function () { return api('PUT', 'projects/' + pid + '/blobs/' + h, txt, { timeout: 120000 + Math.round(txt.length / 40) }); }; // ~40 KB/s at the slowest
+    if (noGz || txt.length < GZ_MIN) return plain();
+    return gzip(txt).then(function (gz) {
+      return api('PUT', 'projects/' + pid + '/blobs/' + h, gz, { headers: { 'X-GC-Enc': 'gzip' }, timeout: 120000 + Math.round(gz.byteLength / 40) });
+    }, function () { return null; }).then(function (r) { return r || plain(); }, function (e) {
+      if (e.status === 415) { noGz = true; return plain(); } // a server without R2 keeps items as text
+      throw e;
+    });
+  }
   function getBlob(pid, h) { return api('GET', 'projects/' + pid + '/blobs/' + h, null, { text: true, cacheable: true, timeout: 120000 }); }
   /** Errors that stop a whole sync round (offline, signed out). Any other failure holds back only the item it hit. */
   function fatal(e) { return !!(e && (e.signedOut || e.notMember || e.status === 401 || e.status === 403 || (e.offline && !e.timeout))); }
@@ -242,6 +265,10 @@
           var real = l.kind; l.kind = 'stub'; l.stubOf = real; l.visible = false; // kind changed in place: the hash keeps its key order
           if (!o.geo) { pre.remote[lid] = l; return; }
           if (BIG[real] !== 'pieces') { l.stubGeo = o.geo; pre.remote[lid] = l; return; } // a GeoPDF's sheet list is small and names the pictures the cloud must keep: it comes along
+        }
+        // a big layer this device does not have yet: listed now as a placeholder, its data downloaded in the background
+        if (!ws && o.geo && BIG[l.kind] && BIG[l.kind] !== 'pieces' && geoIndex[o.geo] == null && (!lo || lo.kind === 'stub')) {
+          var rk = l.kind; l.kind = 'stub'; l.stubOf = rk; l.stubGeo = o.geo; l.dl = 1; pre.remote[lid] = l; return;
         }
         if (o.geo) {
           var field = BIG[kindOf(l)] || 'geojson';
@@ -350,16 +377,16 @@
       changed[id] = true; any = true;
       var cur = byId[id];
       if (!cur) { // new here: shown, at the opacity it was added with (a shelf layer not switched on stays hidden)
-        if (o.kind === 'stub') o.visible = false;
+        if (o.kind === 'stub' && !o.dl) o.visible = false;
         else if (ws || o.visible == null) o.visible = true;
         return o;
       }
       // Update in place: other code (GPS recording, open sheets) may hold this layer object. Whether it is shown, and
       // its opacity, are this device's own.
-      var wasDefault = cur.shelfOn, wasStub = cur.kind === 'stub';
+      var wasDefault = cur.shelfOn, wasStub = cur.kind === 'stub' && !cur.dl;
       Object.keys(cur).forEach(function (k) { if (k !== '_leaflet' && !(k in o) && !PERSONAL[k]) delete cur[k]; });
       Object.keys(o).forEach(function (k) { if (!PERSONAL[k] || cur[k] == null) cur[k] = o[k]; });
-      if (cur.kind === 'stub') cur.visible = false;
+      if (cur.kind === 'stub' && !cur.dl) cur.visible = false;
       else if (wasStub) cur.visible = true; // switched on for everyone by an admin
       else if (ws && cur.shelfOn && !wasDefault && !cur.picked) cur.visible = true;
       linfo.delete(cur);
@@ -537,7 +564,7 @@
         var h = list.shift(); if (!h) return Promise.resolve();
         if (!producers[h]) { stop = new Error('Sync data is out of step; it will retry.'); return Promise.resolve(); }
         return producers[h]().then(function (txt) {
-          return api('PUT', 'projects/' + p.id + '/blobs/' + h, txt, { timeout: 120000 + Math.round(txt.length / 40) }); // ~40 KB/s at the slowest
+          return putBlob(p.id, h, txt);
         }).then(function () { delete upFail[p.id + ':' + h]; }, function (e) {
           if (fatal(e)) { stop = e; return; }
           var k = p.id + ':' + h, f = upFail[k] || { n: 0 }; f.n++; f.t = Date.now(); f.msg = e && e.message || String(e); upFail[k] = f; failed[h] = f.msg;
@@ -666,6 +693,7 @@
       if (r === 'busy') { schedule(2500); }
       else if (r !== 'partial') setStatus(r === 'skip' && (p.cloudOff || !p.cloud) ? (p.cloudOff ? 'skip' : 'idle') : (r === 'unlinked' ? 'skip' : 'ok'));
       if (again && !manual) { again = false; clearTimeout(timer); timer = setTimeout(function () { run(true); }, 1000); }
+      loadNext();
     }, function (e) {
       clearTimeout(slow); running = false;
       if (e.offline) setStatus('offline'); else if (e.signedOut) setStatus('off'); else { setStatus('error', e.status === 401 && !signedIn() ? 'the team join code was changed. Tap ☁ and sign in (or join again with the new code).' : e.message); if (e.status === 401 && !signedIn() && !warned401) GC.toast('The team join code was changed. Tap ☁ (top bar) to sign in, or join again with the new code.', 'err', 9000); }
@@ -896,8 +924,8 @@
         return Promise.all(files.map(function (f) { return getBlob(p.id, f.h).then(function (b64) { return Store.putFile(p.id, l.id, f.n, b64ToAb(b64)); }); }))
           .then(function () { if (files.length) fileCache[p.id + ':' + l.id] = files; }, function () { /* its original files are a nice-to-have */ }).then(function () { return g; });
       }).then(function (g) {
-        if (l.kind !== 'stub' || l.stubGeo !== gh) return l; // changed meanwhile
-        l.kind = real; delete l.stubOf; delete l.stubGeo; // kind restored in place: the same hash
+        if (l.kind !== 'stub' || l.stubGeo !== gh || p.layers.indexOf(l) < 0) return l; // changed or removed meanwhile
+        l.kind = real; delete l.stubOf; delete l.stubGeo; delete l.dl; // kind restored in place: the same hash
         if (g != null) l[field] = g;
         linfo.delete(l);
         return Store.saveProject(p, mk(l.id)).then(function () { return l; });
@@ -920,6 +948,46 @@
   }
   function mk(id) { var o = {}; o[id] = true; return o; }
 
+  // ---------- layers still downloading (stubs with dl): their data comes in the background, one layer at a time ----------
+  var dlBusy = null, dlFirst = null, dlFail = {}, dlWaiters = [];
+  function isDl(l) { return !!(l && l.kind === 'stub' && l.dl); }
+  function dlWaiting(p) { return p.layers.filter(function (l) { var f = dlFail[p.id + ':' + l.stubGeo]; return isDl(l) && !(f && Date.now() - f.t < upWait(f.n)); }); }
+  /** Loads the open project's next waiting layer: the one tapped, else the top visible one, else the top one. */
+  function loadNext() {
+    var p = GC.project;
+    if (dlBusy || !p || !on() || navigator.onLine === false) return settleDl();
+    var ls = dlWaiting(p); if (!ls.length) return settleDl();
+    var l = ls.filter(function (x) { return x.id === dlFirst; })[0] || ls.filter(function (x) { return x.visible; }).pop() || ls[ls.length - 1];
+    dlBusy = l; paintDl(p);
+    unstub(p, l).then(function () {
+      delete dlFail[p.id + ':' + l.stubGeo];
+      if (dlFirst === l.id) dlFirst = null;
+      if (GC.project === p && l.kind !== 'stub' && p.layers.indexOf(l) >= 0) { GC.renderLayer(l); GC.applyLayerState(); }
+    }, function (e) {
+      var k = p.id + ':' + l.stubGeo, f = dlFail[k] || { n: 0 }; f.n++; f.t = Date.now(); f.msg = e && e.message || String(e); dlFail[k] = f;
+      if (dlFirst === l.id) { dlFirst = null; if (GC.project === p) GC.toast('“' + l.name + '” did not download (' + f.msg + '). It tries again by itself.', 'warn'); }
+    }).then(function () { dlBusy = null; paintDl(p); loadNext(); });
+  }
+  function paintDl(p) { if (GC.project === p) { GC.refreshLayers(); setStatus(status.state, status.msg); } }
+  function settleDl() { if (!dlBusy) { var w = dlWaiters; dlWaiters = []; w.forEach(function (f) { f(); }); } }
+  /** For the layer list: '' (not downloading), 'now', 'next', 'waiting', or why the last try failed. */
+  function dlState(l) {
+    if (!isDl(l)) return '';
+    if (dlBusy === l) return 'now';
+    var f = GC.project && dlFail[GC.project.id + ':' + l.stubGeo]; if (f) return f.msg;
+    return dlFirst === l.id ? 'next' : 'waiting';
+  }
+  /** Tapped in the layer list: this layer comes next (straight away if nothing else is downloading). */
+  function fetchNow(l) {
+    if (!isDl(l)) return;
+    if (!on()) { GC.toast('Sign in (☁) to download “' + l.name + '”.', 'warn'); return; }
+    if (navigator.onLine === false) { GC.toast('“' + l.name + '” needs the internet to download.', 'warn'); return; }
+    if (dlBusy === l) { GC.toast('“' + l.name + '” is downloading now.'); return; }
+    dlFirst = l.id; delete dlFail[GC.project.id + ':' + l.stubGeo];
+    GC.toast(dlBusy ? '“' + l.name + '” downloads next.' : 'Downloading “' + l.name + '”…');
+    loadNext(); GC.refreshLayers();
+  }
+
   function linked(meta) { return on() && meta && !!meta.cloud && !meta.cloudOff && !otherTeam(meta); }
 
   /** After signing in or out, switching team, or from the account screen: show the state and sync now. */
@@ -929,9 +997,10 @@
   }
   GC.cloud = { api: api, signedIn: signedIn, spaceOf: spaceOf, refresh: refresh, on: on, run: run, renderSettings: renderSettings, openTeam: openTeam, team: team, otherTeam: otherTeam, normCode: normCode, describe: describe, remoteList: remoteList, download: download, deleteEverywhere: deleteEverywhere, linked: linked, edit: edit, hash: hash,
     blob: getBlob, missing: function (pid, hashes) { return api('POST', 'projects/' + pid + '/missing', { hashes: hashes }).then(function (r) { return r.missing; }); }, touch: function (id) { pending(id, true); }, isPending: function (id) { return !!pendingSet()[id]; }, unchanged: unchanged,
-    shelfLoad: unstub, shelfUnload: stubify, SHELF: SHELF, kindOf: kindOf,
+    shelfLoad: unstub, shelfUnload: stubify, SHELF: SHELF, kindOf: kindOf, isDl: isDl, dlState: dlState, fetchNow: fetchNow,
     _test: { hash: hash, info: info, merge: merge, mergeLayer: mergeLayer, prefetch: prefetch, apply: apply, propsOf: propsOf, keepCloud: keepCloud,
-      manual: function (v) { manual = !!v; }, clearFails: function () { upFail = {}; downFail = {}; }, idle: function () { return enqueue(function () {}); } } };
+      manual: function (v) { manual = !!v; }, clearFails: function () { upFail = {}; downFail = {}; }, idle: function () { return enqueue(function () {}); },
+      downloads: function () { loadNext(); return dlBusy ? new Promise(function (r) { dlWaiters.push(r); }) : Promise.resolve(); } } };
 
   // start
   if ($('btn-cloud')) $('btn-cloud').onclick = openTeam;

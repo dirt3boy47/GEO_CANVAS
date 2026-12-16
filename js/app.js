@@ -5,7 +5,7 @@
   'use strict';
   var Geo = global.Geo, Ink = global.Ink, Store = global.Store;
   var $ = function (id) { return document.getElementById(id); };
-  var GC = global.GC = { $: $, VERSION: '2026-12-16.2' };
+  var GC = global.GC = { $: $, VERSION: '2026-12-16.3' };
   var TOOWOOMBA = [-27.5598, 151.9507];
   GC.TOOWOOMBA = TOOWOOMBA;
 
@@ -620,6 +620,7 @@
   };
 
   GC.layerCount = function (l) {
+    if (l.kind === 'stub' && l.dl) { var ds = GC.cloud ? GC.cloud.dlState(l) : 'waiting'; return ds === 'now' ? 'downloading now…' : ds === 'next' ? 'downloads next' : ds === 'waiting' ? 'tap to download it now' : 'not downloaded yet (' + ds + ') · tap to try now'; }
     if (l.kind === 'stub') return 'on the team shelf';
     if (l.kind === 'drawing') return l.items.length + (l.items.length === 1 ? ' item' : ' items');
     if (l.kind === 'vector') { var n = (l.geojson.features || []).length; return n + (n === 1 ? ' feature' : ' features'); }
@@ -637,6 +638,9 @@
   var KIND = { stub: 'On the team shelf', drawing: 'Annotation', vector: 'GIS', raster: 'Raster', track: 'GPS track', waypoints: 'Waypoints', cad: 'CAD', service: 'Map', geopdf: 'GeoPDF', permits: 'Permits' };
   GC.kindLabel = function (l) { if (l.kind === 'stub') return GC.kindLabel({ kind: l.stubOf, format: l.format }); if (l.kind === 'libmap') { var s2 = GC.mymaps && GC.mymaps.get(l.ref); return s2 ? GC.kindLabel(s2) : 'Map'; } if (l.kind === 'raster' && (l.dem || /^(Terrain|LandXML)/.test(l.format || ''))) return 'Terrain'; return (l.kind === 'vector' || l.format === 'Plan') && l.format ? l.format : KIND[l.kind]; };
 
+  /** A team shelf layer not on this device: kept out of the layer list (js/shelf.js). A layer still downloading (dl) is listed. */
+  function shelved(l) { return !!l && l.kind === 'stub' && !l.dl; }
+  GC.shelved = shelved;
   /** Inserts imported layers below the annotation layers by default. */
   GC.insertLayer = function (l, onTop) {
     var ls = GC.project.layers, i = ls.length;
@@ -747,24 +751,25 @@
     if (normFolders()) GC.applyLayerState();
     var heads = {};
     list.innerHTML = p.layers.slice().reverse().map(function (l) {
-      if (l.kind === 'stub') return ''; // on the team shelf, not on this device (js/shelf.js)
+      if (shelved(l)) return ''; // on the team shelf, not on this device (js/shelf.js)
       var fo = l.folder, pre = '';
       if (fo && !heads[fo]) { heads[fo] = 1; pre = folderHead(fo); }
       if (fo && !GC.isOpen('fold:' + fo, true)) return pre;
-      var cls = 'layer' + (fo ? ' in-folder' : '') + (l.id === p.activeLayer ? ' active' : '') + (l.visible ? '' : ' hidden-layer');
+      var dls = l.kind === 'stub' && GC.cloud ? GC.cloud.dlState(l) : '';
+      var cls = 'layer' + (fo ? ' in-folder' : '') + (l.id === p.activeLayer ? ' active' : '') + (l.visible ? '' : ' hidden-layer') + (dls ? ' dl-layer' : '');
       var sw = l.kind === 'vector' ? ((l.style && l.style.color) || '#ff9800') : (l.color || '#888');
       var tree = l.kind === 'vector', open = tree && GC.isOpen(l.id, false);
       var h = '<li class="' + cls + '" data-id="' + l.id + '"><div class="lrow"><span class="grip" title="Drag to reorder">' + ICON('grip') + '</span>' +
         (tree ? '<button class="tw' + (open ? ' open' : '') + '" data-act="tw" title="' + (open ? 'Collapse' : 'Expand') + '">' + ICON('caret') + '</button>' : '<span class="tw-sp"></span>') +
         '<span class="sw" style="background:' + sw + '"></span>' +
-        '<div class="ltext"><div class="lname">' + (GC.permits ? GC.permits.tagBadge(l) : '') + GC.esc(l.name) + '</div><div class="lsub">' + GC.esc(layerSub(l)) + '</div></div>' +
+        '<div class="ltext"><div class="lname">' + (dls ? '<span class="dl-tag' + (dls === 'now' ? ' now' : /^(next|waiting)$/.test(dls) ? '' : ' err') + '">' + (dls === 'now' ? 'Downloading…' : /^(next|waiting)$/.test(dls) ? 'To download' : 'Not downloaded') + '</span>' : '') + (GC.permits ? GC.permits.tagBadge(l) : '') + GC.esc(l.name) + '</div><div class="lsub">' + GC.esc(layerSub(l)) + '</div></div>' +
         (l.kind === 'drawing' ? '<button class="ib' + (l.locked ? ' locked' : '') + '" data-act="lock" title="' + (l.locked ? 'Unlock' : 'Lock') + '">' + ICON(l.locked ? 'lock' : 'unlock') + '</button>' : '') +
         '<button class="ib" data-act="more" title="Layer options">' + ICON('more') + '</button>' +
         '<button class="ib eye" data-act="vis" title="' + (l.visible ? 'Hide' : 'Show') + '">' + ICON(l.visible ? 'eye' : 'eyeoff') + '</button></div>';
       if (open) { var rows = []; treeRows(l, GC.layerTree(l), 0, !l.visible, rows, ''); h += '<ul class="tree">' + rows.join('') + '</ul>'; }
       return pre + h + '</li>';
     }).join('');
-    var nl = p.layers.filter(function (l) { return l.kind !== 'stub'; }).length;
+    var nl = p.layers.filter(function (l) { return !shelved(l); }).length;
     $('layer-count').textContent = nl + (nl === 1 ? ' layer' : ' layers');
     if (GC.shelf) GC.shelf.paint();
     var dl = GC.drawingLayers(), opts = dl.slice().reverse().map(function (l) { return '<option value="' + l.id + '">' + GC.esc(l.name) + (l.locked ? ' (locked)' : '') + '</option>'; }).join('');
@@ -785,7 +790,7 @@
   }
   GC.normFolders = normFolders;
   function folderHead(fo) {
-    var ls = inFolder(fo).filter(function (l) { return l.kind !== 'stub'; }), open = GC.isOpen('fold:' + fo, true), on = ls.filter(function (l) { return l.visible; }).length;
+    var ls = inFolder(fo).filter(function (l) { return !shelved(l); }), open = GC.isOpen('fold:' + fo, true), on = ls.filter(function (l) { return l.visible; }).length;
     return '<li class="layer folder-head' + (on ? '' : ' hidden-layer') + '" data-folder="' + GC.esc(fo) + '"><div class="lrow"><span class="grip" title="Drag to move the folder">' + ICON('grip') + '</span>' +
       '<button class="tw' + (open ? ' open' : '') + '" data-act="ftw" title="' + (open ? 'Collapse' : 'Expand') + '">' + ICON('caret') + '</button>' +
       '<svg class="fold-ic"><use xlink:href="#i-' + (open ? 'folder-open' : 'folder') + '"/></svg>' +
@@ -901,7 +906,7 @@
     var fh = e.target.closest('.folder-head');
     if (fh) {
       var fo = fh.getAttribute('data-folder'), fa = e.target.closest('[data-act]'), fact = fa && fa.getAttribute('data-act');
-      if (fact === 'fvis') { var ls = inFolder(fo).filter(function (l) { return l.kind !== 'stub'; }), on = ls.some(function (l) { return l.visible; }); ls.forEach(function (l) { l.visible = !on; l.picked = true; GC.markDirty(l.id); }); GC.applyLayerState(); GC.refreshLayers(); }
+      if (fact === 'fvis') { var ls = inFolder(fo).filter(function (l) { return !shelved(l); }), on = ls.some(function (l) { return l.visible; }); ls.forEach(function (l) { l.visible = !on; l.picked = true; GC.markDirty(l.id); }); GC.applyLayerState(); GC.refreshLayers(); }
       else if (fact === 'fmore') folderMenu(fo);
       else if (!e.target.closest('.grip')) { GC.setOpen('fold:' + fo, !GC.isOpen('fold:' + fo, true)); GC.refreshLayers(); } // tap the folder: open / close it
       return;
@@ -928,8 +933,9 @@
     if (act === 'tw') { GC.setOpen(l.id, !GC.isOpen(l.id, false)); GC.refreshLayers(); return; }
     if (act === 'vis') { l.visible = !l.visible; l.picked = true; GC.applyLayerState(); GC.markDirty(l.id); GC.refreshLayers(); return; }
     if (act === 'lock') { l.locked = !l.locked; GC.markDirty(l.id); GC.refreshLayers(); if (l.locked && GC.clearSelection) GC.clearSelection(); return; }
-    if (act === 'more') { GC.layerOptions(l); return; }
     if (e.target.closest('.grip')) return;
+    if (l.kind === 'stub') { GC.cloud.fetchNow(l); return; } // still downloading: tap to get it now (its options come with it)
+    if (act === 'more') { GC.layerOptions(l); return; }
     if (doubleTap(l.id)) { GC.zoomToLayer(l); return; }
     if (l.kind === 'drawing') { GC.project.activeLayer = l.id; GC.markDirty(); GC.refreshLayers(); }
     else if (l.kind === 'vector' && e.target.closest('.ltext')) { GC.setOpen(l.id, !GC.isOpen(l.id, false)); GC.refreshLayers(); }
@@ -976,10 +982,10 @@
         if (hfo) { if (!GC.isOpen('fold:' + hfo, true)) GC.project.layers.slice().reverse().forEach(function (l) { if (l.folder === hfo && !seen[l.id]) { seen[l.id] = 1; out.push(l); } }); return; }
         var l = lay(x); if (l && !seen[l.id]) { seen[l.id] = 1; out.push(l); }
       });
-      GC.project.layers.slice().reverse().forEach(function (l) { if (!seen[l.id] && l.kind !== 'stub') out.push(l); });
+      GC.project.layers.slice().reverse().forEach(function (l) { if (!seen[l.id] && !shelved(l)) out.push(l); });
       out.reverse();
       var ls = GC.project.layers, k2 = 0; // layers on the team shelf (not listed) keep their places
-      ls.splice.apply(ls, [0, ls.length].concat(ls.map(function (l) { return l.kind === 'stub' ? l : out[k2++]; })));
+      ls.splice.apply(ls, [0, ls.length].concat(ls.map(function (l) { return shelved(l) ? l : out[k2++]; })));
       normFolders(); GC.applyLayerState(); GC.markDirty(); GC.refreshLayers();
     };
     grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
@@ -1138,7 +1144,7 @@
       if (el.querySelector('[data-a=assets]')) el.querySelector('[data-a=assets]').onclick = function () { close(); GC.assets.open(l); };
       if (q('[data-a=parcels]')) q('[data-a=parcels]').onclick = function () { close(); GC.parcels.forCad(l); };
       if (q('[data-a=lsec]')) q('[data-a=lsec]').onclick = function () { close(); GC.section.forCad(l); };
-      var move = function (d) { var i = p.layers.indexOf(l), j = i + d; while (p.layers[j] && p.layers[j].kind === 'stub') j += d; if (j < 0 || j >= p.layers.length) return; p.layers.splice(i, 1); p.layers.splice(j, 0, l); normFolders(); GC.applyLayerState(); GC.markDirty(); GC.refreshLayers(); close(); GC.layerOptions(l); };
+      var move = function (d) { var i = p.layers.indexOf(l), j = i + d; while (shelved(p.layers[j])) j += d; if (j < 0 || j >= p.layers.length) return; p.layers.splice(i, 1); p.layers.splice(j, 0, l); normFolders(); GC.applyLayerState(); GC.markDirty(); GC.refreshLayers(); close(); GC.layerOptions(l); };
       el.querySelector('[data-a=up]').onclick = function () { move(1); };
       el.querySelector('[data-a=down]').onclick = function () { move(-1); };
       el.querySelector('[data-a=dup]').onclick = function () {
