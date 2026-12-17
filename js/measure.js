@@ -85,6 +85,7 @@
     $('ms-save').hidden = !!M.action || !!M.area; $('ms-title').textContent = M.area ? M.area.title : M.action ? (M.mode === 'area' ? 'Draw the action area' : 'Draw the action line') : 'Measure';
     $('ms-action').textContent = M.area ? M.area.button : 'Create action'; $('ms-mode').hidden = !!M.area;
     if (M.area) $('ms-parcels').hidden = $('ms-section').hidden = true;
+    $('ms-gps').hidden = !(M.area && M.area.gps);
     Array.prototype.forEach.call($('ms-mode').children, function (b) { b.classList.toggle('on', b.getAttribute('data-m') === M.mode); });
     $('ms-free').checked = M.free;
   }
@@ -178,6 +179,14 @@
     M.pts.length = Math.max(0, i); render();
   };
   $('ms-clear').onclick = function () { M.pts = []; render(); };
+  // walking a line or the corners of an area: a point where you stand (js/dilap.js asks for this button)
+  $('ms-gps').onclick = function () {
+    var f = GC.gps && GC.gps.fix();
+    if (!f || Date.now() - f.t > 30000) { if (GC.gps) GC.gps.start(); GC.toast('No GPS fix yet: wait a moment, then tap again.', 'warn'); return; }
+    var ll = L.latLng(f.lat, f.lon); M.pts.push({ ll: ll, h: true, cut: true, gps: f.acc }); render();
+    if (!map.getBounds().pad(-0.15).contains(ll)) map.panTo(ll);
+    GC.toast('Point ' + M.pts.length + ' at your position (±' + Math.round(f.acc || 0) + ' m).', 'ok', 2500);
+  };
   $('ms-save').onclick = function () {
     var p = GC.project, l = GC.layerById(p.activeLayer);
     if (!l || l.kind !== 'drawing' || l.locked) l = GC.drawingLayers().filter(function (x) { return !x.locked; }).pop();

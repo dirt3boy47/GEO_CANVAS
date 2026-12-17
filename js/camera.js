@@ -465,7 +465,7 @@
     };
   }
 
-  $('btn-camera').onclick = function () { if (GC.ui) GC.ui.close(); capture(); };
+  $('btn-camera').onclick = function () { if (GC.ui) GC.ui.close(); if (GC.dilap && GC.dilap.on()) GC.dilap.quick(); else capture(); }; // Dilapidation on: its quick capture (an ordinary photo is one tap from there)
   $('am-pin').onclick = function () { if (GC.ui) GC.ui.close(); newAction({}); };
   $('am-area').onclick = function () { if (GC.ui) GC.ui.close(); drawAction('area'); };
   $('am-line').onclick = function () { if (GC.ui) GC.ui.close(); drawAction('line'); };

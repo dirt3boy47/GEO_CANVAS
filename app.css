@@ -1462,3 +1462,33 @@ body:not(.dilap) .dilap-only { display: none !important; }
 
 /* Settings › Document style */
 .ds-logo { min-height: 40px; margin: 6px 0; } .ds-logo img { max-width: 260px; max-height: 80px; background: #fff; border-radius: 6px; padding: 4px; }
+/* Dilapidation: placing an asset (a cross-hair at the map's middle) and how to place it */
+.dl-how { display: flex; flex-wrap: wrap; margin: 10px 0 2px; }
+.dl-how button { flex: 1 1 auto; justify-content: center; }
+.dl-cross { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; z-index: 650; pointer-events: none; }
+.dl-cross::before, .dl-cross::after { content: ''; position: absolute; background: #d93025; box-shadow: 0 0 0 1.5px #fff; }
+.dl-cross::before { left: 21px; top: 0; width: 2px; height: 44px; }
+.dl-cross::after { top: 21px; left: 0; height: 2px; width: 44px; }
+.dl-pick { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(16px + var(--safe-b)); z-index: 1200; width: min(460px, calc(100vw - 24px)); }
+body.phone .dl-pick { bottom: calc(72px + var(--safe-b)); }
+.dl-pickbar { background: var(--panel-solid); color: var(--ink); border-radius: 14px; padding: 12px 14px; box-shadow: 0 6px 24px rgba(0,0,0,.25); display: flex; flex-direction: column; gap: 4px; }
+.dl-pickbar small { color: var(--muted); }
+.dl-pickbar .row-btns { justify-content: flex-end; margin-top: 6px; }
+.dl-icols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+.dl-isum { margin: 10px 0 4px; }
+/* Dilapidation quick capture (the camera button while Dilapidation is on): big targets for a phone in one hand */
+.qc .qc-h { margin: 14px 0 2px; font-size: 15px; }
+.qc .qc-near .item { min-height: 52px; gap: 10px; }
+.qc .qc-types { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.qc .qc-types .btn { min-height: 48px; }
+.qf .qc-f { margin: 12px 0; display: flex; flex-direction: column; gap: 6px; }
+.qf .qc-f > b { font-size: 14px; }
+.qf .in-chips button { min-height: 40px; }
+.qf .qc-views button.has { border-color: #2e9e44; }
+.qf .qc-n { font-style: normal; color: var(--muted); }
+.qf .qc-views .on .qc-n { color: inherit; opacity: .85; }
+.qf .qc-snap { min-height: 54px; font-size: 16px; justify-content: center; gap: 8px; }
+.qf .qc-snap svg { width: 22px; height: 22px; }
+.qf .qc-ghost:not(:empty)::before { content: 'At pre-con'; display: block; font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+.qf textarea { font-size: 16px; }
+body.phone .qc .dl-types { grid-template-columns: 1fr 1fr; }

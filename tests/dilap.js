@@ -242,8 +242,9 @@ const sq = (lon, lat, d) => ({ type: 'Polygon', coordinates: [[[lon, lat], [lon 
   let imp = (await items(A)).filter(w => w.todo);
   ok(imp.length === 2 && imp.every(w => w.lot === 'TST-OC02') && imp.find(w => w.name === 'Stock trough').ty === 'water' && imp.find(w => w.name === 'Boundary fence').ty === 'fence' && imp.find(w => w.name === 'Boundary fence').geom.type === 'LineString',
     'Import assets: each into the lot it falls in, its type from its name or type, lines kept; the one outside every lot left out');
-  await A.click('#modal [data-a=imp]'); await A.selectOption('#dl-src', { label: 'Landholder assets 2025 (3)' }); await A.click('#modal [data-a=go]');
-  ok((await items(A)).filter(w => w.todo).length === 2, 'importing the same list again adds nothing twice');
+  await A.click('#modal [data-a=imp]'); await A.selectOption('#dl-src', { label: 'Landholder assets 2025 (3)' }); await A.waitForSelector('#modal .dl-ipre .dl-isum');
+  ok(/0 assets<\/b>/.test(await A.innerHTML('#modal .dl-ipre')) && /2 imported before/.test(await A.textContent('#modal .dl-ipre')) && await A.$eval('#modal [data-a=go]', b => b.disabled) && (await items(A)).filter(w => w.todo).length === 2, 'importing the same list again adds nothing twice');
+  await A.evaluate(() => GC.dilap.open('assets'));
 
   // ----- Excel -----
   const xl = await A.evaluate(() => new Promise(res => {

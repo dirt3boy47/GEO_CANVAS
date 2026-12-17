@@ -89,7 +89,7 @@
   bar.addEventListener('click', function (e) {
     var b = e.target.closest('[data-t]'); if (!b) return;
     var t = b.getAttribute('data-t');
-    if (t === 'camera') { tab('map'); if (GC.camera) GC.camera.capture(); return; } // straight to the camera, inside the tap
+    if (t === 'camera') { tab('map'); if (GC.dilap && GC.dilap.on()) GC.dilap.quick(); else if (GC.camera) GC.camera.capture(); return; } // straight to the camera, inside the tap (Dilapidation on: its quick capture)
     tab(t);
   });
   // a card, the GPS panel or measuring opening on the map means we are back on the Map tab

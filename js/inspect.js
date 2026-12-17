@@ -856,7 +856,7 @@
   var btn = GC.$('btn-insp'); if (btn) btn.onclick = function () { open(); };
   apply();
   GC.insp = { filter: function (o) { Object.keys(o || {}).forEach(function (k) { st[k] = o[k]; }); }, combine: combine, edit: edit, open: open, start: start, fill: fill, on: on, apply: apply, cardBlock: cardBlock, moreItems: moreItems, csv: csv, featBlock: featBlock, featMore: featMore, linked: linked, placeOn: placeOn, all: all, forms: forms, saveForms: saveForms,
-    status: status, CAT: CAT, sketchEdit: sketchEdit, sketchCanvas: sketchCanvas, lib: { failed: failed, tally: tally, answered: answered, answerText: answerText, status: status, asks: asks, ruleText: ruleText, optLabel: optLabel,
+    status: status, CAT: CAT, sketchEdit: sketchEdit, sketchCanvas: sketchCanvas, lib: { failed: failed, tally: tally, answered: answered, needsPhoto: needsPhoto, answerText: answerText, status: status, asks: asks, ruleText: ruleText, optLabel: optLabel,
       sketchCanvas: sketchCanvas, day: day, me: me, takesPhotos: takesPhotos, RED: RED, GREEN: GREEN, AMBER: AMBER },
     _test: { ruleText: ruleText, failed: failed, tally: tally, answerText: answerText, examples: examples, needsPhoto: needsPhoto } };
 })(window);

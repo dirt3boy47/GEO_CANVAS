@@ -37,7 +37,14 @@
   var STAGE_N = { pre: 'Pre-con', post: 'Close-out' };
 
   function on() { return !!GC.settings.dilap; }
-  function apply() { document.body.classList.toggle('dilap', on()); }
+  function apply() {
+    document.body.classList.toggle('dilap', on());
+    // the camera button is Dilapidation's quick capture while it is on
+    var b = $('btn-camera'), sp = b && b.querySelector('span'), pb = document.querySelector('.pb-cam');
+    if (sp) sp.textContent = on() ? 'Dilap' : 'Camera';
+    if (b) b.title = on() ? 'Dilapidation quick capture: the lot you are in, assets to capture near you, a new asset in two taps' : 'Take a photo and pin it where you are';
+    if (pb) pb.setAttribute('aria-label', on() ? 'Dilapidation quick capture' : 'Take a photo');
+  }
   function me() { var s = GC.settings || {}, c = s.cloud || {}, u = c.user || {}; return u.name || u.email || c.device || s.lastName || 'This device'; }
   function pad(n) { return (n < 10 ? '0' : '') + n; }
   function typeOf(id) { return TYPES.filter(function (t) { return t.id === id; })[0] || TYPES[TYPES.length - 1]; }
@@ -299,39 +306,84 @@
     return n;
   }
   // ---------- assets ----------
-  /** late: why it was not recorded at pre-con (an asset first recorded at close-out). */
-  function newAsset(lot, type, back, late) {
-    var l = layer(true), p = where(), pt = [p.lon, p.lat], here = lotsAt(pt, l), into = lot;
-    var go = function (target) {
-      var nos = assets(l).filter(function (a) { return a.lot === target.lp; }).map(function (a) { return a.no || 0; });
-      var a = { k: 'asset', time: newTime(l), taken: Date.now(), ty: type.id, no: (nos.length ? Math.max.apply(null, nos) : 0) + 1, lot: target.lp, name: '', lat: p.lat, lon: p.lon, acc: p.acc, by: me() };
-      if (!inLot(pt, target)) a.out = true;
-      if (late) a.late = { why: late, t: Date.now(), by: me() };
-      logE(a, 'Captured: ' + typeOf(type.id).n + ' at ' + p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + (p.src === 'gps' ? ' (GPS ±' + Math.round(p.acc || 0) + ' m)' : ' (map centre: no GPS fix)'));
-      if (late) logE(a, 'Not recorded pre-construction: ' + late);
-      l.waypoints = items(l).concat([a]); save(l);
-      if (p.src === 'centre') GC.toast('No GPS fix yet, so the asset is at the map centre. Open it › Move to my GPS position once you have a fix.', 'warn', 8000);
-      (late ? fillPost : fillPre)(a, function () { assetScreen(a, back); });
-    };
-    if (!here.length || here.some(function (x) { return x.lp === lot.lp; })) { go(into); return; }
-    // standing in another lot: which one does it belong to?
-    var other = here[0];
-    GC.modal('<div class="dl"><h2>Which lot?</h2><p class="sub">You are standing in ' + esc(other.lp) + ', not ' + esc(lot.lp) + '.</p><div class="actions"><button class="btn" data-a="a">' + esc(lot.lp) + '</button><button class="btn primary" data-a="b">' + esc(other.lp) + ' (where I am)</button></div></div>', function (el, close) {
-      el.querySelector('[data-a=a]').onclick = function () { close(); go(lot); };
-      el.querySelector('[data-a=b]').onclick = function () { close(); go(other); };
-    });
+  // ---------- placing an asset: a GPS point, a point on the map, a drawn line or area ----------
+  var HOW = [['gps', 'At my GPS'], ['map', 'On the map'], ['line', 'Draw a line'], ['area', 'Draw an area']];
+  var HOW_KEY = 'gc.dilap.how';
+  function lastHow() { try { var v = localStorage.getItem(HOW_KEY); return HOW.some(function (h) { return h[0] === v; }) ? v : 'gps'; } catch (e) { return 'gps'; } }
+  function setHow(v) { try { localStorage.setItem(HOW_KEY, v); } catch (e) { /* private mode */ } }
+  function howSeg(sel) { return '<div class="seg dl-how">' + HOW.map(function (h) { return '<button type="button" data-how="' + h[0] + '"' + (h[0] === sel ? ' class="on"' : '') + '>' + h[1] + '</button>'; }).join('') + '</div>'; }
+  function bindHow(el, cur) {
+    var segs = el.querySelectorAll('[data-how]'), v = { how: cur };
+    [].forEach.call(segs, function (b) { b.onclick = function () { v.how = b.getAttribute('data-how'); setHow(v.how); [].forEach.call(segs, function (x) { x.classList.toggle('on', x === b); }); }; });
+    return v;
+  }
+  /** A point chosen on the map: a cross-hair at the middle; move the map under it, then Place here. */
+  function pickPoint(title, done, cancel) {
+    GC.closeModal();
+    var box = document.createElement('div'); box.className = 'dl-pick';
+    var cross = document.createElement('div'); cross.className = 'dl-cross'; cross.setAttribute('aria-hidden', 'true'); map.getContainer().appendChild(cross);
+    box.innerHTML = '<div class="dl-pickbar"><b>' + esc(title) + '</b><small>Move the map so the cross is on it.</small>' +
+      '<div class="row-btns"><button class="btn" data-a="no">Cancel</button><button class="btn" data-a="gps">My GPS</button><button class="btn primary" data-a="ok">Place here</button></div></div>';
+    document.body.appendChild(box); document.body.classList.add('dl-picking');
+    var end = function () { [box, cross].forEach(function (x) { if (x.parentNode) x.parentNode.removeChild(x); }); document.body.classList.remove('dl-picking'); };
+    box.querySelector('[data-a=no]').onclick = function () { end(); if (cancel) cancel(); };
+    box.querySelector('[data-a=gps]').onclick = function () { var f = GC.gps && GC.gps.fix(); if (f && Date.now() - f.t < 60000) map.panTo([f.lat, f.lon]); else { if (GC.gps) GC.gps.start(); GC.toast('No GPS fix yet.', 'warn'); } };
+    box.querySelector('[data-a=ok]').onclick = function () { var c = map.getCenter(); end(); done({ lat: r7(c.lat), lon: r7(c.lng), acc: null, src: 'map' }); };
+  }
+  function midOf(g) { return g.type === 'Polygon' ? centre(g) : g.coordinates[Math.floor(g.coordinates.length / 2)]; }
+  function shapeText(g) { return g.type === 'Polygon' ? 'an area of ' + (GC.fmtArea ? GC.fmtArea(areaOf(g)) : Math.round(areaOf(g)) + ' m²') : 'a line of ' + GC.fmtDist(Geo.pathLength(g.coordinates)); }
+  /** Where an asset goes, by how: done(p, geom) with p = { lat, lon, acc, src } and geom for a line or area (else null). */
+  function place(how, title, done, cancel, coords) {
+    if (how === 'map') { pickPoint(title, function (p) { done(p, null); }, cancel); return; }
+    if (how === 'line' || how === 'area') {
+      GC.closeModal(); if (GC.gps) GC.gps.start();
+      GC.measure.drawArea({ line: how === 'line', gps: true, title: title, button: 'Use this ' + how, coords: coords || [],
+        hint: how === 'line' ? 'Tap along it, or walk it and tap + My GPS position at each bend; then Use this line.' : 'Tap its corners, or walk them and tap + My GPS position at each; then Use this area.',
+        done: function (g) { var m = midOf(g); done({ lat: r7(m[1]), lon: r7(m[0]), acc: null, src: 'drawn' }, g); }, cancel: cancel });
+      return;
+    }
+    done(where(), null);
+  }
+  /** late: why it was not recorded at pre-con (an asset first recorded at close-out). how: gps (default), map, line, area. */
+  function newAsset(lot, type, back, late, how, then) {
+    var l = layer(true);
+    place(how || 'gps', 'New ' + type.n.toLowerCase() + ' on ' + lot.lp, function (p, geom) {
+      var pt = [p.lon, p.lat], here = lotsAt(pt, l);
+      var go = function (target) {
+        var nos = assets(l).filter(function (a) { return a.lot === target.lp; }).map(function (a) { return a.no || 0; });
+        var a = { k: 'asset', time: newTime(l), taken: Date.now(), ty: type.id, no: (nos.length ? Math.max.apply(null, nos) : 0) + 1, lot: target.lp, name: '', lat: p.lat, lon: p.lon, acc: p.acc, by: me() };
+        if (geom) a.geom = geom;
+        if (!inLot(pt, target)) a.out = true;
+        if (late) a.late = { why: late, t: Date.now(), by: me() };
+        logE(a, 'Captured: ' + typeOf(type.id).n + (geom ? ' as ' + shapeText(geom) : ' at ' + p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + (p.src === 'gps' ? ' (GPS ±' + Math.round(p.acc || 0) + ' m)' : p.src === 'map' ? ' (placed on the map)' : ' (map centre: no GPS fix)')));
+        if (late) logE(a, 'Not recorded pre-construction: ' + late);
+        l.waypoints = items(l).concat([a]); save(l);
+        if (p.src === 'centre') GC.toast('No GPS fix yet, so the asset is at the map centre. Open it › Position or shape › At my GPS once you have a fix.', 'warn', 8000);
+        if (then) { then(a); return; }
+        (late ? fillPost : fillPre)(a, function () { assetScreen(a, back); });
+      };
+      if (!here.length || here.some(function (x) { return x.lp === lot.lp; })) { go(lot); return; }
+      // it is in another lot: which one does it belong to?
+      var other = here[0];
+      GC.modal('<div class="dl"><h2>Which lot?</h2><p class="sub">' + (p.src === 'gps' ? 'You are standing in ' : 'It is in ') + esc(other.lp) + ', not ' + esc(lot.lp) + '.</p><div class="actions"><button class="btn" data-a="a">' + esc(lot.lp) + '</button><button class="btn primary" data-a="b">' + esc(other.lp) + (p.src === 'gps' ? ' (where I am)' : '') + '</button></div></div>', function (el, close) {
+        el.querySelector('[data-a=a]').onclick = function () { close(); go(lot); };
+        el.querySelector('[data-a=b]').onclick = function () { close(); go(other); };
+      });
+    }, function () { if (back) back(); });
   }
   function pickType(lot, back, late) {
     if (late === true) {
       GC.prompt('Why was it not recorded at pre-con?', '', 'e.g. hidden by long grass; new since the pre-con; missed', 'Next').then(function (why) { if (why) pickType(lot, back, why); else if (back) back(); });
       return;
     }
-    GC.modal('<div class="dl"><h2>New asset on ' + esc(lot.lp) + '</h2><p class="sub">' + (late ? 'Not recorded pre-construction: ' + esc(late) + '. ' : '') + 'Stand at the asset: it is pinned at your GPS position.</p><div class="dl-types">' +
+    var how0 = lastHow();
+    GC.modal('<div class="dl"><h2>New asset on ' + esc(lot.lp) + '</h2><p class="sub">' + (late ? 'Not recorded pre-construction: ' + esc(late) + '. ' : '') + 'Choose how to place it, then its type.</p>' + howSeg(how0) + '<div class="dl-types">' +
       TYPES.map(function (t) { return '<button class="btn" data-t="' + t.id + '"><i class="dl-sym">' + esc(t.s) + '</i>' + esc(t.n) + '</button>'; }).join('') +
       '</div><div class="actions"><button class="btn" data-a="no">Cancel</button></div></div>', function (el, close) {
       if (GC.gps) GC.gps.start();
+      var v = bindHow(el, how0);
       el.querySelector('[data-a=no]').onclick = function () { close(); if (back) back(); };
-      [].forEach.call(el.querySelectorAll('[data-t]'), function (b) { b.onclick = function () { close(); newAsset(lot, typeOf(b.getAttribute('data-t')), back, late); }; });
+      [].forEach.call(el.querySelectorAll('[data-t]'), function (b) { b.onclick = function () { close(); newAsset(lot, typeOf(b.getAttribute('data-t')), back, late, v.how); }; });
     });
   }
   /** Opens an asset's (or a lot's) pre-construction form. */
@@ -345,6 +397,19 @@
     GC.insp.fill({ extra: function (it) { return addsHtml(live(w, l), it.id, 'pre'); },
       onSave: function (w2, x2, done) { logE(w2, (w2.k === 'lot' ? 'Lot form' : 'Pre-con form') + (done ? ' completed' : ' saved as a draft') + ' (' + x2.fn + ')'); save(l); },
       l: l, w: w, form: f, slot: 'pre', label: w.k === 'lot' ? w.lp : code(w, l) + (w.name ? ' · ' + w.name : ''), formById: formById, ro: locked, camera: true, mkLayer: function () { return layer(true); }, back: back });
+  }
+  /** What a close-out still needs before it is complete ('' when nothing): a comment for Damaged or Not found, the
+      condition now, the pre-con photos retaken, a photo of an asset first recorded at close-out. */
+  function postCheck(w, x) {
+    if (w.k === 'lot') return '';
+    var pre = w.pre, prePh = function (id) { return (pre && pre.p[id]) || []; };
+    var ch = x.a.change, out = [];
+    if ((ch === 'Damaged' || ch === 'Not found') && !(x.c.change || '').trim()) out.push('say what changed: ' + ch + ' needs a comment on “Change since pre-con”');
+    if (!gone(ch) && !x.a.cond && x.items.some(function (y) { return y.id === 'cond'; })) out.push('rate its condition now');
+    var miss = x.items.filter(function (y) { return y.t === 'photo' && prePh(y.id).length && !(x.p[y.id] || []).length; });
+    if (!gone(ch) && miss.length) out.push('retake the pre-con photo' + (miss.length === 1 ? '' : 's') + ' of ' + miss.map(function (y) { return y.q; }).join('; '));
+    if (w.late && !x.items.some(function (y) { return y.t === 'photo' && (x.p[y.id] || []).length; }) && !(x.p.change || []).length) out.push('photograph it (it has no pre-con photos)');
+    return out.length ? 'Not yet: ' + out.join('; and ') + '.' : '';
   }
   /** Opens an asset's (or a lot's) close-out form: each question shows what was recorded at pre-con beside it, and a photo
       question whose pre-con view has photos opens the matched camera (the pre-con photo faded over the view). */
@@ -382,33 +447,169 @@
         var g = prePh(it.id); if (!g.length || !GC.photos.matched) return null;
         return GC.photos.matched({ ghosts: g, title: (isLot ? w.lp : code(w, l)) + ' · ' + it.q });
       },
-      check: function (x) {
-        if (isLot) return '';
-        var ch = x.a.change, out = [];
-        if ((ch === 'Damaged' || ch === 'Not found') && !(x.c.change || '').trim()) out.push('say what changed: ' + ch + ' needs a comment on “Change since pre-con”');
-        if (!gone(ch) && !x.a.cond && x.items.some(function (y) { return y.id === 'cond'; })) out.push('rate its condition now');
-        var miss = x.items.filter(function (y) { return y.t === 'photo' && prePh(y.id).length && !(x.p[y.id] || []).length; });
-        if (!gone(ch) && miss.length) out.push('retake the pre-con photo' + (miss.length === 1 ? '' : 's') + ' of ' + miss.map(function (y) { return y.q; }).join('; '));
-        if (w.late && !x.items.some(function (y) { return y.t === 'photo' && (x.p[y.id] || []).length; }) && !(x.p.change || []).length) out.push('photograph it (it has no pre-con photos)');
-        return out.length ? 'Not yet: ' + out.join('; and ') + '.' : '';
-      },
+      check: function (x) { return postCheck(w, x); },
       onSave: function (w2, x2, done) { logE(w2, (isLot ? 'Lot close-out form' : 'Close-out form') + (done ? ' completed' : ' saved as a draft') + (x2.a.change ? ': ' + x2.a.change : '') + ' (' + x2.fn + ')'); save(l); },
       l: l, w: w, form: f, slot: 'post', label: (isLot ? w.lp : code(w, l) + (w.name ? ' · ' + w.name : '')) + ' · close-out', formById: formById, ro: locked, camera: true, mkLayer: function () { return layer(true); }, back: back });
   }
   /** Position, type and shape can change until the record is locked: the pre-con, or the close-out for an asset first recorded then. */
   function canEdit(a) { var lot = lotOf(a); return !a.void && !(lot && (a.late ? lot.postDone : lot.preDone)); }
-  function drawShape(a, back) {
-    var t = typeOf(a.ty), cur = a.geom;
-    GC.closeModal();
-    GC.measure.drawArea({ line: t.g === 'line', title: t.g === 'line' ? 'Draw “' + code(a) + '”' : 'Outline “' + code(a) + '”', button: 'Use this ' + (t.g === 'line' ? 'line' : 'area'),
-      hint: t.g === 'line' ? 'Tap along it (or walk it and tap where you stand), then Use this line.' : 'Tap its corners, then Use this area.',
-      coords: cur ? (cur.type === 'Polygon' ? cur.coordinates[0].slice(0, -1) : cur.coordinates) : [],
-      done: function (g) {
-        var l = layer(true), w = live(a, l); w.geom = g;
-        var mid = g.type === 'Polygon' ? centre(g) : g.coordinates[Math.floor(g.coordinates.length / 2)];
-        if (mid) { w.lat = r7(mid[1]); w.lon = r7(mid[0]); }
-        touch(w, ['geom', 'lat', 'lon']); logE(w, (g.type === 'Polygon' ? 'Area' : 'Line') + ' drawn'); save(l); assetScreen(w, back);
-      }, cancel: function () { assetScreen(a, back); } });
+  /** Moves an asset or changes its shape: to my GPS position or a point on the map (a point), or a drawn line or area. */
+  function reshape(a, back, how) {
+    var l = layer(true), cur = live(a, l).geom;
+    var coords = cur && ((how === 'area' && cur.type === 'Polygon') ? cur.coordinates[0].slice(0, -1) : (how === 'line' && cur.type === 'LineString') ? cur.coordinates : null);
+    if (how === 'gps') { var g0 = where(); if (g0.src !== 'gps') { GC.toast('No GPS fix yet: wait for one, then try again.', 'warn'); if (GC.gps) GC.gps.start(); assetScreen(a, back); return; } }
+    place(how, (how === 'line' ? 'Draw ' : how === 'area' ? 'Outline ' : 'Place ') + '“' + code(a, l) + '”', function (p, g) {
+      var w = live(a, l), was = w.geom ? shapeText(w.geom) : w.lat.toFixed(6) + ', ' + w.lon.toFixed(6);
+      w.lat = p.lat; w.lon = p.lon; w.acc = p.acc;
+      if (g) w.geom = g; else delete w.geom;
+      var lt = lotOf(w, l); if (!lt || inLot([p.lon, p.lat], lt)) delete w.out; else w.out = true;
+      touch(w, ['geom', 'lat', 'lon', 'acc', 'out']);
+      logE(w, (g ? 'Drawn as ' + shapeText(g) : 'Moved to ' + p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + (p.src === 'gps' ? ' (GPS ±' + Math.round(p.acc || 0) + ' m)' : ' (placed on the map)')) + '; was ' + was);
+      save(l); if (p.src === 'gps') GC.toast('Moved to your position (±' + Math.round(p.acc || 0) + ' m).', 'ok');
+      assetScreen(w, back);
+    }, function () { assetScreen(a, back); }, coords);
+  }
+
+  // ---------- quick capture: the camera button while Dilapidation is on ----------
+  var QLOT = 'gc.dilap.qlot';
+  function clone(v) { return JSON.parse(JSON.stringify(v)); }
+  function stageOf(lot) { return lot && lot.coStart ? 'post' : 'pre'; }
+  /** What needs doing on an asset at this stage: its record is missing or a draft. */
+  function needsWork(a, sg) { return !a.void && (sg === 'post' ? !(a.post && a.post.st === 'done') : !a.late && !(a.pre && a.pre.st === 'done')); }
+  /** The quick capture sheet: the lot you are in, the assets near you still to do, and a new asset in two taps. */
+  function quick(lp) {
+    if (!GC.project) return;
+    if (GC.gps) GC.gps.start();
+    var l = layer(true), ls = lots(l), p = where(), gps = p.src === 'gps', here = gps ? lotsAt([p.lon, p.lat], l) : [], saved = null;
+    if (!ls.length) { GC.toast('Add the lots first: Dilapidation › Lots.', 'warn', 6000); open('lots'); return; }
+    try { saved = localStorage.getItem(QLOT); } catch (e) { /* private mode */ }
+    var byLp = function (id) { return ls.filter(function (x) { return x.lp === id; })[0] || null; };
+    var lot = (lp && byLp(lp)) || here[0] || byLp(saved) || null;
+    if (lot) try { localStorage.setItem(QLOT, lot.lp); } catch (e) { /* private mode */ }
+    var near = function (x) { return gps && x.lat != null ? distTo(p, x) : null; };
+    var order = ls.slice().sort(function (x, y) { var dx = near(x), dy = near(y); return dx != null && dy != null ? dx - dy : x.lp < y.lp ? -1 : 1; });
+    var sg = stageOf(lot), locked = lot && (lot.postDone || (lot.preDone && !lot.coStart));
+    var todo = lot && !locked ? assetsOf(lot, l).filter(function (a) { return needsWork(a, sg); }).map(function (a) { return { a: a, d: near(a) }; })
+      .sort(function (x, y) { return x.d != null && y.d != null ? x.d - y.d : (x.a.no || 0) - (y.a.no || 0); }) : [];
+    var how0 = lastHow(), lotRec = lot && (sg === 'post' ? lot.post : lot.pre);
+    var gpsLine = gps ? 'GPS ±' + Math.round(p.acc || 0) + ' m' + (here.length ? ' · you are in ' + here.map(function (x) { return x.lp; }).join(', ') : ' · not in a lot') : 'Waiting for GPS…';
+    GC.modal('<div class="dl qc"><div class="dl-head"><h2>Dilapidation</h2><span class="spacer"></span><button class="ib" data-a="x" aria-label="Close">✕</button></div>' +
+      '<p class="cam-loc ' + (gps ? (p.acc <= 10 ? 'good' : p.acc <= 30 ? 'fair' : 'poor') : 'poor') + '">' + esc(gpsLine) + '</p>' +
+      '<label class="field">Lot<select id="qc-lot">' + (lot ? '' : '<option value="">Choose the lot…</option>') + order.map(function (x) { var d = near(x); return '<option value="' + esc(x.lp) + '"' + (lot && x.lp === lot.lp ? ' selected' : '') + '>' + esc(x.lp) + (x.name && x.name !== 'Lot on ' + x.lp ? ' · ' + esc(x.name) : '') + (d != null ? ' · ' + esc(GC.fmtDist(d)) : '') + '</option>'; }).join('') + '</select></label>' +
+      (!lot ? '' : locked ? '<p class="hint warn">' + esc(lot.lp) + (lot.postDone ? ' is closed out and locked: corrections are addenda (open the asset).' : ' has its pre-con complete. Start its close-out on the lot screen to record changes.') + '</p><div class="row-btns"><button class="btn" data-a="lot">Open ' + esc(lot.lp) + '</button></div>' :
+        '<p class="sub">' + (sg === 'post' ? 'Close-out' : 'Pre-construction') + ' · ' + todo.length + ' asset' + (todo.length === 1 ? '' : 's') + ' to ' + (sg === 'post' ? 'close out' : 'capture') + '</p>' +
+        (todo.length ? '<div class="list qc-near">' + todo.slice(0, 8).map(function (r, i) { var a = r.a, s2 = aStage(a, lot); return '<button class="item" data-i="' + i + '"><i class="dl-sym">' + esc(typeOf(a.ty).s) + '</i><div class="grow"><b>' + esc(code(a, l).replace(/^.*-A/, 'A')) + (a.name ? ' · ' + esc(a.name) : '') + '</b><small>' + esc(typeOf(a.ty).n) + (r.d != null ? ' · ' + esc(GC.fmtDist(r.d)) + ' away' : '') + '</small></div>' + aChip(s2) + '</button>'; }).join('') + '</div>' + (todo.length > 8 ? '<p class="hint">' + (todo.length - 8) + ' more on the lot screen.</p>' : '') : '') +
+        '<h3 class="qc-h">New asset' + (sg === 'post' ? ' (not recorded at pre-con)' : '') + '</h3>' + howSeg(how0) +
+        '<div class="dl-types qc-types">' + TYPES.map(function (t) { return '<button class="btn" data-t="' + t.id + '"><i class="dl-sym">' + esc(t.s) + '</i>' + esc(t.n) + '</button>'; }).join('') + '</div>' +
+        '<div class="row-btns"><button class="btn" data-a="lotform">The lot’s own ' + (sg === 'post' ? 'close-out' : 'pre-con') + ' form' + (lotRec ? (lotRec.st === 'done' ? ' ✓' : ' (continue)') : '') + '</button><button class="btn" data-a="lot">Lot screen</button></div>') +
+      '<div class="actions"><button class="btn" data-a="photo">Ordinary photo</button><span class="spacer"></span><button class="btn" data-a="all">Dilapidation</button></div></div>', function (el, close) {
+      var q = function (s2) { return el.querySelector(s2); }, again = function () { quick(lot && lot.lp); };
+      q('[data-a=x]').onclick = close;
+      q('#qc-lot').onchange = function () { quick(q('#qc-lot').value); };
+      q('[data-a=photo]').onclick = function () { close(); GC.camera.capture(); }; // inside the tap: the camera opens straight away
+      q('[data-a=all]').onclick = function () { open('lots'); };
+      if (q('[data-a=lot]')) q('[data-a=lot]').onclick = function () { lotScreen(lot); };
+      var real = function () { if (lot.v) { addLots([lot.lp], l); lot = live(lot, l); } return lot; }; // a register lot gets its record when work starts on it
+      if (q('[data-a=lotform]')) q('[data-a=lotform]').onclick = function () { (sg === 'post' ? fillPost : fillPre)(real(), again); };
+      [].forEach.call(el.querySelectorAll('.qc-near [data-i]'), function (b) { b.onclick = function () { quickForm(todo[+b.getAttribute('data-i')].a, again); }; });
+      if (!lot || locked) return;
+      var v = bindHow(el, how0);
+      [].forEach.call(el.querySelectorAll('.qc-types [data-t]'), function (b) {
+        b.onclick = function () {
+          var t = typeOf(b.getAttribute('data-t')), go = function (late) { newAsset(real(), t, again, late, v.how, function (a) { quickForm(a, again); }); };
+          if (sg !== 'post') { go(null); return; }
+          GC.prompt('Why was it not recorded at pre-con?', '', 'e.g. hidden by long grass; new since the pre-con; missed', 'Next').then(function (why) { if (why) go(why); else again(); });
+        };
+      });
+    });
+  }
+  /** One asset on one screen: photos (each view of the form), condition, damage or change, then Complete & next. */
+  function quickForm(a0, back) {
+    var l = layer(true), a = live(a0, l), lot = lotOf(a, l), sg = a.late || stageOf(lot) === 'post' ? 'post' : 'pre', ilib = GC.insp.lib;
+    if (lot && (sg === 'pre' ? lot.preDone : lot.postDone)) { assetScreen(a, back); return; }
+    var f = a[sg] ? null : formFor(a.ty, sg);
+    if (!a[sg] && !f) { GC.toast('There is no ' + (sg === 'post' ? 'close-out' : 'pre-construction') + ' form for ' + typeOf(a.ty).n.toLowerCase() + ' yet: Dilapidation › Forms › Add starter forms.', 'warn', 8000); if (back) back(); return; }
+    var x = a[sg] ? clone(a[sg]) : { f: f.id, fn: f.name, v: f.v || 1, items: clone(f.items), a: {}, c: {}, p: {}, st: 'draft', by: me(), t0: Date.now() };
+    x.a = x.a || {}; x.c = x.c || {}; x.p = x.p || {};
+    var orig = clone(x), pre = a.pre, byId = function (id) { return x.items.filter(function (it) { return it.id === id; })[0]; };
+    var phQs = x.items.filter(function (it) { return it.t === 'photo'; }), condQ = byId('cond'), chgQ = sg === 'post' ? byId('change') : null, noteQ = byId(sg === 'post' ? 'note' : 'damage');
+    var prePh = function (id) { return (pre && pre.p && pre.p[id]) || []; };
+    var nextPh = function () { return (phQs.filter(function (it) { return it.req && !(x.p[it.id] || []).length; })[0] || phQs.filter(function (it) { return !(x.p[it.id] || []).length && (sg !== 'post' || prePh(it.id).length); })[0] || phQs[0] || {}).id; };
+    var tgt = nextPh();
+    var c0 = condOf(pre), was = sg === 'post' ? (pre ? 'At pre-con: ' + (c0 ? CONDS[c0 - 1] : 'not rated') + (pre.a && pre.a.damage ? ' · ' + pre.a.damage : '') : a.late ? 'Not recorded pre-con: ' + a.late.why : '') : '';
+    var other = x.items.filter(function (it) { return it.t !== 'head' && it.t !== 'photo' && it !== condQ && it !== chgQ && it !== noteQ && it.t !== 'sig' && it.t !== 'map'; });
+    GC.modal('<div class="dl qc qf"><div class="dl-head"><h2>' + esc(code(a, l)) + '</h2>' + aChip(aStage(a, lot)) + '<span class="spacer"></span><button class="ib" data-a="x" aria-label="Close">✕</button></div>' +
+      '<p class="sub">' + esc(typeOf(a.ty).n) + (a.name ? ' · ' + esc(a.name) : '') + ' · ' + (sg === 'post' ? 'close-out' : 'pre-con') + (a.geom ? ' · ' + esc(shapeText(a.geom)) : '') + '</p>' +
+      (was ? '<p class="dl-was">' + esc(was) + '</p>' : '') +
+      (chgQ ? '<div class="qc-f"><b>Change since pre-con</b><div class="in-chips qc-chg">' + CHANGES.map(function (o2) { var t = ilib.optLabel(o2); return '<button type="button" data-v="' + esc(t) + '" class="' + (x.a.change === t ? 'on' : '') + (/^!/.test(o2) ? ' bad' : '') + '">' + esc(t) + '</button>'; }).join('') + '</div></div>' : '') +
+      (phQs.length ? '<div class="qc-f"><b>Photos</b><div class="in-chips qc-views">' + phQs.map(function (it) { return '<button type="button" data-q="' + esc(it.id) + '">' + esc(it.q) + (it.req ? ' *' : '') + ' <i class="qc-n"></i></button>'; }).join('') + '</div>' +
+        '<div class="qc-ghost"></div><button type="button" class="btn primary qc-snap" data-a="snap"><svg><use xlink:href="#i-camera"/></svg><span>Take photo</span></button><div class="in-phs qc-phs"></div></div>' : '') +
+      (condQ ? '<div class="qc-f"><b>' + esc(condQ.q) + (condQ.req ? ' *' : '') + '</b><div class="in-chips qc-cond">' + (condQ.opts || CONDS).map(function (o2) { var t = ilib.optLabel(o2); return '<button type="button" data-v="' + esc(t) + '" class="' + (x.a.cond === t ? 'on' : '') + '">' + esc(t) + '</button>'; }).join('') + '</div></div>' : '') +
+      (noteQ ? '<div class="qc-f"><b>' + esc(noteQ.q) + (noteQ.req ? ' *' : '') + '</b><textarea id="qc-note" rows="2" placeholder="' + (sg === 'post' ? 'Anything else you saw' : 'What, where, how big') + '">' + esc(x.a[noteQ.id] || '') + '</textarea>' + (sg === 'pre' ? '<button type="button" class="link" data-a="none">None</button>' : '') + '</div>' : '') +
+      (chgQ ? '<div class="qc-f qc-why" hidden><b>What changed *</b><textarea id="qc-why" rows="2">' + esc(x.c.change || '') + '</textarea></div>' : '') +
+      (other.length ? '<p class="hint">' + other.length + ' more question' + (other.length === 1 ? '' : 's') + ' in the full form' + (other.some(function (it) { return it.req && !ilib.answered(it, x); }) ? ' (some required)' : '') + '.</p>' : '') +
+      '<p class="hint" id="qc-err"></p><div class="actions"><button class="btn" data-a="full">Full form</button><span class="spacer"></span><button class="btn" data-a="draft">Save draft</button><button class="btn primary" data-a="done">Complete &amp; next</button></div></div>', function (el, close) {
+      var q = function (s2) { return el.querySelector(s2); };
+      var paintPh = function () {
+        [].forEach.call(el.querySelectorAll('.qc-views [data-q]'), function (b) { var id = b.getAttribute('data-q'), n = (x.p[id] || []).length; b.classList.toggle('on', id === tgt); b.classList.toggle('has', n > 0); b.querySelector('.qc-n').textContent = n ? '(' + n + ')' : ''; });
+        if (!q('.qc-phs')) return;
+        GC.photos.strip(q('.qc-phs'), x.p[tgt] || [], { onChange: function (left) { x.p[tgt] = left; paintPh(); } });
+        var g = sg === 'post' ? prePh(tgt) : [];
+        if (g.length) GC.photos.strip(q('.qc-ghost'), g, {}); else q('.qc-ghost').innerHTML = '';
+        q('.qc-ghost').hidden = !g.length;
+      };
+      var paintWhy = function () { if (q('.qc-why')) q('.qc-why').hidden = !(x.a.change === 'Damaged' || x.a.change === 'Not found'); };
+      paintPh(); paintWhy();
+      // a stale "Still needed" goes as soon as anything changes; Complete checks again
+      el.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('.qc-f') && q('#qc-err')) q('#qc-err').textContent = ''; });
+      el.addEventListener('input', function () { if (q('#qc-err')) q('#qc-err').textContent = ''; });
+      [].forEach.call(el.querySelectorAll('.qc-views [data-q]'), function (b) { b.onclick = function () { tgt = b.getAttribute('data-q'); paintPh(); }; });
+      var chips = function (sel, id, after) {
+        [].forEach.call(el.querySelectorAll(sel + ' [data-v]'), function (b) { b.onclick = function () { var v = b.getAttribute('data-v'); x.a[id] = x.a[id] === v ? '' : v; if (!x.a[id]) delete x.a[id]; [].forEach.call(el.querySelectorAll(sel + ' [data-v]'), function (y) { y.classList.toggle('on', y.getAttribute('data-v') === x.a[id]); }); if (after) after(); }; });
+      };
+      chips('.qc-chg', 'change', paintWhy); chips('.qc-cond', 'cond');
+      if (q('[data-a=snap]')) q('[data-a=snap]').onclick = function () {
+        var it = byId(tgt), g = sg === 'post' ? prePh(tgt) : [];
+        var take = g.length && GC.photos.matched ? GC.photos.matched({ ghosts: g, title: code(a, l) + ' · ' + (it ? it.q : '') }) : GC.photos.pick({ camera: true });
+        take.then(function (more) { if (!more || !more.length) return; x.p[tgt] = (x.p[tgt] || []).concat(more); var nx = phQs.filter(function (y) { return y.req && !(x.p[y.id] || []).length; })[0]; if (it && it.req && nx) tgt = nx.id; paintPh(); }); // on to the next required view still without a photo
+      };
+      if (q('[data-a=none]')) q('[data-a=none]').onclick = function () { q('#qc-note').value = 'None'; };
+      var read = function () {
+        if (noteQ) { var v = q('#qc-note').value.trim(); if (v) x.a[noteQ.id] = v; else delete x.a[noteQ.id]; }
+        if (q('#qc-why')) { var w2 = q('#qc-why').value.trim(); if (w2) x.c.change = w2; else delete x.c.change; }
+      };
+      var commit = function (done) {
+        read();
+        if (done) {
+          var miss = x.items.filter(function (it) { return it.req && it.t !== 'head' && !ilib.answered(it, x); }), noPh = x.items.filter(function (it) { return ilib.needsPhoto(it, x); });
+          var few = function (ls2) { return ls2.slice(0, 3).map(function (it) { return it.q; }).join('; ') + (ls2.length > 3 ? '; …' : ''); };
+          var why = (miss.length ? 'Still needed: ' + few(miss) + '. ' : '') + (noPh.length ? 'Add photos to: ' + few(noPh) + '. ' : '') + (sg === 'post' ? postCheck(a, x) : '');
+          if (why.trim()) { q('#qc-err').textContent = why.trim() + (miss.some(function (it) { return other.indexOf(it) >= 0; }) ? ' (Full form for the rest.)' : ''); return false; }
+        }
+        var same = function (u, v) { return JSON.stringify(u) === JSON.stringify(v); }, now = Date.now(), ids = {};
+        if (done) { if (x.st !== 'done') { x.t1 = now; x.by = me(); } else x.ed = { t: now, by: me() }; x.st = 'done'; } else if (x.st !== 'done') x.st = 'draft';
+        x.fails = ilib.tally(x).fails; x.at = Object.assign({}, x.at);
+        ['a', 'c', 'p'].forEach(function (k) { [x, orig].forEach(function (z) { Object.keys(z[k] || {}).forEach(function (id) { ids[id] = 1; }); }); });
+        Object.keys(ids).forEach(function (id) {
+          if (same(x.a[id], orig.a[id]) && same(x.c[id], orig.c[id]) && same(x.p[id], orig.p[id])) return;
+          x.at[id] = now;
+          var kept = {}; (x.p[id] || []).forEach(function (r) { kept[r.id] = 1; });
+          (orig.p[id] || []).forEach(function (r) { if (!kept[r.id] && (x.rmPh || []).indexOf(r.id) < 0) x.rmPh = (x.rmPh || []).concat([r.id]); });
+        });
+        if (!Object.keys(x.at).length) delete x.at;
+        var w = live(a, l), rec = w[sg] ? GC.insp.combine(w[sg], x) : x;
+        w[sg] = rec; delete w.todo;
+        logE(w, (sg === 'post' ? 'Close-out form' : 'Pre-con form') + (done ? ' completed' : ' saved as a draft') + (sg === 'post' && rec.a.change ? ': ' + rec.a.change : '') + ' (quick capture)');
+        save(l); orig = clone(x); a = w;
+        GC.toast(done ? code(w, l) + (sg === 'post' ? ' closed out' : ' captured') + ' (' + photoCount(rec) + ' photo' + (photoCount(rec) === 1 ? '' : 's') + ').' : 'Draft saved: ' + code(w, l) + '.', 'ok');
+        return true;
+      };
+      var dirty = function () { read(); return JSON.stringify(x) !== JSON.stringify(orig); };
+      q('[data-a=x]').onclick = function () { if (dirty() && !global.confirm('Leave without saving?')) return; close(); };
+      q('[data-a=draft]').onclick = function () { if (commit(false)) { if (back) back(); else close(); } };
+      q('[data-a=done]').onclick = function () { if (commit(true)) { if (back) back(); else close(); } };
+      q('[data-a=full]').onclick = function () { if (dirty()) commit(false); (sg === 'post' ? fillPost : fillPre)(live(a, l), function () { quickForm(a, back); }); };
+    });
   }
 
   // ---------- screens ----------
@@ -726,7 +927,7 @@
       '<div class="row-btns">' + (co && !a.void ? '<button class="btn primary" data-a="post">' + (y ? (y.st === 'done' ? 'Close-out form ✓' : 'Close-out form (continue)') : 'Close out') + '</button>' : '') +
       (a.late && !x ? '' : '<button class="btn' + (co ? '' : ' primary') + '" data-a="form">' + (x ? (x.st === 'done' ? (ed ? 'Pre-con form ✓ (change)' : 'Pre-con form ✓') : 'Pre-con form (continue)') : 'Fill in the pre-con form') + '</button>') +
       '<button class="btn" data-a="map">Show on map</button>' +
-      (ed ? (t.g !== 'point' ? '<button class="btn" data-a="shape">' + (a.geom ? 'Redraw its ' : 'Draw its ') + (t.g === 'line' ? 'line' : 'area') + '</button>' : '') + '<button class="btn" data-a="move">Move to my GPS position</button><button class="btn" data-a="type">Change type</button>' : '') +
+      (ed ? '<button class="btn" data-a="move">Position or shape…</button><button class="btn" data-a="type">Change type</button>' : '') +
       (lot && !a.void && (lot.postDone || (lot.preDone && !a.late)) ? '<button class="btn" data-a="add">+ Addendum</button>' : '') +
       (photoCount(x) + photoCount(y) ? '<button class="btn" data-a="verify">Check photo fingerprints</button>' : '') + '</div>' + addsHtml(a) + histHtml(a) +
       '<div class="actions"><button class="btn" data-a="back">Back</button><span class="spacer"></span>' + (!a.void && isAdmin() && ed ? '<button class="btn danger" data-a="void">Void…</button>' : '') + '</div></div>', function (el, close) {
@@ -741,11 +942,15 @@
       if (qq('[data-a=form]')) qq('[data-a=form]').onclick = function () { fillPre(a, again); };
       if (qq('[data-a=post]')) qq('[data-a=post]').onclick = function () { fillPost(a, again); };
       qq('[data-a=map]').onclick = function () { close(); showOnMap(a.geom || { type: 'Point', coordinates: [a.lon, a.lat] }); };
-      if (qq('[data-a=shape]')) qq('[data-a=shape]').onclick = function () { drawShape(a, back); };
       if (qq('[data-a=move]')) qq('[data-a=move]').onclick = function () {
-        var p = where(); if (p.src !== 'gps') { GC.toast('No GPS fix yet: wait for one, then try again.', 'warn'); if (GC.gps) GC.gps.start(); return; }
-        var w = live(a, l), was = w.lat.toFixed(6) + ', ' + w.lon.toFixed(6); w.lat = p.lat; w.lon = p.lon; w.acc = p.acc; var lt = lotOf(w, l); if (!lt || inLot([p.lon, p.lat], lt)) delete w.out; else w.out = true;
-        touch(w, ['lat', 'lon', 'acc', 'out']); logE(w, 'Moved from ' + was + ' to ' + p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + ' (GPS ±' + Math.round(p.acc || 0) + ' m)'); save(l); GC.toast('Moved to your position (±' + Math.round(p.acc || 0) + ' m).', 'ok'); again();
+        var cur = a.geom ? (a.geom.type === 'Polygon' ? 'area' : 'line') : 'point';
+        GC.modal('<div class="dl"><h2>Position or shape of ' + esc(code(a, l)) + '</h2><p class="sub">Now ' + (a.geom ? shapeText(a.geom) : 'a point at ' + a.lat.toFixed(6) + ', ' + a.lon.toFixed(6)) + '.</p><div class="list">' +
+          [['gps', 'At my GPS position', 'A point where you stand'], ['map', 'On the map', 'A point: move the map under the cross-hair'], ['line', cur === 'line' ? 'Redraw its line' : 'Draw it as a line', 'Fences, tracks, pipes, channels'], ['area', cur === 'area' ? 'Redraw its area' : 'Draw it as an area', 'Dams, paddocks, crops, yards']]
+            .map(function (h) { return '<button class="item" data-how="' + h[0] + '"><div class="grow"><b>' + h[1] + '</b><small>' + h[2] + '</small></div></button>'; }).join('') +
+          '</div><div class="actions"><button class="btn" data-a="no">Cancel</button></div></div>', function (e2) {
+          e2.querySelector('[data-a=no]').onclick = again;
+          [].forEach.call(e2.querySelectorAll('[data-how]'), function (b) { b.onclick = function () { reshape(a, back, b.getAttribute('data-how')); }; });
+        });
       };
       if (qq('[data-a=type]')) qq('[data-a=type]').onclick = function () {
         GC.modal('<div class="dl"><h2>Change the type of ' + esc(code(a, l)) + '</h2>' + (a.pre ? '<p class="hint">Its pre-con form stays as it was filled in.</p>' : '') + '<div class="dl-types">' +
@@ -839,40 +1044,131 @@
     paint();
   }
   /** Imports an existing asset list (a GIS, KML, CSV or Excel layer of points or lines) as assets To capture. */
+  // ---------- importing assets: a file (CSV, Excel, KML/KMZ, GeoJSON, shapefile, GPX) or a layer of the project ----------
+  function pv(p, re) { var k = Object.keys(p || {}).filter(function (x) { return re.test(String(x).trim()); })[0]; return k == null || p[k] == null ? '' : String(p[k]).trim(); }
+  var SYN = [['fence', /fenc|boundary|wire/], ['gate', /gate/], ['grid', /grid|ramp/], ['track', /track|driveway|access road|lane/], ['dam', /dam|creek|waterway|gully|drain|channel|pond/],
+    ['water', /water|tank|trough|bore|pipe|pump|tap|well/], ['building', /building|house|shed|yard|structure|silo|hut/], ['road', /road|culvert|crossing|bridge|causeway/],
+    ['veg', /veg|crop|tree|pasture|scrub|garden|orchard|grass/], ['power', /power|pole|telstra|telecom|nbn|pit|cable|electric/]];
+  /** An asset type from a word such as a Type column value or a name: Fence, Gate… (synonyms: trough → water, culvert → road). */
+  function guessType(s) {
+    s = String(s || '').toLowerCase().trim(); if (!s) return null;
+    var exact = TYPES.filter(function (t) { return t.id === s || t.n.toLowerCase() === s; })[0]; if (exact) return exact.id;
+    var hit = SYN.filter(function (x) { return x[1].test(s); })[0]; return hit ? hit[0] : null;
+  }
+  function r7c(q) { return [r7(q[0]), r7(q[1])]; }
+  /** A feature's shape as an asset: { pt: [lon, lat], geom (a line or area, else null), kind: point|line|area }, or null. */
+  function shapeOfFeat(g) {
+    if (!g) return null;
+    var len = function (c) { return c.length > 1 ? Geo.pathLength(c) : 0; };
+    if (g.type === 'Point' || g.type === 'MultiPoint') { var c = g.type === 'Point' ? g.coordinates : g.coordinates[0]; return c && isFinite(c[0]) ? { pt: r7c(c), geom: null, kind: 'point' } : null; }
+    if (g.type === 'LineString' || g.type === 'MultiLineString') {
+      var ln = g.type === 'LineString' ? g.coordinates : g.coordinates.slice().sort(function (x, y) { return len(y) - len(x); })[0];
+      if (!ln || ln.length < 2) return ln && ln.length ? { pt: r7c(ln[0]), geom: null, kind: 'point' } : null;
+      var lg = { type: 'LineString', coordinates: ln.map(r7c) }; return { pt: midOf(lg), geom: lg, kind: 'line' };
+    }
+    if (g.type === 'Polygon' || g.type === 'MultiPolygon') {
+      var ring = g.type === 'Polygon' ? g.coordinates[0] : g.coordinates.map(function (pp) { return pp[0]; }).sort(function (x, y) { return Math.abs(Geo.ringArea(y)) - Math.abs(Geo.ringArea(x)); })[0];
+      if (!ring || ring.length < 4) return null;
+      var pg = { type: 'Polygon', coordinates: [ring.map(r7c)] }, m = centre(pg); return { pt: [r7(m[0]), r7(m[1])], geom: pg, kind: 'area' };
+    }
+    if (g.type === 'GeometryCollection' && g.geometries && g.geometries.length) return shapeOfFeat(g.geometries[0]);
+    return null;
+  }
+  /** Each feature as an asset To capture, in its lot: by a Lot column naming a lot, else where it is (o.near: else the
+      nearest lot within that many metres). Returns { add, outside, had, kinds, lots }. */
+  function planImport(feats, srcName, o, l) {
+    var ls = lots(l), byId = {}, have = {}, nos = {}, add = [], outside = 0, had = 0, kinds = { point: 0, line: 0, area: 0 }, inLots = {}, t0 = newTime(l);
+    ls.forEach(function (x) { byId[x.lp.toLowerCase()] = x; });
+    assets(l).forEach(function (a) { if (a.src) have[a.src] = 1; nos[a.lot] = Math.max(nos[a.lot] || 0, a.no || 0); });
+    feats.forEach(function (f, i) {
+      var sh = shapeOfFeat(f.geometry); if (!sh) return;
+      var p = f.properties || {}, key = srcName + ' #' + (f.id != null ? f.id : p.fid != null ? p.fid : i + 1);
+      if (have[key]) { had++; return; }
+      var lot = byId[pv(p, /^(lot|lot ?id|lot_id|construction ?lot|dilap(idation)? ?lot)$/i).toLowerCase()] || lotsAt(sh.pt, l)[0];
+      if (!lot && sh.geom) (sh.geom.type === 'Polygon' ? sh.geom.coordinates[0] : sh.geom.coordinates).some(function (q2) { lot = lotsAt(q2, l)[0]; return !!lot; });
+      if (!lot && o.near) { var best = null; ls.forEach(function (x) { var d = gapTo(sh.pt, x); if (d != null && d <= o.near && (!best || d < best.d)) best = { x: x, d: d }; }); if (best) lot = best.x; }
+      if (!lot) { outside++; return; }
+      var nm = (o.nameCol ? String(p[o.nameCol] == null ? '' : p[o.nameCol]).trim() : '') || pv(p, /^(name|asset ?(id|name|no)|id|label|point|title)$/i);
+      var ty = o.type || guessType(o.typeCol ? p[o.typeCol] : pv(p, /^(type|asset ?type|class|category|kind|feature ?type)$/i)) || guessType(nm) || 'other';
+      nos[lot.lp] = (nos[lot.lp] || 0) + 1;
+      var a = { k: 'asset', time: t0 + add.length, taken: Date.now(), ty: ty, no: nos[lot.lp], lot: lot.lp, name: nm, lat: sh.pt[1], lon: sh.pt[0], acc: null, by: me(), todo: true, src: key };
+      if (sh.geom) a.geom = sh.geom;
+      if (!inLot(sh.pt, lot)) a.out = true;
+      var lh = pv(p, /^(landholder|land ?owner|owner|occupier)$/i); if (lh) a.lh = lh;
+      var nt = pv(p, /^(notes?|comments?|description|desc|remarks?)$/i); if (nt && nt !== nm) a.notes = nt;
+      logE(a, 'Imported from ' + key + (sh.geom ? ' as ' + shapeText(sh.geom) : '') + ', to capture');
+      add.push(a); kinds[sh.kind]++; inLots[lot.lp] = (inLots[lot.lp] || 0) + 1;
+    });
+    return { add: add, outside: outside, had: had, kinds: kinds, lots: inLots };
+  }
+  function csvOfRows(rows) { return rows.map(function (r) { return (r || []).map(function (v) { v = v == null ? '' : String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(','); }).join('\n'); }
+  /** A file → { feats, pending (projected coordinates without a system: re-read with code), warnings }. */
+  function readAssetFile(file) {
+    var first = /\.xlsx$/i.test(file.name) ? file.arrayBuffer().then(GC.lots.readXlsx).then(function (x) {
+      return x.rows(x.names[0]).then(function (rows) { return new File([csvOfRows(rows.filter(function (r) { return r && r.some(function (v) { return v !== '' && v != null; }); }))], file.name.replace(/\.xlsx$/i, '.csv'), { type: 'text/csv' }); });
+    }) : Promise.resolve(file);
+    return first.then(function (f) { return global.Importers.importFiles([f]); }).then(function (r) {
+      var feats = [], warn = [];
+      r.vectors.forEach(function (v) { feats = feats.concat((v.geojson && v.geojson.features) || []); warn = warn.concat(v.warnings || []); });
+      if (!feats.length && !r.pending.length) throw new Error((r.failures[0] && r.failures[0].error) || 'No features were found in ' + file.name + '.');
+      return { feats: feats, pending: r.pending, warnings: warn };
+    });
+  }
   function importDialog() {
-    var srcs = GC.project.layers.filter(function (x) { return x.kind === 'vector' && x.geojson && x.format !== 'Parcels' && x.format !== 'Cadastre' && (x.geojson.features || []).some(function (f) { return f.geometry && !/Polygon/.test(f.geometry.type); }); });
-    var guess = function (s) { s = String(s || '').toLowerCase(); var hit = TYPES.filter(function (t) { return t.id !== 'other' && (s.indexOf(t.id) >= 0 || s.indexOf(t.n.toLowerCase().split(' ')[0]) >= 0); })[0]; return hit ? hit.id : null; };
-    GC.modal('<div class="dl"><h2>Import assets</h2><p class="sub">From a layer of points or lines already in the project (import the file first: Add › Import a file). Each becomes an asset To capture, in the lot it falls in.</p>' +
-      (srcs.length ? '<label class="field">Layer<select id="dl-src">' + srcs.map(function (s, i) { return '<option value="' + i + '">' + esc(s.name) + ' (' + s.geojson.features.length + ')</option>'; }).join('') + '</select></label>' +
-        '<label class="field">Type<select id="dl-ty"><option value="">From each feature’s name or type (else Other)</option>' + TYPES.map(function (t) { return '<option value="' + t.id + '">All ' + esc(t.n) + '</option>'; }).join('') + '</select></label>'
-        : '<p class="hint">No layer of points or lines in this project yet.</p>') +
-      '<p class="hint" id="dl-ierr"></p><div class="actions"><button class="btn" data-a="no">Cancel</button>' + (srcs.length ? '<button class="btn primary" data-a="go">Import</button>' : '') + '</div></div>', function (el, close) {
+    var srcs = GC.project.layers.filter(function (x) { return x.kind === 'vector' && x.geojson && x.format !== 'Parcels' && x.format !== 'Cadastre' && (x.geojson.features || []).length; });
+    GC.modal('<div class="dl"><h2>Import assets</h2><p class="sub">Each feature becomes an asset To capture, in its lot: points as points, lines as lines, polygons as areas. A Lot column naming a lot is used; else the lot it falls in.</p>' +
+      '<div class="row-btns"><label class="btn primary" for="dl-ifile">Choose a file…</label><input type="file" id="dl-ifile" accept=".csv,.txt,.xlsx,.kml,.kmz,.geojson,.json,.zip,.gpx" hidden></div>' +
+      '<p class="hint">CSV or Excel (Latitude and Longitude, or Easting and Northing columns, plus Name, Type, Lot, Landholder, Notes if you have them), KML or KMZ, GeoJSON, a zipped shapefile, or GPX.</p>' +
+      (srcs.length ? '<label class="field">Or a layer of the project<select id="dl-src"><option value="">Choose…</option>' + srcs.map(function (x, i) { return '<option value="' + i + '">' + esc(x.name) + ' (' + x.geojson.features.length + ')</option>'; }).join('') + '</select></label>' : '') +
+      '<p class="hint" id="dl-ierr"></p><div class="actions"><button class="btn" data-a="no">Cancel</button></div></div>', function (el) {
+      var err = el.querySelector('#dl-ierr');
       el.querySelector('[data-a=no]').onclick = function () { open('assets'); };
-      if (!srcs.length) return;
-      el.querySelector('[data-a=go]').onclick = function () {
-        var src = srcs[+el.querySelector('#dl-src').value], fixed = el.querySelector('#dl-ty').value, l = layer(true), ls = lots(l);
-        if (!ls.length) { el.querySelector('#dl-ierr').textContent = 'Add the lots first (Lots › + Add lots): each asset goes into the lot it falls in.'; return; }
-        var have = {}; assets(l).forEach(function (a) { if (a.src) have[a.src] = 1; });
-        var add = [], outside = 0, had = 0, t0 = newTime(l), nos = {};
-        assets(l).forEach(function (a) { nos[a.lot] = Math.max(nos[a.lot] || 0, a.no || 0); });
-        src.geojson.features.forEach(function (f, i) {
-          var g = f.geometry; if (!g || /Polygon/.test(g.type)) return;
-          var p = f.properties || {}, nm = String(p.name || p.Name || p.NAME || p.ASSET_ID || p.id || '').trim(), key = src.name + ' #' + (f.id != null ? f.id : i + 1);
-          if (have[key]) { had++; return; }
-          var c = g.type === 'Point' ? g.coordinates : g.type === 'LineString' ? g.coordinates[Math.floor(g.coordinates.length / 2)] : g.type === 'MultiLineString' ? g.coordinates[0][0] : g.coordinates[0];
-          if (!c || !isFinite(c[0])) return;
-          var lot = lotsAt(c, l)[0];
-          if (!lot && g.type === 'LineString') g.coordinates.some(function (q2) { lot = lotsAt(q2, l)[0]; return !!lot; });
-          if (!lot) { outside++; return; }
-          nos[lot.lp] = (nos[lot.lp] || 0) + 1;
-          var ty = fixed || guess(p.type || p.TYPE || p.asset_type || p.class || nm) || 'other';
-          var a = { k: 'asset', time: t0 + add.length, taken: Date.now(), ty: ty, no: nos[lot.lp], lot: lot.lp, name: nm, lat: r7(c[1]), lon: r7(c[0]), acc: null, by: me(), todo: true, src: key };
-          logE(a, 'Imported from ' + key + ', to capture');
-          if (g.type === 'LineString') a.geom = { type: 'LineString', coordinates: g.coordinates.map(function (q2) { return [r7(q2[0]), r7(q2[1])]; }) };
-          add.push(a);
-        });
-        if (add.length) { l.waypoints = items(l).concat(add); save(l); }
-        GC.toast('Imported ' + add.length + ' asset' + (add.length === 1 ? '' : 's') + ' To capture' + (outside ? '; ' + outside + ' outside every lot left out' : '') + (had ? '; ' + had + ' imported before' : '') + '.', 'ok', 8000);
+      if (!lots(layer(true)).length) { err.textContent = 'Add the lots first (Lots › + Add lots): each asset goes into its lot.'; return; }
+      el.querySelector('#dl-ifile').onchange = function (e) {
+        var f = e.target.files[0]; e.target.value = ''; if (!f) return;
+        GC.busy('Reading ' + f.name + '…');
+        readAssetFile(f).then(function (r) { GC.busy(null); importPreview(f.name, r); }, function (x) { GC.busy(null); err.textContent = 'Could not read ' + f.name + ': ' + (x.message || x); });
+      };
+      var sel = el.querySelector('#dl-src');
+      if (sel) sel.onchange = function () { var x = srcs[+sel.value]; if (sel.value !== '' && x) importPreview(x.name, { feats: x.geojson.features, pending: [], warnings: [] }); };
+    });
+  }
+  function importPreview(srcName, r) {
+    var l = layer(true), pend = r.pending[0], code = 7856, feats = r.feats;
+    var resolve = function () { if (pend) { var v = global.Importers.resolvePending(pend, code).vectors[0]; feats = r.feats.concat(v.geojson.features); } };
+    resolve();
+    var cols = {}; feats.slice(0, 300).forEach(function (f) { Object.keys(f.properties || {}).forEach(function (k) { cols[k] = 1; }); }); cols = Object.keys(cols);
+    var opt = function (list, sel, none) { return '<option value="">' + none + '</option>' + list.map(function (k) { return '<option value="' + esc(k) + '"' + (k === sel ? ' selected' : '') + '>' + esc(k) + '</option>'; }).join(''); };
+    var pick = function (re) { return cols.filter(function (k) { return re.test(k.trim()); })[0] || ''; };
+    var o = { type: '', typeCol: pick(/^(type|asset ?type|class|category|kind|feature ?type)$/i), nameCol: pick(/^(name|asset ?(id|name|no)|id|label|point|title)$/i), near: 0 };
+    GC.modal('<div class="dl"><h2>Import from ' + esc(srcName) + '</h2>' +
+      (pend ? '<label class="field">Coordinate system (the file has eastings and northings without one)<select id="dl-icrs">' + pend.suggestions.filter(function (c) { return Geo.CRS[c]; }).map(function (c) { return '<option value="' + c + '"' + (c === code ? ' selected' : '') + '>' + esc(Geo.crsLabel(c)) + '</option>'; }).join('') + '</select></label>' : '') +
+      '<label class="field">Type<select id="dl-ity"><option value="">From the Type column or the name (else Other)</option>' + TYPES.map(function (t) { return '<option value="' + t.id + '">All ' + esc(t.n) + '</option>'; }).join('') + '</select></label>' +
+      '<div class="dl-icols"><label class="field">Type column<select id="dl-itc">' + opt(cols, o.typeCol, 'None') + '</select></label><label class="field">Name column<select id="dl-inc">' + opt(cols, o.nameCol, 'None') + '</select></label></div>' +
+      '<label class="field">Outside every lot<select id="dl-inear"><option value="0">Leave them out</option><option value="100">Put them in the nearest lot within 100 m</option><option value="500">… within 500 m</option><option value="2000">… within 2 km</option></select></label>' +
+      '<div class="dl-ipre"></div>' + (r.warnings.length ? '<p class="hint">' + esc(r.warnings.slice(0, 3).join(' ')) + '</p>' : '') +
+      '<div class="actions"><button class="btn" data-a="no">Back</button><button class="btn primary" data-a="go">Import</button></div></div>', function (el) {
+      var q = function (x) { return el.querySelector(x); }, plan;
+      var paint = function () {
+        plan = planImport(feats, srcName, o, l);
+        var k = plan.kinds, lotsN = Object.keys(plan.lots).length;
+        q('.dl-ipre').innerHTML = '<p class="dl-isum"><b>' + plan.add.length + ' asset' + (plan.add.length === 1 ? '' : 's') + '</b> to add' + (plan.add.length ? ': ' + [k.point && k.point + ' point' + (k.point === 1 ? '' : 's'), k.line && k.line + ' line' + (k.line === 1 ? '' : 's'), k.area && k.area + ' area' + (k.area === 1 ? '' : 's')].filter(Boolean).join(', ') + ', in ' + lotsN + ' lot' + (lotsN === 1 ? '' : 's') : '') + '.</p>' +
+          (plan.outside ? '<p class="hint warn">' + plan.outside + ' outside every lot' + (o.near ? ' (and further than that from one)' : '') + ': left out.</p>' : '') +
+          (plan.had ? '<p class="hint">' + plan.had + ' imported before: left out.</p>' : '') +
+          (plan.add.length ? '<table class="gb-data">' + Object.keys(plan.lots).slice(0, 12).map(function (lp) { return '<tr><td>' + esc(lp) + '</td><td>' + plan.lots[lp] + '</td></tr>'; }).join('') + (lotsN > 12 ? '<tr><td>…</td><td>' + (lotsN - 12) + ' more lots</td></tr>' : '') + '</table>' : '');
+        q('[data-a=go]').disabled = !plan.add.length;
+      };
+      q('[data-a=no]').onclick = importDialog;
+      if (q('#dl-icrs')) q('#dl-icrs').onchange = function () { code = +q('#dl-icrs').value; resolve(); paint(); };
+      q('#dl-ity').onchange = function () { o.type = q('#dl-ity').value; q('#dl-itc').disabled = !!o.type; paint(); };
+      q('#dl-itc').onchange = function () { o.typeCol = q('#dl-itc').value; paint(); };
+      q('#dl-inc').onchange = function () { o.nameCol = q('#dl-inc').value; paint(); };
+      q('#dl-inear').onchange = function () { o.near = +q('#dl-inear').value; paint(); };
+      paint();
+      q('[data-a=go]').onclick = function () {
+        if (!plan.add.length) return;
+        l.waypoints = items(l).concat(plan.add); save(l);
+        GC.toast('Imported ' + plan.add.length + ' asset' + (plan.add.length === 1 ? '' : 's') + ' To capture' + (plan.outside ? '; ' + plan.outside + ' outside every lot left out' : '') + (plan.had ? '; ' + plan.had + ' imported before' : '') + '.', 'ok', 8000);
         st.view = 'todo'; open('assets');
       };
     });
@@ -1203,6 +1499,6 @@
   apply();
   GC.dilap = { lib: { TYPES: TYPES, LOT_ST: LOT_ST, A_ST: A_ST, CONDS: CONDS, typeOf: typeOf, code: code, condOf: condOf, photoCount: photoCount, lotStage: lotStage, aStage: aStage, lots: lots, stored: stored, assets: assets, assetsOf: assetsOf, lotOf: lotOf, rings: rings, sealCheck: sealCheck, addsFor: addsFor, addLine: addLine, me: me, forms: forms, chgOf: chgOf, isBad: isBad, CHANGES: CHANGES, STAGE_N: STAGE_N, progressOf: progressOf, byPipe: byPipe, byChainage: byChainage, byPipe: byPipe, lhOf: lhOf, inLot: inLot, chNum: chNum, csvText: csvText, lotsCsv: lotsCsv, assetsCsv: assetsCsv, when: when },
     xlsx: xlsx,
-    paint: paint, on: on, apply: apply, open: open, layer: layer, render: render, inspect: inspect, describe: describe, lotScreen: lotScreen, assetScreen: assetScreen,
+    paint: paint, on: on, apply: apply, open: open, quick: quick, quickForm: quickForm, layer: layer, render: render, inspect: inspect, describe: describe, lotScreen: lotScreen, assetScreen: assetScreen,
     _test: { fillPost: fillPost, markPostDone: markPostDone, startCloseout: startCloseout, postStarters: postStarters, chgOf: chgOf, isBad: isBad, addLots: addLots, syncReg: syncReg, lotsAt: function (pt) { return lotsAt(pt, layer(false)); }, starters: starters, addStarters: addStarters, newAsset: newAsset, markDone: markDone, code: code, condOf: condOf, lotStage: lotStage, aStage: aStage, lots: lots, stored: stored, assets: assets, inside: inside, xlsx: xlsx, rowsOf: rowsOf, fillPre: fillPre, addendum: addendum, seal: seal, sealCheck: sealCheck } };
 })(window);
