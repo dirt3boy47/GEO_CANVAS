@@ -247,6 +247,32 @@ function rows(rev) {
   ok(await A.$eval('#modal #rg-lot', s => s.value) === 'TST-OC01' && (await rgRows()).sort().join() === 'Fence damage,Trench check', 'tapping it opens the Actions register filtered to the lot');
   await A.evaluate(() => { GC.register.filter({ lot: '' }); GC.closeModal(); });
 
+  // ----- the lot pack: everything recorded on a lot, as one zip -----
+  await A.evaluate(() => {
+    const c = document.createElement('canvas'); c.width = 320; c.height = 240; const x = c.getContext('2d'); x.fillStyle = '#7a5'; x.fillRect(0, 0, 320, 240);
+    return new Promise(r => c.toBlob(r, 'image/jpeg', 0.9)).then(b => GC.photos.ingest([new File([b], 'fence.jpg', { type: 'image/jpeg' })])).then(refs => {
+      const l = GC.camera.layer(false), w = l.waypoints.find(w => w.name === 'Fence damage'); w.photos = refs; GC.camera.touch(w, ['photos']); GC.markDirty(l.id); GC.renderLayer(l);
+    });
+  });
+  await A.evaluate(() => GC.lots.lotScreen(GC.lots.get('TST-OC01'))); await A.waitForSelector('#modal [data-a=pack]');
+  const pk = await A.evaluate(() => GC.lotPack.make('TST-OC01', true).then(async r => {
+    const z = await JSZip.loadAsync(r.blob), files = Object.keys(z.files).filter(f => !z.files[f].dir), root = files[0].split('/')[0] + '/';
+    const txt = f => z.file(root + f).async('string'), bin = f => z.file(root + f).async('uint8array').then(u => { let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return s; });
+    const photo = files.find(f => /\/Photos\/A1 Fence damage\/.*\.jpg$/.test(f)), sha = photo ? await crypto.subtle.digest('SHA-256', await z.file(photo).async('arraybuffer')).then(h => [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join('')) : '';
+    return { name: r.name, missing: r.missing, problems: r.problems, files: files.map(f => f.slice(root.length)), readme: await txt('README.txt'), csv: await txt('Photos/Photos.csv'), pdf: await bin('TST-OC01 lot summary.pdf'), sha,
+      ref: GC.camera.layer(false).waypoints.find(w => w.name === 'Fence damage').photos[0].sha };
+  }));
+  const has = f => pk.files.some(x => typeof f === 'string' ? x === f : f.test(x));
+  ok(/^TST-OC01 lot pack \d{4}-\d\d-\d\d\.zip$/.test(pk.name) && !pk.problems.length && !pk.missing, 'Lot pack (zip) for the lot, every part made (' + pk.name + (pk.problems.length ? ': ' + pk.problems.join(' / ') : '') + ')');
+  ok(has('TST-OC01 lot summary.pdf') && has('TST-OC01 register.xlsx') && has(/^Inspections\/I1 Trench check .*\.pdf$/) && has('Inspections/Inspections.xlsx') && has('Actions photo report.pdf') && has(/^Permits\/PTE-0001 Tie-in trench\.pdf$/) && has('README.txt') && !has(/^Dilapidation\//),
+    'it holds the summary, the register row, each inspection’s PDF and their Excel, the actions photo report, the permit and a README (' + pk.files.join(' | ') + ')');
+  ok(has(/^Photos\/A1 Fence damage\/.*\.jpg$/) && pk.sha && pk.sha === pk.ref && pk.csv.indexOf(pk.sha) > 0 && /A1 Fence damage,Action,Photo/.test(pk.csv), 'the original photo, its SHA-256 the same as its fingerprint, listed in Photos.csv');
+  const hp = t => pk.pdf.indexOf('(' + t) >= 0;
+  const lack = ['LOT PACK', 'TST-OC01', 'East end to the creek bore', 'Conforming', 'ITP-PL-001 rev 2', 'PLAN', 'I1', 'A1', 'Fence damage', 'PTE-0001', 'Tie-in trench'].filter(t => !hp(t));
+  ok(!lack.length, 'the summary: the lot, its status and ITP ref, the plan, its inspections, actions and permits' + (lack.length ? ' (missing: ' + lack.join(', ') + ')' : ''));
+  ok(/Lot pack for TST-OC01 \(East end to the creek bore\)/.test(pk.readme) && /certutil -hashfile/.test(pk.readme) && /Permits\//.test(pk.readme), 'the README says what is in the pack and how to check a photo');
+  await A.evaluate(() => GC.closeModal());
+
   // ----- the layer is a register, not photo points -----
   ok(await A.evaluate(() => GC.kindLabel(GC.lots.layer(false)) === 'Lot register'), 'the layer reads as the Lot register in Layers');
 

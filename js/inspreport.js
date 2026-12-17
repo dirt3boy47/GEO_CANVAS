@@ -319,11 +319,14 @@
       });
       GC.busy(null);
       var x0 = rows[0].w.insp, nameOf = function (s2) { return s2.replace(/[\\/:*?"<>|]+/g, ' '); };
+      var out;
       if (combined) {
         var oneForm = rows.every(function (r) { return r.w.insp.f === x0.f; });
-        GC.saveBlob(doc.blob(opt.title || 'Inspections report'), nameOf((oneForm ? x0.fn + ' report' : 'Inspections report') + ' ' + lib.day(made)) + '.pdf');
-      } else GC.saveBlob(doc.blob(x0.fn + ' · ' + (rows[0].w.name || '')), nameOf((rows[0].w.name || x0.fn) + ' ' + lib.day(x0.t1 || x0.t0)) + '.pdf');
-    }).catch(function (e) { GC.busy(null); GC.toast('Could not make the report: ' + e.message, 'err'); });
+        out = { blob: doc.blob(opt.title || 'Inspections report'), name: nameOf((oneForm ? x0.fn + ' report' : 'Inspections report') + ' ' + lib.day(made)) + '.pdf' };
+      } else out = { blob: doc.blob(x0.fn + ' · ' + (rows[0].w.name || '')), name: nameOf((rows[0].w.name || x0.fn) + ' ' + lib.day(x0.t1 || x0.t0)) + '.pdf' };
+      if (opt.keep) return out; // the lot pack (js/lotpack.js)
+      GC.saveBlob(out.blob, out.name);
+    }).catch(function (e) { GC.busy(null); if (opt.keep) throw e; GC.toast('Could not make the report: ' + e.message, 'err'); });
   }
   function pdf(r) { return report([r], {}); }
 
@@ -499,8 +502,9 @@
       cols: [{ h: 'Inspection', w: 28 }, { h: 'Attached to', w: 24 }, { h: 'Form', w: 24 }, { h: 'Date', w: 17 }, { h: 'Inspector', w: 18 }, { h: 'Question', w: 40 }, { h: 'Answer', w: 16 }, { h: 'Fails if', w: 22 }, { h: 'Comment', w: 50 }, { h: 'Photos', w: 8 }],
       rows: fails, cf: [{ col: 6, rules: [{ f: 'LEN({c})>0', dx: DX.red }] }] });
     return book(sheets).then(function (b) {
-      var x0 = rows[0].w.insp, one = order.length === 1;
-      GC.saveBlob(b, ((one ? x0.fn : 'Inspections') + ' ' + lib.day(made)).replace(/[\\/:*?"<>|]+/g, ' ') + '.xlsx');
+      var x0 = rows[0].w.insp, one = order.length === 1, name = ((one ? x0.fn : 'Inspections') + ' ' + lib.day(made)).replace(/[\\/:*?"<>|]+/g, ' ') + '.xlsx';
+      if (opt.keep) return { blob: b, name: name };
+      GC.saveBlob(b, name);
     });
   }
 

@@ -621,7 +621,7 @@
       '<label class="wide">Summary of acceptance test results<textarea id="lt-tests" rows="3">' + esc(w.tests || '') + '</textarea></label>' +
       '<label class="wide">Notes<textarea id="lt-notes" rows="2">' + esc(w.notes || '') + '</textarea></label></div>' +
       (admin ? '' : '<p class="hint">The lot status is set by an owner or admin of the team.</p>') +
-      '<div class="row-btns"><button class="btn" data-a="map">Show on the map</button>' + (prev ? '<button class="btn" data-a="prev">‹ ' + esc(prev.lot) + '</button>' : '') + (next ? '<button class="btn" data-a="next">' + esc(next.lot) + ' ›</button>' : '') +
+      '<div class="row-btns"><button class="btn" data-a="map">Show on the map</button>' + (GC.lotPack ? '<button class="btn" data-a="pack">Lot pack (zip)</button>' : '') + (prev ? '<button class="btn" data-a="prev">‹ ' + esc(prev.lot) + '</button>' : '') + (next ? '<button class="btn" data-a="next">' + esc(next.lot) + ' ›</button>' : '') +
       '<span class="spacer"></span><button class="btn primary" data-a="save">Save</button></div>' + inLotHtml(w.lot) + hist(w) +
       (back ? '<div class="row-btns"><button class="btn" data-a="back">‹ Back</button></div>' : '') + '</div>', function (el, close) {
       var q = function (s2) { return el.querySelector(s2); };
@@ -629,6 +629,7 @@
       if (back) q('[data-a=back]').onclick = back;
       q('[data-a=map]').onclick = function () { close(); zoomTo(w); };
       bindInLot(el, w.lot, close);
+      if (q('[data-a=pack]')) q('[data-a=pack]').onclick = function () { GC.lotPack.make(w.lot); };
       if (prev) q('[data-a=prev]').onclick = function () { lotScreen(prev, back); };
       if (next) q('[data-a=next]').onclick = function () { lotScreen(next, back); };
       q('[data-a=save]').onclick = function () {
@@ -678,7 +679,7 @@
 
   // ---------- wiring ----------
   var btn = $('btn-lots'); if (btn) btn.onclick = function () { if (GC.ui) GC.ui.close(); open(); };
-  GC.lots = { open: open, layer: layer, lots: lots, get: get, at: at, render: render, paint: paint, inspect: inspect, describe: describe, lotScreen: lotScreen, importDialog: importDialog, canImport: isAdmin, xlsx: xlsx, has: has, idAt: idAt, of: of, idsIn: idsIn, label: label, match: match, filterHtml: filterHtml, pickHtml: pickHtml, zoomTo: zoomTo,
+  GC.lots = { open: open, layer: layer, lots: lots, get: get, at: at, render: render, paint: paint, inspect: inspect, describe: describe, lotScreen: lotScreen, importDialog: importDialog, canImport: isAdmin, xlsx: xlsx, inLot: inLot, has: has, idAt: idAt, of: of, idsIn: idsIn, label: label, match: match, filterHtml: filterHtml, pickHtml: pickHtml, zoomTo: zoomTo,
     lib: { STATUS: STATUS, CREWS: CREWS, statusOf: statusOf, crewOf: crewOf, day: day, kp: kp, kpRange: kpRange, whenOf: whenOf, summaryOf: summaryOf, bySeq: bySeq, inside: inside, distTo: distTo, areaOf: areaOf, pipeName: pipeName, WHEN: WHEN },
     _test: { readXlsx: readXlsx, registerRows: registerRows, readPlan: readPlan, readFiles: readFiles, plan: plan, apply: apply, plainText: plainText } };
 })(window);

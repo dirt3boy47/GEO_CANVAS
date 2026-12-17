@@ -1286,13 +1286,14 @@
     }).then(function (blob) { GC.busy(null); GC.saveBlob(blob, 'Permit to Excavate ' + p.no + '.docx'); GC.toast('Permit to Excavate ' + p.no + ' saved as a Word file.', 'ok'); })
       .catch(function (e) { GC.busy(null); GC.toast('Could not make the Word file: ' + e.message, 'err', 8000); });
   }
-  function pdf(id) {
-    var x = find(id); if (!x || !GC.pdf) return;
+  /** keep: resolve { blob, name } instead of offering it (the lot pack, js/lotpack.js); errors then reject. */
+  function pdf(id, keep) {
+    var x = find(id); if (!x || !GC.pdf) return keep ? Promise.resolve(null) : undefined;
     var p = x.p, T = TYPES[p.type] || TYPES.dig, s = status(p), log = sorted(p), D = GC.pdf, W = 595.28, H = 841.89, M = 36, cw = W - 2 * M;
     var link = location.origin + location.pathname + '#permit=' + encodeURIComponent(GC.project.id) + '/' + encodeURIComponent(p.id);
     GC.busy('Making the permit PDF…');
     var sigs = {};
-    Promise.all([mapPicture(p, 1100, 520), D.logo ? D.logo() : null, allSigs(p).then(function (s2) { sigs = s2; })]).then(function (res) {
+    return Promise.all([mapPicture(p, 1100, 520), D.logo ? D.logo() : null, allSigs(p).then(function (s2) { sigs = s2; })]).then(function (res) {
       var mp = res[0], logo = res[1], doc = new D.Doc(W, H), y = 0, ink = '#17201c', grey = '#5c6862', pageN = 0;
       if (p.type === 'dig' && global.PTE) { PTE.drawPdf(doc, p, { sigs: sigs, logo: logo }); } // the Permit to Excavate form first, then GeoCanvas's own record
       var footer = function () { doc.text(M, H - 18, 'GeoCanvas permit ' + p.no + ' · printed ' + GC.fmtTime(Date.now()) + ' · status at print: ' + s.n, 7, false, grey); };
@@ -1381,12 +1382,13 @@
         var blob = doc.blob(p.no + ' ' + (p.title || T.n));
         GC.busy(null);
         var name = (p.no + ' ' + (p.title || '')).trim().replace(/[\\/:*?"<>|]+/g, ' ') + '.pdf';
+        if (keep) return { blob: blob, name: name };
         pdfReady(id, blob, name, doc.pages.length);
         if (planMissed) GC.toast('Plan sheet: ' + planMissed, 'warn', 8000);
         GC.permits._lastPdf = blob;
         });
       });
-    }).catch(function (e) { GC.busy(null); GC.toast('Could not make the PDF: ' + (e && e.message || e), 'err'); });
+    }).catch(function (e) { GC.busy(null); if (keep) throw e; GC.toast('Could not make the PDF: ' + (e && e.message || e), 'err'); });
   }
 
   // ---------- links from the PDF's QR code: #permit=<project>/<permit> ----------
@@ -1417,7 +1419,7 @@
 
   if ($('btn-permits')) $('btn-permits').onclick = open;
 
-  GC.permits = { list: all, lotsOf: lotsOf, filter: function (o) { Object.keys(o || {}).forEach(function (k) { reg[k] = o[k]; }); }, sigPad: sigPad, assets: assets, assetService: assetService, assetType: assetType, assetCh: assetCh, taggable: taggable, tagFields: tagFields, tagBind: tagBind, tagRead: tagRead, tagInfo: tagInfo, tagBadge: tagBadge, tagDialog: tagDialog, tagDist: tagDist, open: open, create: create, sheet: sheet, act: act, render: render, paint: paint, inspect: inspect, status: status, clashes: clashes, all: all, find: find, alerts: alerts, pdf: pdf, csv: csv,
+  GC.permits = { list: all, lotsOf: lotsOf, span: span, typeName: function (t) { return (TYPES[t] || TYPES.dig).n; }, filter: function (o) { Object.keys(o || {}).forEach(function (k) { reg[k] = o[k]; }); }, sigPad: sigPad, assets: assets, assetService: assetService, assetType: assetType, assetCh: assetCh, taggable: taggable, tagFields: tagFields, tagBind: tagBind, tagRead: tagRead, tagInfo: tagInfo, tagBadge: tagBadge, tagDialog: tagDialog, tagDist: tagDist, open: open, create: create, sheet: sheet, act: act, render: render, paint: paint, inspect: inspect, status: status, clashes: clashes, all: all, find: find, alerts: alerts, pdf: pdf, csv: csv,
     combine: function (a, b) { // the same permit changed on two devices: the newer details, both logs (the status comes from the log)
       // the same answer on every device, whichever is a and b, so devices agree after one sync
       var ea = a.edited || 0, eb = b.edited || 0, w = eb > ea ? b : ea > eb ? a : JSON.stringify(b) > JSON.stringify(a) ? b : a, o = w === a ? b : a, seen = {}, log = [];
