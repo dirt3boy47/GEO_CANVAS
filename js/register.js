@@ -14,7 +14,7 @@
     var out = [];
     if (!GC.project || !GC.camera) return out;
     GC.project.layers.forEach(function (l) {
-      if (l.kind !== 'waypoints') return;
+      if (l.kind !== 'waypoints' || l.dilap) return; // dilapidation lots and assets are in Dilapidation (js/dilap.js)
       (l.waypoints || []).forEach(function (w) { out.push({ l: l, w: w }); }); // every waypoint is an action: photos, pins, drawn areas and lines
     });
     return out;

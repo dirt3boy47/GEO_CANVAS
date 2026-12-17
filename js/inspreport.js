@@ -503,7 +503,7 @@
     });
   }
 
-  GC.xlsxBook = { book: book, sheetName: sheetName, serial: serial, ST: ST };
+  GC.xlsxBook = { book: book, sheetName: sheetName, serial: serial, ST: ST, DX: DX, colName: colName };
   GC.inspReport = { report: report, pdf: pdf, xlsx: xlsx, _: { rr: rr, pill: pill, kindOf: kindOf, cfRules: cfRules } };
   GC.insp.pdf = pdf;
   GC.insp.report = report;

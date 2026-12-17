@@ -162,6 +162,7 @@
     var b = $('btn-cloud'); if (b) { b.className = 'ib cloud-btn ' + d.cls; b.title = d.long; b.setAttribute('aria-label', 'Team and cloud: ' + d.short); }
     var pt = $('proj-cloud-status'); if (pt) pt.textContent = d.long;
     var tm = $('tm-status'); if (tm) { tm.textContent = d.long; tm.className = 'tm-status ' + d.cls; }
+    var tu = $('tm-up'); if (tu) { var u = on() && GC.project ? uploaded(GC.project) : null; tu.textContent = u && !u.off ? (u.all ? '✓ ' : '⏳ ') + u.text : ''; tu.className = 'up-check' + (u && u.all ? ' ok' : ''); }
   }
   function pendingSet() { try { return JSON.parse(localStorage.getItem('gc.cloudPending') || '{}'); } catch (e) { return {}; } }
   function pending(id, v) {
@@ -886,7 +887,7 @@
       return;
     }
     var code = showCode(c.key);
-    GC.modal('<h2>' + esc(team() ? team().name : 'Team & cloud') + '</h2><p class="tm-status" id="tm-status"></p>' +
+    GC.modal('<h2>' + esc(team() ? team().name : 'Team & cloud') + '</h2><p class="tm-status" id="tm-status"></p><p class="up-check" id="tm-up"></p>' +
       '<div class="pop-title small">Team join code</div><div class="tm-code"><code>' + esc(code) + '</code><button class="btn" data-a="copy">Copy</button>' + (navigator.share ? '<button class="btn" data-a="share">Share…</button>' : '') + '</div>' +
       '<p class="hint" style="margin:4px 0 0">Anyone who types this code in GeoCanvas (☁ in the top bar) joins the team and sees every project.</p>' +
       '<div class="pop-title small">Team</div><p style="margin:0">' + esc(team() ? team().name : '') + ' <button class="link" data-a="tname">Rename team</button></p>' +
@@ -1087,11 +1088,26 @@
   function linked(meta) { return on() && meta && !!meta.cloud && !meta.cloudOff && !otherTeam(meta); }
 
   /** After signing in or out, switching team, or from the account screen: show the state and sync now. */
+  /** Whether everything of a project on this device has reached the cloud (the check to make before leaving a site):
+      { all, off (kept on this device only), photos (on this device, not in the cloud yet), changes (not uploaded yet),
+      text }. A photo counts as up only once a saved cloud version lists it (failed uploads are left out of it). */
+  function uploaded(p) {
+    p = p || GC.project; if (!p) return null;
+    if (!on() || p.cloudOff || otherTeam(p) || (p.job && !signedIn())) return { all: false, off: true, photos: 0, changes: false, text: 'Kept on this device only: it is not in the team cloud.' };
+    var inCloud = (p.cloud && p.cloud.photos) || {}, here = photoRefs(p.layers), n = 0;
+    Object.keys(here).forEach(function (id) { if (!inCloud[id]) n++; });
+    var ch = !!pendingSet()[p.id], st = GC.project === p ? status.state : '';
+    var all = !n && !ch && st !== 'error';
+    var text = all ? 'All uploaded: everything on this device is in the cloud.' :
+      (n ? n + ' photo' + (n === 1 ? '' : 's') + (ch ? ' and other changes' : '') : 'Changes') + ' still to upload' +
+      (st === 'offline' ? ': no internet. Keep GeoCanvas open where there is signal, or come back to it.' : st === 'error' ? ': ' + status.msg : ': uploading by itself. Keep GeoCanvas open until this reads All uploaded.');
+    return { all: all, off: false, photos: n, changes: ch, text: text };
+  }
   function refresh(quiet) {
     setStatus(on() ? (status.state === 'off' ? 'idle' : status.state) : 'off'); refreshProjectTab(); outWarned = false;
     if (!quiet && on()) { lastCheck = 0; run(true).then(syncOthers); }
   }
-  GC.cloud = { api: api, signedIn: signedIn, spaceOf: spaceOf, refresh: refresh, on: on, run: run, renderSettings: renderSettings, openTeam: openTeam, team: team, otherTeam: otherTeam, normCode: normCode, describe: describe, remoteList: remoteList, download: download, deleteEverywhere: deleteEverywhere, linked: linked, edit: edit, hash: hash,
+  GC.cloud = { uploaded: uploaded, api: api, signedIn: signedIn, spaceOf: spaceOf, refresh: refresh, on: on, run: run, renderSettings: renderSettings, openTeam: openTeam, team: team, otherTeam: otherTeam, normCode: normCode, describe: describe, remoteList: remoteList, download: download, deleteEverywhere: deleteEverywhere, linked: linked, edit: edit, hash: hash,
     blob: getBlob, missing: function (pid, hashes) { return api('POST', 'projects/' + pid + '/missing', { hashes: hashes }).then(function (r) { return r.missing; }); }, touch: function (id) { pending(id, true); }, isPending: function (id) { return !!pendingSet()[id]; }, unchanged: unchanged,
     shelfLoad: unstub, shelfUnload: stubify, SHELF: SHELF, kindOf: kindOf, isDl: isDl, dlState: dlState, fetchNow: fetchNow, kick: function () { loadNext(); }, check: syncCheck,
     _test: { hash: hash, info: info, merge: merge, mergeLayer: mergeLayer, prefetch: prefetch, apply: apply, propsOf: propsOf, keepCloud: keepCloud,

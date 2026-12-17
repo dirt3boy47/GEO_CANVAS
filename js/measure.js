@@ -211,10 +211,10 @@
     if (use) use.done(geom);
     else if (GC.camera) GC.camera.newAction({ geom: geom });
   };
-  /** Draw an area for another tool. o: { title, button, hint, coords (to start from), done(geom), cancel() }. */
+  /** Draw an area (or, with o.line, a line) for another tool. o: { title, button, hint, coords (to start from), line, done(geom), cancel() }. */
   function drawArea(o) {
     if (M.on) { M.area = null; close(); }
-    M.mode = 'area'; M.action = false; M.area = o;
+    M.mode = o.line ? 'line' : 'area'; M.action = false; M.area = o;
     M.pts = (o.coords || []).map(function (c) { return { ll: L.latLng(c[1], c[0]), h: true }; });
     open(); // the hint is in the panel
   }

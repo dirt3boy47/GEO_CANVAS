@@ -62,7 +62,7 @@
   // changed it last (ft: field → time, set by every edit through touch); its photos are those of both, less the ones
   // removed on either (rmPh); an inspection on it is joined question by question (js/inspect.js). The same result on
   // every device, whichever copy is a and which b.
-  var JOINED = { photos: 1, insp: 1, rmPh: 1, ft: 1 };
+  var JOINED = { photos: 1, insp: 1, pre: 1, post: 1, rmPh: 1, ft: 1 };
   function touch(w, fields) { var t = Date.now(); w.ft = Object.assign({}, w.ft); fields.forEach(function (k) { w.ft[k] = t; }); }
   /** JSON with every object's keys in order, so two devices that hold the same data compare and hash the same. */
   function canon(v) {
@@ -90,8 +90,10 @@
       if (ph.length) r.photos = ph; else delete r.photos;
     }
     var rm = Object.keys(gone).sort(); if (rm.length) r.rmPh = rm; else delete r.rmPh;
-    if (a.insp && b.insp) r.insp = GC.insp && GC.insp.combine ? GC.insp.combine(a.insp, b.insp) : w.insp;
-    else if (a.insp || b.insp) r.insp = a.insp || b.insp;
+    ['insp', 'pre', 'post'].forEach(function (k) { // inspections (a dilapidation asset's pre-con and close-out too): question by question
+      if (a[k] && b[k]) r[k] = GC.insp && GC.insp.combine ? GC.insp.combine(a[k], b[k]) : w[k];
+      else if (a[k] || b[k]) r[k] = a[k] || b[k]; else delete r[k];
+    });
     return sorted(r);
   }
   /** The Photo points layer's settings changed on two devices: the forms and categories of both (a form changed on both:
@@ -137,7 +139,7 @@
       var fs = Array.prototype.slice.call(inp.files || []); if (inp.parentNode) inp.parentNode.removeChild(inp);
       if (!fs.length) return;
       GC.busy('Adding photo…');
-      GC.photos.ingest([fs[0]]).then(function (refs) { GC.busy(null); sheet(refs[0], { again: true }); }, function (e) { GC.busy(null); GC.toast(e.message, 'err'); });
+      GC.photos.ingest([fs[0]], { src: 'cam' }).then(function (refs) { GC.busy(null); sheet(refs[0], { again: true }); }, function (e) { GC.busy(null); GC.toast(e.message, 'err'); });
     };
     document.body.appendChild(inp); inp.click();
   }

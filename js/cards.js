@@ -67,7 +67,7 @@
 
   /** Drops a waypoint (for things that can't hold a photo or note themselves, e.g. a lot or a geology unit). */
   function pin(name, p, extra) {
-    var ls = GC.project.layers, l = ls.filter(function (x) { return x.kind === 'waypoints'; }).pop();
+    var ls = GC.project.layers, l = ls.filter(function (x) { return x.kind === 'waypoints' && !x.dilap; }).pop();
     if (!l) { l = { id: global.Ink.uid(), name: 'Waypoints', kind: 'waypoints', visible: true, opacity: 1, locked: false, color: '#e8590c', waypoints: [], created: Date.now() }; GC.insertLayer(l, true); }
     var w = Object.assign({ lat: p[1], lon: p[0], time: Date.now(), name: name }, extra || {});
     l.waypoints.push(w); GC.renderLayer(l); GC.applyLayerState(); GC.markDirty(l.id, true); GC.refreshLayers();

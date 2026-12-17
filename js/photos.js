@@ -44,9 +44,24 @@
     return out;
   }
 
-  /** Resizes and stores picked image files. Resolves photo references. */
-  function ingest(files) {
-    var pid = GC.project.id;
+  /** The SHA-256 of a stored photo's bytes, as hex: its fingerprint, so anyone can show later that it was not altered. */
+  function sha256(buf) {
+    var c = global.crypto && global.crypto.subtle;
+    if (!c) return Promise.resolve(null);
+    return c.digest('SHA-256', buf).then(function (d) { return Array.prototype.map.call(new Uint8Array(d), function (b) { return (b < 16 ? '0' : '') + b.toString(16); }).join(''); }, function () { return null; });
+  }
+  /** Checks a stored photo against its fingerprint: true (matches), false (altered), null (no fingerprint, or not on this device). */
+  function verify(ref) {
+    if (!ref || !ref.sha) return Promise.resolve(null);
+    return Store.getFile(GC.project.id, '_photos', file(ref.id)).then(function (d) { return d ? sha256(d).then(function (h) { return h ? h === ref.sha : null; }) : null; });
+  }
+  function who() { var s = GC.settings || {}, c = s.cloud || {}, u = c.user || {}; return u.name || u.email || c.device || s.lastName || ''; }
+  /** Resizes and stores picked image files. Resolves photo references, each stamped with what makes it evidence: its
+      fingerprint (sha), where the device was (at: lat, lon, acc) and which way it faced (brg, degrees) when it came in,
+      who added it (by), and whether it came straight from the camera (src: 'cam') or from the library or files ('lib'). */
+  function ingest(files, opt) {
+    var pid = GC.project.id; opt = opt || {};
+    var fix = GC.gps && GC.gps.fix && GC.gps.fix(), here = fix && Date.now() - fix.t < 60000 ? fix : null, brg = GC.gps && GC.gps.heading ? GC.gps.heading() : null;
     return files.reduce(function (chain, f) {
       return chain.then(function (refs) {
         return readBuf(f).then(function (buf) {
@@ -66,7 +81,11 @@
             return readBuf(r.blob).then(function (data) {
               var ref = { id: Ink.uid(), t: meta.t || f.lastModified || Date.now(), w: r.w, h: r.h };
               if (meta.lat != null) { ref.lat = Math.round(meta.lat * 1e7) / 1e7; ref.lon = Math.round(meta.lon * 1e7) / 1e7; }
-              return Store.putFile(pid, '_photos', file(ref.id), data).then(function () { return refs.concat([ref]); });
+              if (here) ref.at = { lat: Math.round(here.lat * 1e7) / 1e7, lon: Math.round(here.lon * 1e7) / 1e7, acc: here.acc != null ? Math.round(here.acc) : null };
+              if (brg != null && isFinite(brg)) ref.brg = Math.round(brg);
+              var by = who(); if (by) ref.by = by;
+              if (opt.src) ref.src = opt.src;
+              return sha256(data).then(function (h) { if (h) ref.sha = h; return Store.putFile(pid, '_photos', file(ref.id), data); }).then(function () { return refs.concat([ref]); });
             });
           });
         });
@@ -75,15 +94,19 @@
   }
 
   /** Opens the iPad's picker (Take Photo / Photo Library / Files). Must run inside a tap handler. */
-  function pick() {
+  /** opt.camera: straight to the camera (evidence photos), one at a time. */
+  function pick(opt) {
+    opt = opt || {};
+    if (opt.camera && GC.gps) { GC.gps.start(); if (GC.gps.compass) GC.gps.compass(); } // the fix and the heading come in while the photo is taken
     return new Promise(function (res) {
       var inp = document.createElement('input'), done = false;
-      inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true; inp.style.display = 'none';
+      inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = !opt.camera; inp.style.display = 'none';
+      if (opt.camera) inp.setAttribute('capture', 'environment');
       inp.onchange = function () {
         done = true; var fs = Array.prototype.slice.call(inp.files || []); document.body.removeChild(inp);
         if (!fs.length) { res([]); return; }
         GC.busy(fs.length > 1 ? 'Adding ' + fs.length + ' photos…' : 'Adding photo…');
-        ingest(fs).then(function (refs) { GC.busy(null); res(refs); }, function (e) { GC.busy(null); GC.toast(e.message, 'err'); res([]); });
+        ingest(fs, { src: opt.camera ? 'cam' : 'lib' }).then(function (refs) { GC.busy(null); res(refs); }, function (e) { GC.busy(null); GC.toast(e.message, 'err'); res([]); });
       };
       document.body.appendChild(inp); inp.click();
       // Cancelling the picker fires no event; the promise simply stays pending (nothing to clean up).
@@ -260,7 +283,9 @@
       else if (l.kind === 'waypoints') {
         (l.waypoints || []).forEach(function (w) {
           add(w.photos);
-          if (w.insp) { Object.keys(w.insp.p || {}).forEach(function (k) { add(w.insp.p[k]); }); (w.insp.items || []).forEach(function (it) { add(it.ref); }); } // inspection answers' photos (js/inspect.js)
+          ['insp', 'pre', 'post'].forEach(function (s) { // inspection answers' photos (js/inspect.js); a dilapidation asset's pre-con and close-out (js/dilap.js)
+            var x = w[s]; if (x) { Object.keys(x.p || {}).forEach(function (k) { add(x.p[k]); }); (x.items || []).forEach(function (it) { add(it.ref); }); }
+          });
         });
         (l.forms || []).forEach(function (f) { (f.items || []).forEach(function (it) { add(it.ref); }); }); // forms' reference photos
       }
@@ -270,5 +295,5 @@
     return ids;
   }
 
-  GC.photos = { pick: pick, ingest: ingest, strip: strip, view: view, url: url, thumb: thumb, blob: blob, file: file, refsIn: refsIn, exif: exif, fileName: fileName, exportBlob: exportBlob };
+  GC.photos = { pick: pick, ingest: ingest, sha256: sha256, verify: verify, strip: strip, view: view, url: url, thumb: thumb, blob: blob, file: file, refsIn: refsIn, exif: exif, fileName: fileName, exportBlob: exportBlob };
 })(window);

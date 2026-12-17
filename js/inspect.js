@@ -345,8 +345,11 @@
     else h = '<span class="in-never">Never fails: the answer is recorded only.</span>';
     return '<div class="in-rule' + (it.t === 'choice' || it.t === 'multi' ? ' list' : '') + '"><b class="in-rule-t">Fail criteria</b>' + h + '</div>';
   }
-  function edit(f0, back) {
-    var f = f0 ? JSON.parse(JSON.stringify(f0)) : { id: uid(), name: '', desc: '', v: 0, items: [] }, dirty = false;
+  /** opt (another module's forms, e.g. js/dilap.js): { store: { forms(), save(list) }, meta: { html(f), read(el, f) → error text or '' }, blank: {fields of a new form} }. */
+  function edit(f0, back, opt) {
+    opt = opt || {};
+    var st = opt.store || { forms: forms, save: saveForms };
+    var f = f0 ? JSON.parse(JSON.stringify(f0)) : Object.assign({ id: uid(), name: '', desc: '', v: 0, items: [] }, opt.blank ? JSON.parse(JSON.stringify(opt.blank)) : {}), dirty = false;
     f.items.forEach(function (it) { if (it.t === 'yn' && it.noOk) { if (!it.fail) it.fail = 'none'; delete it.noOk; } });
     var row = function (it, k) {
       var opts = it.t === 'choice' || it.t === 'multi', ph = takesPhotos(it.t) && it.t !== 'photo';
@@ -365,7 +368,7 @@
     };
     GC.modal('<div class="in in-edit"><h2>' + (f0 ? 'Edit form' : 'New form') + '</h2>' +
       '<label class="field">Form name<input type="text" id="fe-name" value="' + esc(f.name) + '" placeholder="e.g. Daily site inspection"></label>' +
-      '<label class="field">Description<input type="text" id="fe-desc" value="' + esc(f.desc || '') + '" placeholder="When and how to use it (optional)"></label>' +
+      '<label class="field">Description<input type="text" id="fe-desc" value="' + esc(f.desc || '') + '" placeholder="When and how to use it (optional)"></label>' + (opt.meta ? opt.meta.html(f) : '') +
       '<div class="in-items"></div><div class="in-add"><select id="fe-type">' + ORDER.map(function (t) { return '<option value="' + t + '">' + esc(TYPES[t]) + '</option>'; }).join('') + '</select><button class="btn" data-a="add">+ Add question</button><button class="btn" data-a="sec">+ Section heading</button></div>' +
       '<p class="hint" id="fe-err"></p><div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn" data-a="try">Preview</button><button class="btn primary" data-a="ok">Save form</button></div></div>', function (el, close) {
       var q = function (s) { return el.querySelector(s); }, box = q('.in-items');
@@ -415,19 +418,20 @@
       q('[data-a=sec]').onclick = function () { add('head'); };
       var check = function () {
         read();
-        var err = !f.name ? 'Give the form a name.' : !asks(f.items).length ? 'Add at least one question.' : f.items.some(function (it) { return !it.q; }) ? 'Every question and heading needs its text.' :
+        var err = opt.meta ? opt.meta.read(el, f) || '' : '';
+        err = err ? err : !f.name ? 'Give the form a name.' : !asks(f.items).length ? 'Add at least one question.' : f.items.some(function (it) { return !it.q; }) ? 'Every question and heading needs its text.' :
           f.items.some(function (it) { return (it.t === 'choice' || it.t === 'multi') && !(it.opts || []).length; }) ? 'Give every list its options.' :
           f.items.some(function (it) { return it.t === 'num' && it.min != null && it.max != null && +it.min > +it.max; }) ? 'A number’s lower fail limit is above its upper one.' : '';
         q('#fe-err').textContent = err; return !err;
       };
       q('[data-a=no]').onclick = function () { if (!dirty || window.confirm('Leave without saving the form?')) { close(); if (back) back(); } };
-      q('[data-a=try]').onclick = function () { if (!check()) return; var copy = JSON.parse(JSON.stringify(f)); fill({ preview: copy, back: function () { edit(copy, back); } }); };
+      q('[data-a=try]').onclick = function () { if (!check()) return; var copy = JSON.parse(JSON.stringify(f)); fill({ preview: copy, back: function () { edit(copy, back, opt); } }); };
       q('[data-a=ok]').onclick = function () {
         if (!check()) return;
         f.v = (f.v || 0) + 1; f.ed = { t: Date.now(), by: me() };
-        var list = forms().filter(function (x) { return x.id !== f.id; }), at = forms().map(function (x) { return x.id; }).indexOf(f.id);
+        var list = st.forms().filter(function (x) { return x.id !== f.id; }), at = st.forms().map(function (x) { return x.id; }).indexOf(f.id);
         if (at >= 0) list.splice(at, 0, f); else list.push(f);
-        saveForms(list); close(); GC.toast('Saved “' + f.name + '”' + (f.v > 1 ? ' (version ' + f.v + '): new inspections use it; earlier ones keep the version they were filled in on.' : '.'), 'ok', 6000);
+        st.save(list); close(); GC.toast('Saved “' + f.name + '”' + (f.v > 1 ? ' (version ' + f.v + '): new inspections use it; earlier ones keep the version they were filled in on.' : '.'), 'ok', 6000);
         if (back) back();
       };
       paint();
@@ -456,15 +460,19 @@
   }
 
   // ---------- filling in ----------
-  /** o: { form } new (o.at / o.l + o.w for the place), { l, w } an existing inspection, { preview: form }. */
+  /** o: { form } new (o.at / o.l + o.w for the place), { l, w } an existing inspection, { preview: form }.
+      Another module's inspection on its own item (js/dilap.js): o.slot names the item's key that holds it (default
+      'insp'), o.formById finds its forms, o.ro opens it read-only, o.camera takes photos straight from the camera,
+      o.onSave(w, x, done) runs after each save; o.l and o.w are then always given. */
   function fill(o) {
-    var w0 = o.w && o.w.insp ? o.w : null, f = o.form || o.preview;
-    var x = w0 ? JSON.parse(JSON.stringify(w0.insp)) : { f: f.id, fn: f.name, v: f.v || 1, items: JSON.parse(JSON.stringify(f.items)), a: {}, c: {}, p: {}, st: 'draft', by: me(), t0: Date.now() };
+    var key = o.slot || 'insp', fById = o.formById || formById;
+    var w0 = o.w && o.w[key] ? o.w : null, f = o.form || o.preview;
+    var x = w0 ? JSON.parse(JSON.stringify(w0[key])) : { f: f.id, fn: f.name, v: f.v || 1, items: JSON.parse(JSON.stringify(f.items)), a: {}, c: {}, p: {}, st: 'draft', by: me(), t0: Date.now() };
     x.a = x.a || {}; x.c = x.c || {}; x.p = x.p || {};
     var orig = JSON.parse(JSON.stringify(x)); // as opened: what this session changes is told apart on saving
-    var ro = !!(o.l && o.l.locked), pads = {}, timer = null, saved = false;
+    var ro = !!(o.l && o.l.locked) || !!o.ro, pads = {}, timer = null, saved = false;
     var here = function () { var w = o.w; if (w && w.lat != null) return { lat: w.lat, lon: w.lon }; var p = where(o); return { lat: p.lat, lon: p.lon }; };
-    var newer = w0 && formById(x.f) && (formById(x.f).v || 1) > (x.v || 1);
+    var newer = w0 && fById(x.f) && (fById(x.f).v || 1) > (x.v || 1);
     var qHtml = function (it) {
       if (it.t === 'head') return '<h3 class="in-sec">' + esc(it.q) + '</h3>';
       var v = x.a[it.id], req = it.req ? '<i class="in-req" title="Required">*</i>' : '', id = esc(it.id), h = '';
@@ -489,7 +497,7 @@
           '<div class="in-phs in-ans"></div><div class="in-qb">' + (cmt ? '<button type="button" class="link" data-cmt>' + (x.c[it.id] ? '' : '+ Comment') + '</button>' : '') + '<button type="button" class="link" data-ph>+ Photo</button></div>' : '') + '</div>';
     };
     var head = o.preview ? '<p class="sub">Preview: nothing is saved.</p>' :
-      '<label class="field">Name<input type="text" id="if-name" value="' + esc(o.w ? o.w.name || '' : '') + '" placeholder="' + esc(f ? f.name : x.fn) + ' (automatic)"></label><div class="cam-loc" id="if-loc"></div>';
+      (key === 'insp' ? '<label class="field">Name<input type="text" id="if-name" value="' + esc(o.w ? o.w.name || '' : '') + '" placeholder="' + esc(f ? f.name : x.fn) + ' (automatic)"></label>' : o.label ? '<p class="sub">' + esc(o.label) + '</p>' : '') + '<div class="cam-loc" id="if-loc"></div>';
     GC.modal('<div class="in in-fill"><h2>' + esc(x.fn) + '</h2>' + head + (newer ? '<p class="hint">This form has changed since this inspection was started; it stays on the version it was started on.</p>' : '') +
       (w0 && x.st === 'done' ? '<p class="hint">Completed by ' + esc(x.by) + ' · ' + GC.fmtTime(x.t1) + (x.ed ? ' · changed by ' + esc(x.ed.by) + ' ' + GC.fmtTime(x.ed.t) : '') + '</p>' : '') +
       '<div class="in-prog"></div><div class="in-qs">' + x.items.map(qHtml).join('') + '</div><p class="hint" id="if-err"></p>' +
@@ -525,7 +533,7 @@
           [].forEach.call(phs.querySelectorAll('.in-ph'), function (b) { var r = refs[+b.getAttribute('data-i')]; GC.photos.thumb(r.id, 200).then(function (u) { if (u) b.firstChild.src = u; }); b.onclick = function () { GC.photos.view(refs, +b.getAttribute('data-i'), ro ? null : function (left) { if (left.length) x.p[it.id] = left; else delete x.p[it.id]; paintPh(); prog(); }, { name: it.q }); }; });
         };
         paintPh();
-        var pb = d.querySelector('[data-ph]'); if (pb) { pb.hidden = ro; pb.onclick = function () { GC.photos.pick().then(function (more) { if (more.length) { x.p[it.id] = (x.p[it.id] || []).concat(more); paintPh(); prog(); } }); }; }
+        var pb = d.querySelector('[data-ph]'); if (pb) { pb.hidden = ro; pb.onclick = function () { GC.photos.pick(o.camera ? { camera: true } : null).then(function (more) { if (more.length) { x.p[it.id] = (x.p[it.id] || []).concat(more); paintPh(); prog(); } }); }; }
         if (it.t === 'sig' && !ro) {
           var sb = d.querySelector('.in-sig'), mk = function () { sb.innerHTML = '<span class="pm-sighint">Sign here with a finger or the Pencil</span>'; sb.classList.remove('has', 'inked'); pads[it.id] = GC.permits.sigPad(sb); };
           if (!x.a[it.id]) mk(); else sb.querySelector('[data-resign]').onclick = function () { delete x.a[it.id]; mk(); prog(); };
@@ -584,11 +592,11 @@
         var nm = q('#if-name') ? q('#if-name').value.trim() : '';
         if (l && !GC.layerById(l.id)) l = null; // its layer was removed meanwhile
         if (w) { // the pin as it is now: a sync may have brought a new copy of it while this was open
-          l = l || layer(true);
+          l = l || (o.mkLayer ? o.mkLayer() : layer(true));
           var cur = (l.waypoints || []).filter(function (y) { return y.time === w.time; })[0];
           if (!cur) { cur = w; l.waypoints = (l.waypoints || []).concat([w]); } // deleted elsewhere meanwhile: kept, with this work
           w = cur;
-          if (w.insp) x = combine(w.insp, x); // another device's changes to it meanwhile stay
+          if (w[key]) x = combine(w[key], x); // another device's changes to it meanwhile stay
         }
         if (!w) {
           l = layer(true); ensureCat(l);
@@ -597,12 +605,13 @@
           if (o.feat) w.feat = o.feat;
           l.waypoints.push(w);
           if (p.src === 'centre' && !o.feat) GC.toast('No GPS fix yet, so the inspection is at the map centre. Tap it › More › Move pin to put it in the right spot.', 'warn', 8000);
-        } else { ensureCat(l); if (nm && nm !== w.name) { w.name = nm; GC.camera.touch(w, ['name']); } if (w.cat == null) w.cat = CAT.id; }
-        w.insp = x; saved = true; orig = JSON.parse(JSON.stringify(x));
+        } else { if (key === 'insp') ensureCat(l); if (nm && nm !== w.name) { w.name = nm; GC.camera.touch(w, ['name']); } if (key === 'insp' && w.cat == null) w.cat = CAT.id; }
+        w[key] = x; saved = true; orig = JSON.parse(JSON.stringify(x));
         if (!l.visible) l.visible = true;
         GC.renderLayer(l); GC.applyLayerState(); GC.markDirty(l.id, true); GC.refreshLayers(true); GC.saveNow && GC.saveNow();
-        GC.toast(done ? '“' + w.name + '” complete' + (x.fails ? ': ' + x.fails + ' failed item' + (x.fails === 1 ? '' : 's') + ' flagged.' : ', no failed items.') : 'Draft saved: open it from Inspections or its pin to carry on.', done && x.fails ? 'warn' : 'ok', 6000);
+        GC.toast(done ? '“' + (o.label || w.name) + '” complete' + (x.fails ? ': ' + x.fails + ' failed item' + (x.fails === 1 ? '' : 's') + ' flagged.' : ', no failed items.') : key === 'insp' ? 'Draft saved: open it from Inspections or its pin to carry on.' : 'Draft saved: open it again from “' + (w.name || 'the asset') + '” to carry on.', done && x.fails ? 'warn' : 'ok', 6000);
         o.l = l; o.w = w;
+        if (o.onSave) o.onSave(w, x, done);
         return true;
       };
       q('[data-a=no]').onclick = function () { close(); if (o.back) o.back(); };
@@ -840,7 +849,7 @@
   // ---------- wiring ----------
   var btn = GC.$('btn-insp'); if (btn) btn.onclick = function () { open(); };
   apply();
-  GC.insp = { combine: combine, open: open, start: start, fill: fill, on: on, apply: apply, cardBlock: cardBlock, moreItems: moreItems, csv: csv, featBlock: featBlock, featMore: featMore, linked: linked, placeOn: placeOn, all: all, forms: forms, saveForms: saveForms,
+  GC.insp = { combine: combine, edit: edit, open: open, start: start, fill: fill, on: on, apply: apply, cardBlock: cardBlock, moreItems: moreItems, csv: csv, featBlock: featBlock, featMore: featMore, linked: linked, placeOn: placeOn, all: all, forms: forms, saveForms: saveForms,
     status: status, CAT: CAT, sketchEdit: sketchEdit, sketchCanvas: sketchCanvas, lib: { failed: failed, tally: tally, answered: answered, answerText: answerText, status: status, asks: asks, ruleText: ruleText, optLabel: optLabel,
       sketchCanvas: sketchCanvas, day: day, me: me, takesPhotos: takesPhotos, RED: RED, GREEN: GREEN, AMBER: AMBER },
     _test: { ruleText: ruleText, failed: failed, tally: tally, answerText: answerText, examples: examples, needsPhoto: needsPhoto } };

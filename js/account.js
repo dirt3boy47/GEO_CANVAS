@@ -108,7 +108,7 @@
   }
   function render(me) {
     var c = cfg(), cur = c.team && c.team.id;
-    GC.modal('<h2>' + esc(me.user.name) + '</h2><p class="sub">' + esc(me.user.email) + ' · <span id="tm-status" class="tm-status"></span></p>' +
+    GC.modal('<h2>' + esc(me.user.name) + '</h2><p class="sub">' + esc(me.user.email) + ' · <span id="tm-status" class="tm-status"></span></p><p class="up-check" id="tm-up"></p>' +
       '<div class="pop-title small">Your teams</div><div class="list ac-teams">' +
       (me.teams.length ? me.teams.map(function (t) {
         return '<div class="item' + (t.id === cur ? ' current' : '') + '" data-t="' + esc(t.id) + '"><div class="grow"><b>' + esc(t.name) + '</b><small>' + ROLE[t.role] + (t.id === cur ? ' · the team you are working in' : '') + '</small></div>' +

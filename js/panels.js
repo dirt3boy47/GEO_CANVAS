@@ -259,6 +259,7 @@
       if (hit) {
         if (hit.feature) GC.inspectFeature(l, hit.feature, e.latlng);
         else if (hit._gcTrack) GC.inspectTrack(l, hit._gcTrack, e.latlng);
+        else if (hit._gcWp && l.dilap && GC.dilap) GC.dilap.inspect(l, hit._gcWp);
         else if (hit._gcWp) GC.inspectWaypoint(l, hit._gcWp);
         else if (hit._gcPermit && GC.permits) GC.permits.inspect(l, hit._gcPermit, e.latlng);
         else continue;
@@ -1012,6 +1013,8 @@
       '<p class="hint" style="margin:-4px 0 8px">Keeps big projects smooth: zoomed out, map pins show as dots and CAD hatching and text are hidden, and fewer background map images are kept in memory. ' + '<b id="st-lite-now">' + (GC.lite() ? 'On for this device now.' : 'Off for this device now.') + '</b></p>' +
       '<label class="opt"><input type="checkbox" id="st-insp"' + (s.insp ? ' checked' : '') + '> <b>Inspections</b></label>' +
       '<p class="hint" style="margin:-4px 0 8px">Adds Inspections to the top bar (phone: More): fill in checklists and forms at a place (each is an action on the map, with its photos and signatures, and a PDF), and build your own forms. Forms sync with the team.</p>' +
+      '<label class="opt"><input type="checkbox" id="st-dilap"' + (s.dilap ? ' checked' : '') + '> <b>Dilapidation</b></label>' +
+      '<p class="hint" style="margin:-4px 0 8px">Adds Dilapidation to the top bar (phone: More): the lots the corridor crosses, every asset on them with its pre-construction form and photos, the asset database, and an Excel workbook. It syncs with the team.</p>' +
       '<label class="opt"><input type="checkbox" id="st-adv"' + (s.advanced ? ' checked' : '') + '> <b>Advanced mode</b></label>' +
       '<p class="hint" style="margin:-4px 0 8px">Adds the engineering tools: terrain and ground levels (RL on every card, Terrain from QLD LiDAR), long sections and cross-sections (design levels, pipes and 3D IFC models cut through), and running permits (raise, approve, issue, the register). Off keeps GeoCanvas simple; files of every kind still import, and crew can still open a permit on the map and sign on. This device only.</p>' +
       '<label class="field" style="margin:8px 0">Coordinate format<select id="st-fmt"><option value="dd">Decimal degrees</option><option value="dms">Degrees minutes seconds</option><option value="mga">MGA2020 grid (easting/northing)</option></select></label>' +
@@ -1037,6 +1040,10 @@
       q('#st-insp').onchange = function () {
         s.insp = q('#st-insp').checked; GC.saveSettings(); if (GC.insp) GC.insp.apply();
         GC.toast(s.insp ? 'Inspections is on: Inspections in the top bar' + (document.body.classList.contains('phone') ? ' (More › Inspections)' : '') + ', and Fill in a form… on every action’s card.' : 'Inspections is off. Inspections already done still open from their pins.', null, 6000);
+      };
+      q('#st-dilap').onchange = function () {
+        s.dilap = q('#st-dilap').checked; GC.saveSettings(); if (GC.dilap) GC.dilap.apply();
+        GC.toast(s.dilap ? 'Dilapidation is on: Dilapidation in the top bar' + (document.body.classList.contains('phone') ? ' (More › Dilapidation)' : '') + '.' : 'Dilapidation is off. Its layer and records stay in the project.', null, 6000);
       };
       q('#st-adv').onchange = function () {
         s.advanced = q('#st-adv').checked; GC.saveSettings(); GC.applyAdvanced();
