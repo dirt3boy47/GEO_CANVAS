@@ -159,6 +159,7 @@
           .concat(x.ed ? [['Last changed', x.ed.by + ' · ' + stamp(x.ed.t)]] : [])
           .concat(w.feat ? [['Attached to', w.feat.n + ' (' + w.feat.ln + ')' + (w.feat.ch != null ? ' · ' + GC.fmtDist(w.feat.ch) + ' along it' : '')]] : [])
           .concat(GC.project && GC.project.name ? [['Project', GC.project.name]] : [])
+          .concat(GC.lots && GC.lots.of(w) ? [['Lot', GC.lots.label(GC.lots.of(w))]] : [])
           .concat([['Latitude, longitude', w.lat.toFixed(6) + ', ' + w.lon.toFixed(6)], ['MGA2020 zone ' + z, 'E ' + mga[0].toFixed(1) + '   N ' + mga[1].toFixed(1)]])
           .concat(w.acc != null ? [['GPS accuracy', '±' + Math.round(w.acc) + ' m']] : []);
         var loc = A.loc[i], mw = loc ? 200 : 0, mh = loc ? mw * loc.h / loc.w : 0, gx = M + 14, colW = (cw - 28 - (mw ? mw + 16 : 0) - 14) / 2;
@@ -455,11 +456,11 @@
     var sum = { name: sheetName('Summary', used), first: true, freeze: 2, pre: [{ ht: 24, cells: [{ v: (opt.title || (GC.project && GC.project.name) || 'Inspections') + ' — inspections', s: ST.title }] },
       { cells: [{ v: rows.length + ' inspection' + (rows.length === 1 ? '' : 's') + ' · made ' + stamp(made) + ' by ' + lib.me() + (opt.filter ? ' · ' + opt.filter : '') + ' · colours follow each question’s fail criteria', s: ST.note }] }, { cells: [] }],
       cols: [{ h: '#', w: 5 }, { h: 'Inspection', w: 30 }, { h: 'Form', w: 26 }, { h: 'Attached to', w: 28 }, { h: 'Along it (m)', w: 10 }, { h: 'Version', w: 8 }, { h: 'Status', w: 11 }, { h: 'Result', w: 13 }, { h: 'Failed items', w: 9 }, { h: 'Inspector', w: 18 },
-        { h: 'Started', w: 17 }, { h: 'Completed', w: 17 }, { h: 'Latitude', w: 12 }, { h: 'Longitude', w: 12 }, { h: 'MGA zone', w: 9 }, { h: 'Easting', w: 12 }, { h: 'Northing', w: 12 }, { h: 'Note', w: 40 }],
+        { h: 'Started', w: 17 }, { h: 'Completed', w: 17 }, { h: 'Latitude', w: 12 }, { h: 'Longitude', w: 12 }, { h: 'MGA zone', w: 9 }, { h: 'Easting', w: 12 }, { h: 'Northing', w: 12 }, { h: 'Note', w: 40 }].concat(GC.lots && GC.lots.has() ? [{ h: 'Lot', w: 12 }] : []),
       rows: rows.map(function (r, i) {
         var x = r.w.insp, z = Geo.utmZone(r.w.lon), m = Geo.fromWGS84(7800 + z, [r.w.lon, r.w.lat]);
         return [n(i + 1), t(r.w.name || x.fn, ST.bold), t(x.fn), t(attached(r.w)), n(r.w.feat && r.w.feat.ch != null ? r.w.feat.ch : ''), n(x.v || 1), t(x.st === 'done' ? 'Complete' : 'Draft'), t(resultOf(x)), n(lib.tally(x).fails), t(x.by || ''),
-          n(serial(x.t0), ST.dt), x.t1 ? n(serial(x.t1), ST.dt) : t(''), n(+r.w.lat.toFixed(7)), n(+r.w.lon.toFixed(7)), n(z), n(+m[0].toFixed(2)), n(+m[1].toFixed(2)), t(r.w.note || '')];
+          n(serial(x.t0), ST.dt), x.t1 ? n(serial(x.t1), ST.dt) : t(''), n(+r.w.lat.toFixed(7)), n(+r.w.lon.toFixed(7)), n(z), n(+m[0].toFixed(2)), n(+m[1].toFixed(2)), t(r.w.note || '')].concat(GC.lots && GC.lots.has() ? [t(GC.lots.of(r.w))] : []);
       }) };
     sum.cf = statusCf(6, 7, 8);
     sheets.push(sum);

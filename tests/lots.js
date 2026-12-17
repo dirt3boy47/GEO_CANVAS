@@ -191,6 +191,62 @@ function rows(rev) {
   ok(['Lot ID', 'Lot Description', 'Overall Construct order', 'Road Crossings', 'Air Valves', 'Lot status', 'Summary of acceptance test results', 'Conformance report / ITP ref', 'TST-OC01', 'Conforming', 'ITP-PL-001 rev 2', 'CCTV passed', 'Not in the latest register'].every(s => xl.s1.indexOf(s) >= 0), 'the Lot Register sheet has the register’s columns and the team’s status, results and ITP refs');
   ok(xl.s1.indexOf('<v>' + XS('2027-02-22') + '</v>') >= 0, 'baseline dates are real Excel dates');
 
+  // ----- every record's lot: actions and inspections by where they are (or the lot chosen on their card), permits by their area -----
+  await A.evaluate(() => GC.closeModal());
+  await A.evaluate(([LAT, a, b2]) => {
+    const l = GC.camera.layer(true), t = Date.now(), P = (o, k) => Object.assign({ time: t + k, taken: t + k, cat: 'gen', imp: 1, note: '' }, o);
+    l.waypoints.push(P({ name: 'Fence damage', lat: LAT, lon: a }, 1), P({ name: 'Bore pit', lat: LAT, lon: b2 }, 2), P({ name: 'Stockpile', lat: LAT + 0.003, lon: a }, 3), P({ name: 'Moved spoil', lat: LAT, lon: a, lot: 'TST-OC02' }, 4),
+      P({ name: 'Trench check', lat: LAT + 0.0001, lon: a, cat: 'insp', insp: { f: 'tf', fn: 'Trench check', v: 1, st: 'done', items: [], a: {}, c: {}, p: {}, by: 'PC', t0: t, t1: t } }, 5));
+    GC.markDirty(l.id); GC.renderLayer(l);
+  }, [LAT, lonAt(100), lonAt(430)]);
+  const lotsOfActs = await A.evaluate(() => GC.camera.layer(false).waypoints.map(w => w.name + '=' + GC.lots.of(w)).join(' '));
+  ok(lotsOfActs === 'Fence damage=TST-OC01 Bore pit=TST-TL01 Stockpile= Moved spoil=TST-OC02 Trench check=TST-OC01', 'each action’s lot: the corridor it is in, none 330 m away, or the lot chosen for it (' + lotsOfActs + ')');
+  await A.evaluate(() => { GC.register.filter({ lot: 'TST-OC01', q: '', cat: '', min: 0, chk: 'all' }); GC.register.open(); });
+  await A.waitForSelector('#modal #rg-lot');
+  const rgRows = async () => A.$$eval('#modal #rg-body .rg-row', r => r.map(x => x.querySelector('.rg-name b').textContent));
+  ok((await rgRows()).sort().join() === 'Fence damage,Trench check' && /TST-OC01/.test(await A.textContent('#modal #rg-body .rg-lot')), 'Actions register › lot TST-OC01: its two actions, each tagged with the lot (' + (await rgRows()) + ')');
+  await A.selectOption('#modal #rg-lot', '-');
+  ok((await rgRows()).join() === 'Stockpile', 'No lot: the stockpile 330 m off the corridor');
+  const rcsv = await A.evaluate(() => { GC.register.filter({ lot: '' }); return GC.register.csv(); });
+  ok(/,Lot,Lot description\r\n/.test(rcsv) && /Fence damage,.*,TST-OC01,East end to the creek bore\r\n/.test(rcsv) && /Stockpile,.*Photo points,,\r\n/.test(rcsv), 'the register CSV has the lot and its description');
+  await A.evaluate(() => GC.closeModal());
+  // the lot picker on an action's card; synced to the other device and set back to automatic there
+  await A.evaluate(() => { const l = GC.camera.layer(false); GC.inspectWaypoint(l, l.waypoints.find(w => w.name === 'Stockpile')); });
+  await A.waitForSelector('.cam-card select[data-k=lot]');
+  ok(/Automatic: no lot here/.test(await A.textContent('.cam-card select[data-k=lot] option[value=""]')), 'the card’s Lot: Automatic, saying what is here');
+  await A.selectOption('.cam-card select[data-k=lot]', 'TST-OC02');
+  ok(await A.evaluate(() => { const w = GC.camera.layer(false).waypoints.find(w => w.name === 'Stockpile'); return w.lot === 'TST-OC02' && w.ft && w.ft.lot > 0 && GC.lots.of(w) === 'TST-OC02'; }), 'choosing a lot keeps it on the action, stamped for the merge');
+  await both(A, B);
+  ok(await B.evaluate(() => GC.lots.of(GC.camera.layer(false).waypoints.find(w => w.name === 'Stockpile'))) === 'TST-OC02', 'iPad: the stockpile is in TST-OC02');
+  await B.evaluate(() => { const l = GC.camera.layer(false); GC.inspectWaypoint(l, l.waypoints.find(w => w.name === 'Stockpile')); });
+  await B.waitForSelector('.cam-card select[data-k=lot]'); await B.selectOption('.cam-card select[data-k=lot]', '');
+  await both(A, B);
+  ok(await A.evaluate(() => { const w = GC.camera.layer(false).waypoints.find(w => w.name === 'Stockpile'); return !('lot' in w) && GC.lots.of(w) === ''; }), 'set back to Automatic on the iPad: the PC follows');
+  // inspections
+  await A.evaluate(() => { if (GC.closeInspector) GC.closeInspector(); GC.insp.filter({ lot: 'TST-OC01', q: '', f: '', s: '', p: '', d0: '', d1: '' }); GC.insp.open('insp'); });
+  await A.waitForSelector('#modal #in-lot');
+  ok((await A.$$('#modal .in-row')).length === 1 && /TST-OC01/.test(await A.textContent('#modal .in-row .rg-lot')), 'Inspections › lot TST-OC01: the trench check, tagged');
+  await A.evaluate(() => GC.closeModal());
+  // a permit across three lots
+  await A.evaluate(([ring]) => {
+    const t = Date.now(), p = { id: 'pm1', no: 'PTE-0001', type: 'dig', title: 'Tie-in trench', area: { type: 'Polygon', coordinates: [ring] }, from: t, to: t + 7 * 864e5, edited: t, f: {}, log: [{ id: 'e1', t: t, act: 'raise', by: 'PC', uid: 'pc' }] };
+    GC.insertLayer({ id: 'pms', name: 'Permits', kind: 'permits', visible: true, opacity: 1, locked: false, created: t, permits: [p] }, true); GC.markDirty('pms');
+  }, [corridor(380, 500, 10)]);
+  ok(await A.evaluate(() => GC.permits.lotsOf(GC.permits.list()[0].p).join()) === 'TST-OC01,TST-OC02,TST-TL01', 'a permit’s lots: those its area touches, most of it first');
+  await A.evaluate(() => { GC.permits.filter({ lot: 'TST-TL01', f: 'all', type: '', q: '' }); GC.permits.open(); });
+  await A.waitForSelector('#modal #pr-lot');
+  ok((await A.$$('#modal .pm-row')).length === 1 && /TST-OC01, TST-OC02, TST-TL01/.test(await A.textContent('#modal .pm-row')), 'Permits › lot TST-TL01: the permit, with its lots');
+  await A.click('#modal .pm-row'); await A.waitForSelector('#modal .pm-rows');
+  ok(/Lots\s*TST-OC01, TST-OC02, TST-TL01/.test(await A.textContent('#modal .pm-rows')), 'the permit’s details list its lots');
+  await A.evaluate(() => GC.closeModal());
+  // the lot screen: what is in the lot, each opening its register filtered to it
+  await A.evaluate(() => GC.lots.lotScreen(GC.lots.get('TST-OC01'))); await A.waitForSelector('#modal .lt-in');
+  const inl = (await A.textContent('#modal .lt-in')).replace(/\s+/g, ' ');
+  ok(/1 action/.test(inl) && /1 inspection/.test(inl) && /1 permit/.test(inl), 'the lot screen: In this lot, 1 action, 1 inspection and 1 permit (' + inl + ')');
+  await A.click('#modal .lt-in [data-in=actions]'); await A.waitForSelector('#modal #rg-lot');
+  ok(await A.$eval('#modal #rg-lot', s => s.value) === 'TST-OC01' && (await rgRows()).sort().join() === 'Fence damage,Trench check', 'tapping it opens the Actions register filtered to the lot');
+  await A.evaluate(() => { GC.register.filter({ lot: '' }); GC.closeModal(); });
+
   // ----- the layer is a register, not photo points -----
   ok(await A.evaluate(() => GC.kindLabel(GC.lots.layer(false)) === 'Lot register'), 'the layer reads as the Lot register in Layers');
 

@@ -6,7 +6,7 @@
 (function (global) {
   'use strict';
   var GC = global.GC, map = GC.map, $ = GC.$, esc = GC.esc;
-  var st = { q: '', cat: '', min: 0, chk: 'all', sort: 'taken', dir: -1, sel: {} };
+  var st = { q: '', cat: '', min: 0, chk: 'all', lot: '', sort: 'taken', dir: -1, sel: {} };
   function rowKey(x) { return x.l.id + ':' + (x.w.time != null ? x.w.time : x.w.name); }
 
   /** Every photo point in the project: [{l, w}]. */
@@ -20,6 +20,8 @@
     return out;
   }
   function short(t) { var d = new Date(t); return d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: '2-digit' }) + ', ' + d.toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' }); }
+  /** The construction lot of an action ('' when none, or no lot register: js/lots.js). */
+  function lotOf(x) { return GC.lots ? GC.lots.of(x.w) : ''; }
   function catName(x) { var c = GC.camera.catOf(x.l, x.w); return c ? c.name : ''; }
   function filtered(noFilter) {
     var q = st.q.toLowerCase().trim(), cam = GC.camera;
@@ -30,7 +32,8 @@
       if ((w.imp | 0) < st.min) return false;
       if (st.chk === 'todo' && w.chk) return false;
       if (st.chk === 'done' && !w.chk) return false;
-      if (q && (w.name + ' ' + cam.kindOf(w).k + ' ' + (w.note || '') + ' ' + catName(x) + ' ' + cam.impOf(w).n + ' ' + (w.chk ? w.chk.by : '')).toLowerCase().indexOf(q) < 0) return false;
+      if (st.lot && !GC.lots.match(st.lot, lotOf(x))) return false;
+      if (q && (w.name + ' ' + cam.kindOf(w).k + ' ' + (w.note || '') + ' ' + catName(x) + ' ' + cam.impOf(w).n + ' ' + (w.chk ? w.chk.by : '') + ' ' + lotOf(x)).toLowerCase().indexOf(q) < 0) return false;
       return true;
     });
     var key = {
@@ -111,6 +114,7 @@
       '<div class="rg-tools"><input type="search" id="rg-q" placeholder="Search name, note, who checked…" value="' + esc(st.q) + '">' +
       '<div class="rg-strip"><select id="rg-cat">' + catOptions(st.cat, true) + '<option value="__cats">+ Add or edit categories…</option></select>' +
       '<select id="rg-min">' + IMP.map(function (m, i) { return '<option value="' + i + '"' + (i === st.min ? ' selected' : '') + '>' + (i === 0 ? 'All importance' : i === 4 ? 'Critical only' : m.n + ' and above') + '</option>'; }).join('') + '</select>' +
+      (GC.lots && GC.lots.has() ? GC.lots.filterHtml('rg-lot', st.lot, rows().map(lotOf)) : '') +
       '<div class="seg small" id="rg-chk"><button data-c="all">All</button><button data-c="todo">To check</button><button data-c="done">Checked</button></div></div>' +
       '<div class="rg-strip"><button class="btn primary" id="rg-new">+ New action</button><button class="btn" id="rg-pdf">PDF report</button><button class="btn" id="rg-pack" title="A PDF for a contractor (e.g. the arborist): register, location maps, addresses, map links">Work pack</button><button class="btn" id="rg-photos">Export photos</button><button class="btn" id="rg-csv">Export CSV</button><button class="btn" id="rg-kmz" title="The shown (or selected) actions for Google Earth">Export KMZ</button></div></div></div>' +
       '<div class="rg-table" role="table"><div class="rg-row rg-head" role="row">' + H.map(function (h) { return '<span role="columnheader"' + (h[0] ? ' data-s="' + h[0] + '"' : '') + '>' + h[1] + '</span>'; }).join('') + '</div><div id="rg-body"></div></div>' +
@@ -130,7 +134,7 @@
           // buttons, not hidden checkboxes: tapping a checkbox focuses it and iPhone Safari then scrolls the whole dialog to it
           '<button class="rg-sel" data-k="sel" aria-pressed="' + !!st.sel[rowKey(x)] + '" title="Select for a report or export" aria-label="Select ' + esc(w.name || 'action') + '"><i></i></button>' +
           '<button class="rg-ph" data-k="view" aria-label="Open the photo">' + (ph ? '<img data-ph="' + esc(ph.id) + '" alt="">' : w.sketch ? '<img class="rg-ink" src="' + cam.sketchThumb(w, 96) + '" alt="">' : '<span class="rg-glyph">' + cam.pinSvg(imp.c, cam.catOf(x.l, w)) + '</span>') + (w.photos && w.photos.length > 1 ? '<em>' + w.photos.length + '</em>' : '') + '</button>' +
-          '<span class="rg-name"><b>' + esc(w.name || 'Action') + '</b><small><span class="rg-kind">' + esc(kd.k) + '</span>' + esc((kd.size ? kd.size + ' · ' : '') + x.l.name) + '</small></span>' +
+          '<span class="rg-name"><b>' + esc(w.name || 'Action') + '</b><small><span class="rg-kind">' + esc(kd.k) + '</span>' + (lotOf(x) ? '<span class="rg-lot">' + esc(lotOf(x)) + '</span>' : '') + esc((kd.size ? kd.size + ' · ' : '') + x.l.name) + '</small></span>' +
           '<select data-k="cat"' + (ro ? ' disabled' : '') + '>' + cam.cats(x.l).map(function (c) { return '<option value="' + esc(c.id) + '"' + (c.id === (w.cat || 'gen') ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + (ro ? '' : '<option value="__new">+ New category…</option>') + '</select>' +
           '<select data-k="imp" class="rg-imp"' + (ro ? ' disabled' : '') + '>' + IMP.map(function (m, k) { return '<option value="' + k + '"' + (k === (w.imp | 0) ? ' selected' : '') + '>' + m.n + '</option>'; }).join('') + '</select>' +
           '<span class="rg-taken" title="When the photo was taken">' + esc(short(cam.taken(w))) + '</span>' +
@@ -203,6 +207,7 @@
       q('#rg-q').oninput = function () { st.q = q('#rg-q').value; paint(); };
       q('#rg-cat').onchange = function () { if (q('#rg-cat').value === '__cats') { q('#rg-cat').value = st.cat; manageCats(); return; } st.cat = q('#rg-cat').value; paint(); };
       q('#rg-min').onchange = function () { st.min = +q('#rg-min').value; paint(); };
+      if (q('#rg-lot')) q('#rg-lot').onchange = function () { st.lot = q('#rg-lot').value; paint(); };
       q('#rg-chk').onclick = function (e) { var b = e.target.closest('[data-c]'); if (!b) return; st.chk = b.getAttribute('data-c'); paint(); };
       q('#rg-all').onclick = function () { var on = q('#rg-all').getAttribute('aria-pressed') !== 'true'; list.forEach(function (x) { if (on) st.sel[rowKey(x)] = 1; else delete st.sel[rowKey(x)]; }); paint(); };
       q('#rg-selclear').onclick = function () { st.sel = {}; paint(); };
@@ -309,15 +314,16 @@
     var cam = GC.camera, iso = function (t) { var d = new Date(t), p = function (n) { return (n < 10 ? '0' : '') + n; }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); };
     var q = function (v) { v = v == null ? '' : String(v); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     var head = ['Name', 'Type', 'Size', 'Category', 'Importance', 'Checked', 'Checked by', 'Checked at', 'Taken', 'Latitude', 'Longitude', 'MGA2020', 'GPS accuracy (m)', 'Note', 'Photos', 'Photo files', 'Layer'];
+    var lots = GC.lots && GC.lots.has(); if (lots) head.push('Lot', 'Lot description');
     var lines = [head.join(',')].concat(list.map(function (x) {
       var w = x.w;
-      var kd = cam.kindOf(w);
+      var kd = cam.kindOf(w), lt = lots ? lotOf(x) : '', lw = lt ? GC.lots.get(lt) : null;
       return [w.name, kd.k, kd.size, catName(x), cam.impOf(w).n, w.chk ? 'Yes' : 'No', w.chk ? w.chk.by : '', w.chk ? iso(w.chk.t) : '', iso(cam.taken(w)),
-        w.lat.toFixed(7), w.lon.toFixed(7), Geo.fmt([w.lon, w.lat], 'mga'), w.acc != null ? Math.round(w.acc) : '', w.note || '', (w.photos || []).length, (names[w.time] || []).join('; '), x.l.name].map(q).join(',');
+        w.lat.toFixed(7), w.lon.toFixed(7), Geo.fmt([w.lon, w.lat], 'mga'), w.acc != null ? Math.round(w.acc) : '', w.note || '', (w.photos || []).length, (names[w.time] || []).join('; '), x.l.name].concat(lots ? [lt, lw ? lw.desc || '' : ''] : []).map(q).join(',');
     }));
     return '﻿' + lines.join('\r\n') + '\r\n';
   }
 
   if ($('btn-photos')) $('btn-photos').onclick = open;
-  GC.register = { open: open, manageCats: manageCats, addCat: addCat, newMenu: newMenu, exportPhotos: exportPhotos, photoFiles: photoFiles, rows: rows, csv: function () { return csv(filtered()); } };
+  GC.register = { filter: function (o) { Object.keys(o || {}).forEach(function (k) { st[k] = o[k]; }); }, open: open, manageCats: manageCats, addCat: addCat, newMenu: newMenu, exportPhotos: exportPhotos, photoFiles: photoFiles, rows: rows, csv: function () { return csv(filtered()); } };
 })(window);

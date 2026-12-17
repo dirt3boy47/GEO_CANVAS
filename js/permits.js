@@ -775,7 +775,8 @@
     return out.filter(function (a) { return !(a[0] === 'edit' || a[0] === 'cancel') || adminOk || mine(p); });
   }
   function rows(p) {
-    var T = TYPES[p.type] || TYPES.dig, r = [['Type', T.n], [p.type === 'nogo' ? 'In force' : 'Valid', span(p)], ['Area', fmtArea(areaM2(p))]];
+    var T = TYPES[p.type] || TYPES.dig, r = [['Type', T.n], [p.type === 'nogo' ? 'In force' : 'Valid', span(p)], ['Area', fmtArea(areaM2(p))]], lt = lotsOf(p);
+    if (lt.length) r.push([lt.length === 1 ? 'Lot' : 'Lots', lt.length === 1 ? GC.lots.label(lt[0]) : lt.join(', ')]);
     if (p.holder) r.push(['Holder', p.holder]); if (p.company) r.push(['Company / crew', p.company]);
     T.fields.forEach(function (f) { var v = p.f && p.f[f.k]; if (v == null || v === '' || (v.length === 0) || typeof v === 'object' && !Array.isArray(v)) return; r.push([f.n, Array.isArray(v) ? v.join(', ') : String(v)]); });
     if (T.pte && p.f) {
@@ -1128,7 +1129,9 @@
   };
 
   // ---------- the register ----------
-  var reg = { f: 'open', type: '', q: '' };
+  var reg = { f: 'open', type: '', q: '', lot: '' };
+  /** The construction lots a permit's area touches (js/lots.js; none without a lot register). */
+  function lotsOf(p) { return GC.lots && p.area ? GC.lots.idsIn(p.area) : []; }
   var FILTERS = [['open', 'Open'], ['raised', 'To approve'], ['active', 'Active'], ['alert', 'Needs attention'], ['all', 'All']];
   function matches(x, now) {
     var s = status(x.p, now), p = x.p;
@@ -1137,7 +1140,8 @@
     if (reg.f === 'raised' && s.stage !== 'raised') return false;
     if (reg.f === 'active' && !(s.stage === 'active' || s.k === 'nogo')) return false;
     if (reg.f === 'alert' && !alertOf(x.p, now)) return false;
-    if (reg.q) { var t = (p.no + ' ' + (p.title || '') + ' ' + (p.holder || '') + ' ' + (p.company || '') + ' ' + (p.scope || '')).toLowerCase(); if (t.indexOf(reg.q.toLowerCase()) < 0) return false; }
+    if (reg.lot && !(reg.lot === '-' ? !lotsOf(p).length : lotsOf(p).indexOf(reg.lot) >= 0)) return false;
+    if (reg.q) { var t = (p.no + ' ' + (p.title || '') + ' ' + (p.holder || '') + ' ' + (p.company || '') + ' ' + (p.scope || '') + ' ' + lotsOf(p).join(' ')).toLowerCase(); if (t.indexOf(reg.q.toLowerCase()) < 0) return false; }
     return true;
   }
   function open() {
@@ -1146,6 +1150,7 @@
     GC.modal('<div class="pm pm-reg"><div class="pm-regtop"><h2>Permits <small id="pr-count"></small></h2>' +
       '<div class="pm-tools"><input type="search" id="pr-q" placeholder="Search number, title, holder…" value="' + esc(reg.q) + '">' +
       '<select id="pr-type"><option value="">All types</option>' + ORDER.map(function (k) { return '<option value="' + k + '"' + (reg.type === k ? ' selected' : '') + '>' + esc(TYPES[k].n) + '</option>'; }).join('') + '</select>' +
+      (GC.lots && GC.lots.has() ? GC.lots.filterHtml('pr-lot', reg.lot, [].concat.apply([], all().map(function (x) { return lotsOf(x.p); }))) : '') +
       '<div class="seg small" id="pr-f">' + FILTERS.map(function (f) { return '<button data-f="' + f[0] + '"' + (reg.f === f[0] ? ' class="on"' : '') + '>' + f[1] + '</button>'; }).join('') + '</div></div></div>' +
       '<div class="pm-list" id="pr-list"></div>' +
       '<div class="actions"><button class="btn primary" data-a="new">+ New permit</button><button class="btn" data-a="csv">Register (CSV)</button><span class="spacer"></span><button class="btn" data-a="done">Done</button></div></div>',
@@ -1158,7 +1163,7 @@
         q('#pr-list').innerHTML = list.length ? list.map(function (x) {
           var p = x.p, s = status(p, now), al = alertOf(p, now);
           return '<button class="pm-row" data-id="' + esc(p.id) + '" style="--c:' + s.c + '"><span class="pm-badge">' + esc(s.n) + '</span><b>' + esc(p.no) + '</b><span class="pm-rt">' + esc(p.title || '') + '</span>' +
-            '<small>' + esc((TYPES[p.type] || TYPES.dig).s + ' · ' + span(p) + (p.holder ? ' · ' + p.holder : '')) + (al ? ' · <i>' + esc(al) + '</i>' : '') + '</small></button>';
+            '<small>' + (lotsOf(p).length ? '<span class="rg-lot">' + esc(lotsOf(p).join(', ')) + '</span>' : '') + esc((TYPES[p.type] || TYPES.dig).s + ' · ' + span(p) + (p.holder ? ' · ' + p.holder : '')) + (al ? ' · <i>' + esc(al) + '</i>' : '') + '</small></button>';
         }).join('') : '<div class="pm-empty"><b>' + (all().length ? 'Nothing matches' : 'No permits yet') + '</b><span>' + (all().length ? 'Try “All”.' : 'Tap “+ New permit”, choose the kind, then draw its area on the map.') + '</span></div>';
         [].forEach.call(q('#pr-list').querySelectorAll('[data-id]'), function (b) { b.onclick = function () { sheet(b.getAttribute('data-id')); }; });
       };
@@ -1172,6 +1177,7 @@
       }
       q('#pr-q').oninput = function () { reg.q = q('#pr-q').value.trim(); paint(); };
       q('#pr-type').onchange = function () { reg.type = q('#pr-type').value; paint(); };
+      if (q('#pr-lot')) q('#pr-lot').onchange = function () { reg.lot = q('#pr-lot').value; paint(); };
       q('#pr-f').onclick = function (e) { var b = e.target.closest('[data-f]'); if (!b) return; reg.f = b.getAttribute('data-f'); [].forEach.call(this.children, function (c) { c.classList.toggle('on', c === b); }); paint(); };
       q('[data-a=new]').onclick = function () { close(); create(); };
       q('[data-a=csv]').onclick = function () { csv(); };
@@ -1182,11 +1188,12 @@
     var cell = function (v) { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     var iso = function (t) { return t ? toInput(t).replace('T', ' ') : ''; };
     var head = ['Number', 'Type', 'Title', 'Status', 'From', 'To', 'Holder', 'Company', 'Area m2', 'Centre lat', 'Centre lon', 'Raised by', 'Raised', 'Approved by', 'Approved', 'Issued to', 'Issued', 'Crew signed on', 'Closed', 'Clashes now', 'Conditions'];
+    var lots = GC.lots && GC.lots.has(); if (lots) head.push('Lots');
     var lines = [head.join(',')];
     all().forEach(function (x) {
       var p = x.p, s = status(p), r = first(p, 'raise') || {}, ap = last(p, 'approve') || {}, is = last(p, 'issue') || {}, cl = last(p, 'close') || {}, c = centre(p);
       lines.push([p.no, (TYPES[p.type] || TYPES.dig).n, p.title, s.n, iso(p.from), iso(p.to), p.holder, p.company, Math.round(areaM2(p)), c ? c.lat.toFixed(6) : '', c ? c.lng.toFixed(6) : '', r.by, iso(r.t), ap.by, iso(ap.t), is.name, iso(is.t),
-        (p.log || []).filter(function (e) { return e.act === 'signon'; }).length, iso(cl.t), s.done ? '' : clashes(p).length, p.conditions].map(cell).join(','));
+        (p.log || []).filter(function (e) { return e.act === 'signon'; }).length, iso(cl.t), s.done ? '' : clashes(p).length, p.conditions].concat(lots ? [lotsOf(p).join(' ')] : []).map(cell).join(','));
     });
     GC.saveBlob(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' }), (GC.project.name || 'Project').replace(/[\\/:*?"<>|]+/g, ' ') + ' permits.csv');
   }
@@ -1410,7 +1417,7 @@
 
   if ($('btn-permits')) $('btn-permits').onclick = open;
 
-  GC.permits = { sigPad: sigPad, assets: assets, assetService: assetService, assetType: assetType, assetCh: assetCh, taggable: taggable, tagFields: tagFields, tagBind: tagBind, tagRead: tagRead, tagInfo: tagInfo, tagBadge: tagBadge, tagDialog: tagDialog, tagDist: tagDist, open: open, create: create, sheet: sheet, act: act, render: render, paint: paint, inspect: inspect, status: status, clashes: clashes, all: all, find: find, alerts: alerts, pdf: pdf, csv: csv,
+  GC.permits = { list: all, lotsOf: lotsOf, filter: function (o) { Object.keys(o || {}).forEach(function (k) { reg[k] = o[k]; }); }, sigPad: sigPad, assets: assets, assetService: assetService, assetType: assetType, assetCh: assetCh, taggable: taggable, tagFields: tagFields, tagBind: tagBind, tagRead: tagRead, tagInfo: tagInfo, tagBadge: tagBadge, tagDialog: tagDialog, tagDist: tagDist, open: open, create: create, sheet: sheet, act: act, render: render, paint: paint, inspect: inspect, status: status, clashes: clashes, all: all, find: find, alerts: alerts, pdf: pdf, csv: csv,
     combine: function (a, b) { // the same permit changed on two devices: the newer details, both logs (the status comes from the log)
       // the same answer on every device, whichever is a and b, so devices agree after one sync
       var ea = a.edited || 0, eb = b.edited || 0, w = eb > ea ? b : ea > eb ? a : JSON.stringify(b) > JSON.stringify(a) ? b : a, o = w === a ? b : a, seen = {}, log = [];

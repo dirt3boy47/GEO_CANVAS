@@ -406,6 +406,7 @@
     var ro = l.locked, ph = w.photos && w.photos[0];
     d.innerHTML = (ph ? '<button class="cam-hero" aria-label="Open the photo"><img alt=""></button>' : '') + '<label>Category<select data-k="cat"' + (ro ? ' disabled' : '') + '>' + cats(l).map(function (c) { return '<option value="' + esc(c.id) + '"' + (c.id === (w.cat || 'gen') ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select></label>' +
       '<label>Importance<select data-k="imp"' + (ro ? ' disabled' : '') + ' style="--ic:' + impOf(w).c + '">' + IMP.map(function (m, i) { return '<option value="' + i + '"' + (i === (w.imp | 0) ? ' selected' : '') + '>' + m.n + '</option>'; }).join('') + '</select></label>' +
+      (GC.lots && GC.lots.has() ? '<label class="cam-lot">Lot' + GC.lots.pickHtml(w, ro ? ' disabled' : '') + '</label>' : '') +
       '<button class="cam-check' + (w.chk ? ' on' : '') + '"' + (ro ? ' disabled' : '') + '><i></i><span></span></button>';
     var ck = d.querySelector('.cam-check'), paintCk = function () { ck.classList.toggle('on', !!w.chk); ck.querySelector('span').textContent = w.chk ? checkedText(w) : 'Tick when checked'; };
     paintCk();
@@ -417,7 +418,8 @@
     }
     [].forEach.call(d.querySelectorAll('select'), function (s) {
       s.onchange = function () {
-        if (s.getAttribute('data-k') === 'cat') w.cat = s.value; else { w.imp = +s.value; s.style.setProperty('--ic', impOf(w).c); }
+        var k = s.getAttribute('data-k');
+        if (k === 'lot') { if (s.value) w.lot = s.value; else delete w.lot; } else if (k === 'cat') w.cat = s.value; else { w.imp = +s.value; s.style.setProperty('--ic', impOf(w).c); }
         touch(w, [s.getAttribute('data-k')]);
         GC.renderLayer(l); GC.markDirty(l.id); GC.refreshLayers(true); if (onChange) onChange();
       };

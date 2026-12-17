@@ -21,7 +21,8 @@
   function takesPhotos(t) { return t !== 'head' && t !== 'sig' && t !== 'map'; }
   var CAT = { id: 'insp', name: 'Inspection', icon: 'clip' };
   var RED = '#d62f2f', GREEN = '#1e8e3e', AMBER = '#b06000';
-  var st = { q: '', f: '', s: '', d0: '', d1: '', p: '' }; // register filters (p: a feature, 'layer id|key')
+  var st = { q: '', f: '', s: '', d0: '', d1: '', p: '', lot: '' }; // register filters (p: a feature, 'layer id|key'; lot: a construction lot, js/lots.js)
+  function lotOf(w) { return GC.lots ? GC.lots.of(w) : ''; }
   function featKey(f) { return f ? f.l + '|' + (f.id != null ? f.id : f.i) : ''; }
 
   function uid() { return global.Ink.uid(); }
@@ -186,6 +187,7 @@
       '<select id="in-f"><option value="">All forms</option>' + Object.keys(names).map(function (k) { return '<option value="' + esc(k) + '"' + (st.f === k ? ' selected' : '') + '>' + esc(names[k]) + '</option>'; }).join('') + '</select>' +
       '<select id="in-s"><option value="">Any status</option><option value="draft">Drafts</option><option value="pass">Complete, no fails</option><option value="fail">Failed items</option></select>' +
       (Object.keys(places).length ? '<select id="in-p"><option value="">Anywhere</option>' + Object.keys(places).map(function (k) { return '<option value="' + esc(k) + '"' + (st.p === k ? ' selected' : '') + '>On ' + esc(places[k]) + '</option>'; }).join('') + '</select>' : '') +
+      (GC.lots && GC.lots.has() ? GC.lots.filterHtml('in-lot', st.lot, all().map(function (x) { return lotOf(x.w); })) : '') +
       '<label class="in-dt">From <input type="date" id="in-d0" value="' + esc(st.d0) + '"></label><label class="in-dt">to <input type="date" id="in-d1" value="' + esc(st.d1) + '"></label></div>' +
       '<div class="in-bar in-out"><span class="in-count"></span><span class="spacer"></span><button class="btn" data-a="rep">Report (PDF)</button><button class="btn" data-a="xlsx">Excel</button><button class="btn" data-a="csv">CSV</button></div><div class="in-list"></div>';
     var q = function (s) { return body.querySelector(s); };
@@ -193,12 +195,12 @@
     var shown = function () {
       return all().filter(function (x) {
         var i = x.w.insp, s = status(i).k, t = st.q.toLowerCase(), d = day(i.t1 || i.t0);
-        return (!st.f || i.f === st.f) && (!st.s || st.s === s) && (!st.p || featKey(x.w.feat) === st.p) && (!t || [x.w.name, i.fn, i.by, x.w.note, x.w.feat ? x.w.feat.n + ' ' + x.w.feat.ln : ''].join(' ').toLowerCase().indexOf(t) >= 0) &&
+        return (!st.f || i.f === st.f) && (!st.s || st.s === s) && (!st.p || featKey(x.w.feat) === st.p) && (!st.lot || GC.lots.match(st.lot, lotOf(x.w))) && (!t || [x.w.name, i.fn, i.by, x.w.note, x.w.feat ? x.w.feat.n + ' ' + x.w.feat.ln : '', lotOf(x.w)].join(' ').toLowerCase().indexOf(t) >= 0) &&
           (!st.d0 || d >= st.d0) && (!st.d1 || d <= st.d1);
       });
     };
     var filterText = function () {
-      var bits = []; if (st.f) bits.push('form ' + (names[st.f] || '')); if (st.p) bits.push('on ' + places[st.p]); if (st.s) bits.push({ draft: 'drafts', pass: 'complete with no fails', fail: 'with failed items' }[st.s]);
+      var bits = []; if (st.f) bits.push('form ' + (names[st.f] || '')); if (st.p) bits.push('on ' + places[st.p]); if (st.lot) bits.push(st.lot === '-' ? 'in no lot' : 'in lot ' + st.lot); if (st.s) bits.push({ draft: 'drafts', pass: 'complete with no fails', fail: 'with failed items' }[st.s]);
       if (st.d0 || st.d1) bits.push((st.d0 ? 'from ' + st.d0 : '') + (st.d0 && st.d1 ? ' ' : '') + (st.d1 ? 'to ' + st.d1 : '')); if (st.q) bits.push('matching “' + st.q + '”');
       return bits.length ? 'Filtered: ' + bits.join(', ') : '';
     };
@@ -210,7 +212,7 @@
       if (!rows.length) { list.innerHTML = '<p class="hint">' + (all().length ? 'No inspections match.' : fs.length ? 'No inspections yet. Tap + New inspection, choose a form and fill it in where you are.' : 'No forms yet: open the Forms tab to build one, or add the example forms.') + '</p>'; return; }
       list.innerHTML = rows.map(function (x, k) {
         var i = x.w.insp, s = status(i);
-        return '<div class="in-row" data-k="' + k + '"><div class="grow"><b>' + esc(x.w.name || i.fn) + '</b><small>' + esc(i.fn) + (x.w.feat ? ' · on ' + esc(x.w.feat.n) + (x.w.feat.ch != null ? ' at ' + GC.fmtDist(x.w.feat.ch) : '') : '') + ' · ' + esc(i.by || '') + ' · ' + GC.fmtTime(i.t1 || i.t0) + '</small></div>' +
+        return '<div class="in-row" data-k="' + k + '"><div class="grow"><b>' + esc(x.w.name || i.fn) + '</b><small>' + (lotOf(x.w) ? '<span class="rg-lot">' + esc(lotOf(x.w)) + '</span>' : '') + esc(i.fn) + (x.w.feat ? ' · on ' + esc(x.w.feat.n) + (x.w.feat.ch != null ? ' at ' + GC.fmtDist(x.w.feat.ch) : '') : '') + ' · ' + esc(i.by || '') + ' · ' + GC.fmtTime(i.t1 || i.t0) + '</small></div>' +
           '<span class="in-badge" style="--c:' + s.c + '">' + esc(s.n) + '</span><button class="btn" data-o="' + k + '">Open</button><button class="btn" data-m="' + k + '">Map</button></div>';
       }).join('');
       [].forEach.call(list.querySelectorAll('[data-o]'), function (b) { b.onclick = function () { var x = rows[+b.getAttribute('data-o')]; fill({ l: x.l, w: x.w, back: function () { open('insp'); } }); }; });
@@ -220,6 +222,7 @@
     q('#in-f').onchange = function () { st.f = q('#in-f').value; paint(); };
     q('#in-s').onchange = function () { st.s = q('#in-s').value; paint(); };
     q('[data-a=new]').onclick = function () { start({ back: function () { open('insp'); } }); };
+    if (q('#in-lot')) q('#in-lot').onchange = function () { st.lot = q('#in-lot').value; paint(); };
     if (q('#in-p')) q('#in-p').onchange = function () { st.p = q('#in-p').value; paint(); };
     q('#in-d0').onchange = function () { st.d0 = q('#in-d0').value; paint(); };
     q('#in-d1').onchange = function () { st.d1 = q('#in-d1').value; paint(); };
@@ -838,12 +841,13 @@
     var cols = [], seen = {};
     rows.forEach(function (r) { asks(r.w.insp.items).forEach(function (it) { if (!seen[it.id]) { seen[it.id] = 1; cols.push(it); } }); });
     var qf = function (v) { v = String(v == null ? '' : v); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    var head = ['Inspection', 'Form', 'Attached to', 'Along it (m)', 'Form version', 'Status', 'Failed items', 'Inspector', 'Started', 'Completed', 'Latitude', 'Longitude'].concat(cols.map(function (it) { return it.q; }));
+    var lots = GC.lots && GC.lots.has();
+    var head = ['Inspection', 'Form', 'Attached to', 'Along it (m)', 'Form version', 'Status', 'Failed items', 'Inspector', 'Started', 'Completed', 'Latitude', 'Longitude'].concat(cols.map(function (it) { return it.q; }), lots ? ['Lot'] : []);
     var many = {}; rows.forEach(function (r) { many[r.w.insp.f] = 1; });
     var out = [head.map(qf).join(',')].concat(rows.map(function (r) {
       var x = r.w.insp, s = status(x), byId = {}; x.items.forEach(function (it) { byId[it.id] = it; });
       return [r.w.name, x.fn, r.w.feat ? r.w.feat.n + ' (' + r.w.feat.ln + ')' : '', r.w.feat && r.w.feat.ch != null ? r.w.feat.ch : '', x.v || 1, s.k === 'draft' ? 'Draft' : 'Complete', tally(x).fails, x.by, GC.fmtTime(x.t0), x.t1 ? GC.fmtTime(x.t1) : '', r.w.lat.toFixed(7), r.w.lon.toFixed(7)]
-        .concat(cols.map(function (it) { var mine = byId[it.id]; if (!mine) return ''; var t = answerText(mine, x); return x.c[it.id] ? (t ? t + ' — ' : '') + x.c[it.id] : t; })).map(qf).join(',');
+        .concat(cols.map(function (it) { var mine = byId[it.id]; if (!mine) return ''; var t = answerText(mine, x); return x.c[it.id] ? (t ? t + ' — ' : '') + x.c[it.id] : t; }), lots ? [lotOf(r.w)] : []).map(qf).join(',');
     }));
     GC.saveBlob(new Blob(['﻿' + out.join('\r\n')], { type: 'text/csv' }), (Object.keys(many).length === 1 ? rows[0].w.insp.fn : 'Inspections') + ' ' + day(Date.now()) + '.csv');
   }
@@ -851,7 +855,7 @@
   // ---------- wiring ----------
   var btn = GC.$('btn-insp'); if (btn) btn.onclick = function () { open(); };
   apply();
-  GC.insp = { combine: combine, edit: edit, open: open, start: start, fill: fill, on: on, apply: apply, cardBlock: cardBlock, moreItems: moreItems, csv: csv, featBlock: featBlock, featMore: featMore, linked: linked, placeOn: placeOn, all: all, forms: forms, saveForms: saveForms,
+  GC.insp = { filter: function (o) { Object.keys(o || {}).forEach(function (k) { st[k] = o[k]; }); }, combine: combine, edit: edit, open: open, start: start, fill: fill, on: on, apply: apply, cardBlock: cardBlock, moreItems: moreItems, csv: csv, featBlock: featBlock, featMore: featMore, linked: linked, placeOn: placeOn, all: all, forms: forms, saveForms: saveForms,
     status: status, CAT: CAT, sketchEdit: sketchEdit, sketchCanvas: sketchCanvas, lib: { failed: failed, tally: tally, answered: answered, answerText: answerText, status: status, asks: asks, ruleText: ruleText, optLabel: optLabel,
       sketchCanvas: sketchCanvas, day: day, me: me, takesPhotos: takesPhotos, RED: RED, GREEN: GREEN, AMBER: AMBER },
     _test: { ruleText: ruleText, failed: failed, tally: tally, answerText: answerText, examples: examples, needsPhoto: needsPhoto } };

@@ -256,7 +256,7 @@
     return res;
   }
   function apply(data, l) {
-    l = l || layer(true);
+    l = l || layer(true); forget();
     var pv = plan(data, l), stamp = { t: Date.now(), by: me() };
     if (data.reg) { l.quals = data.reg.quals; l.regFile = { name: data.reg.file, t: stamp.t, by: stamp.by, n: data.reg.rows.length }; }
     if (data.plan) {
@@ -366,9 +366,61 @@
     return near;
   }
 
+  // ---------- every record's lot (js/camera.js actions and inspections, js/permits.js permits) ----------
+  var memo = {};
+  function forget() { memo = {}; }
+  /** Whether the project has a lot register. */
+  function has() { return lots().length > 0; }
+  /** The Lot ID at a place ('' when none): the corridor it is in, or one within 60 m. */
+  function idAt(lat, lon) {
+    if (lat == null || lon == null || !has()) return '';
+    var k = (+lat).toFixed(6) + ',' + (+lon).toFixed(6);
+    if (!(k in memo)) { var r = at(+lat, +lon); memo[k] = r ? r.lot.lot : ''; }
+    return memo[k];
+  }
+  /** A record's construction lot ('' for none): the one chosen for it (w.lot; '-' = no lot), else where it is. */
+  function of(w) {
+    if (!w || !has()) return '';
+    if (w.lot === '-') return '';
+    if (w.lot) return w.lot;
+    return idAt(w.lat, w.lon);
+  }
+  /** The lots an area or line touches (its corners and centre: in a corridor, the lot covering most of them first). */
+  function idsIn(g) {
+    if (!g || !has()) return [];
+    var pts = []; (function walk(c) { if (typeof c[0] === 'number') pts.push(c); else c.forEach(walk); })(g.coordinates || []);
+    if (!pts.length) return [];
+    var n = 0, sx = 0, sy = 0; pts.forEach(function (c) { sx += c[0]; sy += c[1]; n++; });
+    var mid = [sx / n, sy / n], count = {};
+    pts.concat([mid]).forEach(function (c) {
+      lots().forEach(function (w) { if (!w.gone && w.geom && w.crew !== 'Hydrotest' && w.geom.type !== 'LineString' && inside(c, w.geom)) count[w.lot] = (count[w.lot] || 0) + 1; });
+    });
+    var ids = Object.keys(count).sort(function (a, b) { return count[b] - count[a] || (a < b ? -1 : 1); });
+    if (!ids.length) { var m = idAt(mid[1], mid[0]); if (m) ids = [m]; }
+    return ids;
+  }
+  /** A Lot ID with its description: "TST-OC01 · East end to the creek bore" */
+  function label(id) { var w = id ? get(id) : null; return id ? id + (w && w.desc ? ' · ' + w.desc : '') : ''; }
+  /** Whether a Lot ID passes a lot filter ('' = any, '-' = no lot, else that lot). */
+  function match(sel, id) { return !sel || (sel === '-' ? !id : id === sel); }
+  /** A lot filter <select>: Any lot, No lot, then the lots these records are in (register order). */
+  function filterHtml(domId, sel, ids) {
+    var seen = {}; ids.forEach(function (i) { if (i) seen[i] = 1; }); if (sel && sel !== '-') seen[sel] = 1;
+    var list = Object.keys(seen).map(function (i) { return get(i) || { lot: i }; }).sort(bySeq);
+    return '<select id="' + domId + '" title="Construction lot"><option value="">Any lot</option><option value="-"' + (sel === '-' ? ' selected' : '') + '>No lot</option>' +
+      list.map(function (w) { return '<option value="' + esc(w.lot) + '"' + (w.lot === sel ? ' selected' : '') + '>' + esc(w.lot) + '</option>'; }).join('') + '</select>';
+  }
+  /** A record's lot picker: Automatic (from where it is), No lot, or a lot of the register. */
+  function pickHtml(w, attrs) {
+    var auto = idAt(w.lat, w.lon), cur = w.lot || '';
+    return '<select data-k="lot"' + (attrs || '') + '><option value="">Automatic: ' + esc(auto || 'no lot here') + '</option><option value="-"' + (cur === '-' ? ' selected' : '') + '>No lot</option>' +
+      lots().filter(function (x) { return !x.gone || x.lot === cur; }).sort(bySeq).map(function (x) { return '<option value="' + esc(x.lot) + '"' + (x.lot === cur ? ' selected' : '') + '>' + esc(x.lot + (x.desc ? ' · ' + x.desc.slice(0, 48) : '')) + '</option>'; }).join('') + '</select>';
+  }
+
   // ---------- on the map ----------
   function colourOf(w, l) { return (l && l.by === 'status') ? statusOf(w).c : crewOf(w).c; }
   function render(l, v) {
+    forget();
     var flip = function (q) { return [q[1], q[0]]; };
     (l.sites || []).forEach(function (s) {
       rings(s.geom).forEach(function (poly) { v.group.addLayer(L.polygon(poly.map(function (r) { return r.map(flip); }), { pane: v.pn, renderer: v.renderer, gcl: l.id, color: CREWS.Facilities.c, weight: 2, dashArray: '5 4', fillColor: CREWS.Facilities.c, fillOpacity: 0.08, interactive: false })); });
@@ -522,6 +574,34 @@
     return lg.length ? '<details class="dl-hist"><summary>History (' + lg.length + ')</summary><ol>' + lg.map(function (e) { return '<li>' + esc(e.e) + ' <span>· ' + esc(e.by) + ', ' + esc(GC.fmtTime(e.t)) + '</span></li>'; }).join('') + '</ol></details>' : '';
   }
   /** One lot: the register's values, the lot plan's notes, and what the team records. */
+  /** What the team has recorded in a lot: actions, inspections, permits and its dilapidation record. */
+  function inLot(id) {
+    var out = { actions: [], insp: [], permits: [], dl: null, assets: 0 };
+    if (GC.register) GC.register.rows().forEach(function (x) { if (of(x.w) === id) (x.w.insp ? out.insp : out.actions).push(x); });
+    if (GC.permits && GC.permits.list) GC.permits.list().forEach(function (x) { if (GC.permits.lotsOf(x.p).indexOf(id) >= 0) out.permits.push(x); });
+    var dl = GC.dilap && GC.dilap.layer(false);
+    if (dl) { var D = GC.dilap.lib; out.dl = D.lots(dl).filter(function (x) { return x.lp === id; })[0] || null; if (out.dl) out.assets = D.assets(dl).filter(function (a) { return a.lot === id && !a.void; }).length; }
+    return out;
+  }
+  function inLotHtml(id) {
+    var r = inLot(id), n = function (k, one, many) { return k + ' ' + (k === 1 ? one : many); }, b = [];
+    b.push('<button class="btn" data-in="actions"' + (r.actions.length ? '' : ' disabled') + '>' + n(r.actions.length, 'action', 'actions') + '</button>');
+    if (r.insp.length || (GC.insp && GC.insp.on && GC.insp.on())) b.push('<button class="btn" data-in="insp"' + (r.insp.length ? '' : ' disabled') + '>' + n(r.insp.length, 'inspection', 'inspections') + '</button>');
+    if (r.permits.length) b.push('<button class="btn" data-in="permits">' + n(r.permits.length, 'permit', 'permits') + '</button>');
+    if (r.dl) { var D = GC.dilap.lib, st2 = D.LOT_ST[D.lotStage(r.dl, GC.dilap.layer(false))]; b.push('<button class="btn" data-in="dl">Dilapidation: ' + esc(st2 ? st2.n : '') + ' · ' + n(r.assets, 'asset', 'assets') + '</button>'); }
+    return '<h3>In this lot</h3><p class="hint">Actions and inspections by where they are (or the lot chosen on their card); permits by the lots their area touches.</p><div class="row-btns lt-in">' + b.join('') + '</div>';
+  }
+  function bindInLot(el, id, close) {
+    [].forEach.call(el.querySelectorAll('[data-in]'), function (bt) {
+      bt.onclick = function () {
+        var k = bt.getAttribute('data-in'); close();
+        if (k === 'actions') { GC.register.filter({ lot: id, q: '', cat: '', min: 0, chk: 'all' }); GC.register.open(); }
+        else if (k === 'insp') { GC.insp.filter({ lot: id, q: '', f: '', s: '', p: '', d0: '', d1: '' }); GC.insp.open('insp'); }
+        else if (k === 'permits') { GC.permits.filter({ lot: id, f: 'all', type: '', q: '' }); GC.permits.open(); }
+        else if (k === 'dl') { var x = inLot(id).dl; if (x) GC.dilap.lotScreen(x); }
+      };
+    });
+  }
   function lotScreen(w, back) {
     var l = layer(false); w = get(w.lot, l) || w;
     var admin = isAdmin(), quals = (l && l.quals) || Object.keys(w.q || {}), s = statusOf(w);
@@ -542,12 +622,13 @@
       '<label class="wide">Notes<textarea id="lt-notes" rows="2">' + esc(w.notes || '') + '</textarea></label></div>' +
       (admin ? '' : '<p class="hint">The lot status is set by an owner or admin of the team.</p>') +
       '<div class="row-btns"><button class="btn" data-a="map">Show on the map</button>' + (prev ? '<button class="btn" data-a="prev">‹ ' + esc(prev.lot) + '</button>' : '') + (next ? '<button class="btn" data-a="next">' + esc(next.lot) + ' ›</button>' : '') +
-      '<span class="spacer"></span><button class="btn primary" data-a="save">Save</button></div>' + hist(w) +
+      '<span class="spacer"></span><button class="btn primary" data-a="save">Save</button></div>' + inLotHtml(w.lot) + hist(w) +
       (back ? '<div class="row-btns"><button class="btn" data-a="back">‹ Back</button></div>' : '') + '</div>', function (el, close) {
       var q = function (s2) { return el.querySelector(s2); };
       q('[data-a=x]').onclick = close;
       if (back) q('[data-a=back]').onclick = back;
       q('[data-a=map]').onclick = function () { close(); zoomTo(w); };
+      bindInLot(el, w.lot, close);
       if (prev) q('[data-a=prev]').onclick = function () { lotScreen(prev, back); };
       if (next) q('[data-a=next]').onclick = function () { lotScreen(next, back); };
       q('[data-a=save]').onclick = function () {
@@ -597,7 +678,7 @@
 
   // ---------- wiring ----------
   var btn = $('btn-lots'); if (btn) btn.onclick = function () { if (GC.ui) GC.ui.close(); open(); };
-  GC.lots = { open: open, layer: layer, lots: lots, get: get, at: at, render: render, paint: paint, inspect: inspect, describe: describe, lotScreen: lotScreen, importDialog: importDialog, canImport: isAdmin, xlsx: xlsx, zoomTo: zoomTo,
+  GC.lots = { open: open, layer: layer, lots: lots, get: get, at: at, render: render, paint: paint, inspect: inspect, describe: describe, lotScreen: lotScreen, importDialog: importDialog, canImport: isAdmin, xlsx: xlsx, has: has, idAt: idAt, of: of, idsIn: idsIn, label: label, match: match, filterHtml: filterHtml, pickHtml: pickHtml, zoomTo: zoomTo,
     lib: { STATUS: STATUS, CREWS: CREWS, statusOf: statusOf, crewOf: crewOf, day: day, kp: kp, kpRange: kpRange, whenOf: whenOf, summaryOf: summaryOf, bySeq: bySeq, inside: inside, distTo: distTo, areaOf: areaOf, pipeName: pipeName, WHEN: WHEN },
     _test: { readXlsx: readXlsx, registerRows: registerRows, readPlan: readPlan, readFiles: readFiles, plan: plan, apply: apply, plainText: plainText } };
 })(window);

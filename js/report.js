@@ -353,7 +353,8 @@
         // details: two columns
         var wh = where[it.n] || {}, rows = [['Category', c ? c.name : 'General'], ['Importance', imp.n], [refs.length ? 'Taken' : 'Created', GC.fmtTime(cam.taken(w))],
           ['Checked', w.chk ? 'Yes — ' + w.chk.by + ', ' + GC.fmtTime(w.chk.t) : 'Not yet']];
-        var rows2 = [];
+        var rows2 = [], clot = GC.lots ? GC.lots.of(w) : '';
+        if (clot) rows.push(['Lot', GC.lots.label(clot)]);
         if (opt.lookup) rows2.push(['Address', addrLine(it) || 'Not found'], ['Lot on plan', lotLine(it) || 'Not found']);
         rows2.push(['Location', w.lat.toFixed(6) + ', ' + w.lon.toFixed(6)], ['MGA2020', Geo.fmt([w.lon, w.lat], 'mga').replace(/\s+/g, ' ')]);
         if (w.acc != null) rows.push(['GPS accuracy', '±' + Math.round(w.acc) + ' m']);
@@ -363,7 +364,7 @@
             doc.text(x, yy + 10, r[0], 8.5, true, '#5f6368');
             if (r[0] === 'Importance') { doc.rect(x + 66, yy + 2, 9, 9, imp.c); doc.text(x + 79, yy + 10, r[1], 9.5); }
             else if (r[0] === 'Checked') doc.text(x + 66, yy + 10, wrap(r[1], 9.5, false, colW - 66)[0], 9.5, !!w.chk, w.chk ? '#137333' : '#b06000');
-            else { var ls = wrap(r[1], 9, false, colW - 66); doc.text(x + 66, yy + 10, ls[0], 9); if (ls[1] && (r[0] === 'Address' || r[0] === 'Lot on plan')) { doc.text(x + 66, yy + 21, ls[1], 9); yy += 10; } }
+            else { var ls = wrap(r[1], 9, false, colW - 66); doc.text(x + 66, yy + 10, ls[0], 9); if (ls[1] && (r[0] === 'Address' || r[0] === 'Lot on plan' || r[0] === 'Lot')) { doc.text(x + 66, yy + 21, ls[1], 9); yy += 10; } }
             yy += 14;
           });
           return yy;
@@ -412,6 +413,7 @@
         ids = ids.filter(Boolean);
         var mga = Geo.fmt([w.lon, w.lat], 'mga').replace(/\s+/g, ' '), rows = [['Category', cn], ['Importance', imp.n], [ (w.photos && w.photos.length) ? 'Taken' : 'Created', GC.fmtTime(cam.taken(w))],
           ['Checked', w.chk ? 'Yes — ' + w.chk.by + ', ' + GC.fmtTime(w.chk.t) : 'Not yet']];
+        if (GC.lots && GC.lots.of(w)) rows.push(['Lot', GC.lots.label(GC.lots.of(w))]);
         if (addr) rows.push(['Address', (addr.near ? 'Near ' : '') + addr.t]);
         if (lot) rows.push(['Lot on plan', lot.none ? 'No lot (road reserve or unparcelled)' : lot.lot + (lot.tenure ? ' · ' + lot.tenure : '')]);
         rows.push(['Location', w.lat.toFixed(6) + ', ' + w.lon.toFixed(6)], ['MGA2020', mga]);
