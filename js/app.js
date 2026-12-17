@@ -5,7 +5,7 @@
   'use strict';
   var Geo = global.Geo, Ink = global.Ink, Store = global.Store;
   var $ = function (id) { return document.getElementById(id); };
-  var GC = global.GC = { $: $, VERSION: '2026-12-16.7' };
+  var GC = global.GC = { $: $, VERSION: '2026-12-17.1' };
   var TOOWOOMBA = [-27.5598, 151.9507];
   GC.TOOWOOMBA = TOOWOOMBA;
 
@@ -664,7 +664,7 @@
   // ---------- persistence ----------
   var dirty = {}, saveTimer = null, saving = false, again = false, allDirty = false;
   function setStatus(text, err) { var s = $('save-status'); s.textContent = text; s.className = err ? 'err' : ''; }
-  GC.markDirty = function (lid, soon) {
+  GC.markDirty = function (lid, soon, viewOnly) { // viewOnly: just where the map is (js/cloud.js does not sync for it)
     if (!GC.project) return;
     if (lid) dirty[lid] = true;
     setStatus('Editing…');
@@ -695,7 +695,7 @@
   map.on('moveend', function () {
     if (!GC.project) return;
     var c = map.getCenter(); GC.project.view = { lat: c.lat, lon: c.lng, zoom: map.getZoom() };
-    clearTimeout(viewTimer); viewTimer = setTimeout(function () { GC.markDirty(); }, 1500);
+    clearTimeout(viewTimer); viewTimer = setTimeout(function () { GC.markDirty(null, false, true); }, 1500); // only the view: saved here, nothing to sync
   });
 
   /** Opens a project object (already loaded) into the map. */

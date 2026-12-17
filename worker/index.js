@@ -35,7 +35,13 @@
    PUT    /api/projects/:id/blobs/:hash     store a blob (text: JSON, or base64 for binary files; X-GC-Enc: gzip = sent gzipped)
    GET    /api/projects/:id/blobs/:hash     fetch a blob
    POST   /api/projects/:id/copyfrom        {from, hashes} → copy blobs from another of your projects (accounts only)
-   Blobs of 32 KB or more live in R2 (binding FILES) when it is bound; D1 keeps a marker row for each. */
+   Blobs of 32 KB or more live in R2 (binding FILES) when it is bound; D1 keeps a marker row for each.
+
+   Nothing is deleted at once (data reliability): a blob no project revision uses any more, and everything of a project
+   deleted for everyone, is kept for RETAIN (30 days, as long as D1 Time Travel goes back) and only then removed, by the
+   daily clean-up (scheduled below). A device's upload that is not in a saved revision yet is therefore never removed
+   under it by another device's save, and a mistaken delete can be recovered. Large manifests (a workspace with
+   thousands of photos) are kept in R2, so the 2 MB D1 row limit never stops a team from saving. */
 
 const CHUNK = 600000; // characters; ≤ 1.8 MB of UTF-8, under D1's 2 MB row limit
 const MAX_BLOB = 90 * 1024 * 1024;
@@ -44,11 +50,66 @@ const HASH = /^[0-9a-f]{16,64}$/;
 // Large items (map pieces, photos, big GIS data) are kept in R2 (binding FILES) when it is bound; D1 then holds a marker
 // row "@r2:<length>" so uploads, the "missing" check and clean-up work the same for both.
 const R2_MIN = 32 * 1024, R2_MARK = '@r2:';
+const MAN_R2_MIN = 512 * 1024; // manifests this size or larger are kept in R2
 const r2key = (pid, hash) => 'p/' + pid + '/' + hash;
-const SIZE_SQL = "COALESCE(SUM(CASE WHEN data LIKE '@r2:%' THEN CAST(substr(data, 5) AS INTEGER) ELSE LENGTH(data) END), 0)";
-async function r2Drop(env, pid, hashes) {
-  if (!env.FILES || !hashes.length) return;
-  for (let i = 0; i < hashes.length; i += 1000) await env.FILES.delete(hashes.slice(i, i + 1000).map((h) => r2key(pid, h)));
+const RETAIN = 30 * 86400000;
+const MAN_MARK = '@r2m:'; // manifests column: kept in R2 under r2key(pid, 'm' + sha256) when large
+/** Tables added after the first migrations (also in migrations/0006_retention.sql); made here too, so a deploy needs no
+    manual migration. gone: blobs a project no longer uses, since t. trash: projects deleted for everyone. */
+let schema = null;
+function ensureSchema(env) {
+  if (!schema) schema = env.DB.batch([
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS gone (pid TEXT NOT NULL, hash TEXT NOT NULL, t INTEGER NOT NULL, PRIMARY KEY (pid, hash))'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS gone_t ON gone (t)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS trash (pid TEXT NOT NULL, rev INTEGER NOT NULL, t INTEGER NOT NULL, team_id TEXT, name TEXT, manifest TEXT, PRIMARY KEY (pid, rev))')
+  ]).catch((e) => { schema = null; throw e; });
+  return schema;
+}
+/** The manifest text of a project row (from R2 when it is kept there). */
+async function manifestText(env, pid, m) {
+  if (!m || !m.startsWith(MAN_MARK)) return m;
+  const obj = env.FILES ? await env.FILES.get(r2key(pid, m.slice(MAN_MARK.length))) : null;
+  if (!obj) throw new Error('The project’s manifest is missing from storage.');
+  return obj.text();
+}
+/** Marks the blobs a project no longer uses (from now), and clears the mark of the ones it uses again. */
+async function markGone(env, pid, used) {
+  await ensureSchema(env);
+  const list = JSON.stringify(used), now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM gone WHERE pid = ?1 AND hash IN (SELECT value FROM json_each(?2))').bind(pid, list),
+    env.DB.prepare('INSERT OR IGNORE INTO gone (pid, hash, t) SELECT pid, hash, ?3 FROM blobs WHERE pid = ?1 AND idx = 0 AND hash NOT IN (SELECT value FROM json_each(?2))').bind(pid, list, now)
+  ]);
+}
+async function updateSize(env, pid) {
+  const size = (await env.DB.prepare('SELECT ' + "COALESCE(SUM(CASE WHEN data LIKE '@r2:%' THEN CAST(substr(data, 5) AS INTEGER) ELSE LENGTH(data) END), 0)" + ' AS s FROM blobs WHERE pid = ?').bind(pid).first()).s;
+  await env.DB.prepare('UPDATE projects SET size = ? WHERE id = ?').bind(size, pid).run();
+}
+/** Daily: removes what has been unused for RETAIN (blobs, old manifests, deleted projects' data). A blob used again
+    meanwhile is kept: rows go only while still marked, and an R2 object only when nothing refers to it (re-uploaded,
+    or a manifest in use or in trash). */
+async function cleanUp(env, now) {
+  await ensureSchema(env);
+  const cut = (now || Date.now()) - RETAIN;
+  for (let round = 0; round < 50; round++) {
+    const old = (await env.DB.prepare('SELECT pid, hash FROM gone WHERE t < ? LIMIT 200').bind(cut).all()).results;
+    if (!old.length) break;
+    await env.DB.batch(old.map((r) => env.DB.prepare('DELETE FROM blobs WHERE pid = ?1 AND hash = ?2 AND EXISTS (SELECT 1 FROM gone WHERE pid = ?1 AND hash = ?2 AND t < ?3)').bind(r.pid, r.hash, cut))
+      .concat(old.map((r) => env.DB.prepare('DELETE FROM gone WHERE pid = ? AND hash = ? AND t < ?').bind(r.pid, r.hash, cut))));
+    if (env.FILES) for (const r of old) await dropObject(env, r.pid, r.hash, cut);
+  }
+  const tr = (await env.DB.prepare('SELECT pid, rev, manifest FROM trash WHERE t < ?').bind(cut).all()).results;
+  await env.DB.prepare('DELETE FROM trash WHERE t < ?').bind(cut).run();
+  if (env.FILES) for (const r of tr) if (r.manifest && r.manifest.startsWith(MAN_MARK)) await dropObject(env, r.pid, r.manifest.slice(MAN_MARK.length), cut);
+}
+/** Deletes one R2 object unless something still refers to it or it was put again since the cut. */
+async function dropObject(env, pid, hash, cut) {
+  const mark = MAN_MARK + hash;
+  const used = await env.DB.prepare('SELECT (SELECT COUNT(*) FROM blobs WHERE pid = ?1 AND hash = ?2) + (SELECT COUNT(*) FROM gone WHERE pid = ?1 AND hash = ?2) + (SELECT COUNT(*) FROM projects WHERE id = ?1 AND manifest = ?3) + (SELECT COUNT(*) FROM trash WHERE pid = ?1 AND manifest = ?3) AS n').bind(pid, hash, mark).first();
+  if (used.n) return;
+  const head = await env.FILES.head(r2key(pid, hash));
+  if (!head || head.uploaded.getTime() > cut) return;
+  await env.FILES.delete(r2key(pid, hash));
 }
 /** A large blob still in D1 moves to R2 the first time it is read. */
 async function moveToR2(env, pid, hash, text) {
@@ -68,7 +129,8 @@ export default {
     } catch (e) {
       return json({ error: 'Server error: ' + (e && e.message ? e.message : String(e)) }, 500);
     }
-  }
+  },
+  async scheduled(event, env, ctx) { ctx.waitUntil(cleanUp(env, event.scheduledTime)); }
 };
 
 function json(body, status) {
@@ -116,8 +178,9 @@ async function teamOf(request, env) {
 async function current(env, id) {
   return env.DB.prepare('SELECT id, rev, name, modified, device, size, deleted, manifest FROM projects WHERE id = ?').bind(id).first();
 }
-function shape(row) {
-  return { id: row.id, rev: row.rev, name: row.name, modified: row.modified, device: row.device, size: row.size, deleted: !!row.deleted, manifest: row.manifest ? JSON.parse(row.manifest) : null };
+async function shape(env, row) {
+  const m = await manifestText(env, row.id, row.manifest);
+  return { id: row.id, rev: row.rev, name: row.name, modified: row.modified, device: row.device, size: row.size, deleted: !!row.deleted, manifest: m ? JSON.parse(m) : null };
 }
 
 /** Whether a project id is this team's ('mine'), another team's ('other') or not in the cloud yet ('none'). */
@@ -360,16 +423,19 @@ async function projectApi(request, env, ctx, parts, m, team, own) {
   if (parts.length === 3) {
     if (m === 'GET') {
       const row = own === 'mine' ? await current(env, id) : null;
-      return row ? json(shape(row)) : json({ error: 'Not in the cloud.' }, 404);
+      return row ? json(await shape(env, row)) : json({ error: 'Not in the cloud.' }, 404);
     }
-    if (m === 'PUT') return putProject(request, env, id, team);
+    if (m === 'PUT') return putProject(request, env, ctx, id, team);
     if (m === 'DELETE') {
       if (own !== 'mine') return json({ error: 'Not in the cloud.' }, 404);
-      const inR2 = (await env.DB.prepare("SELECT hash FROM blobs WHERE pid = ? AND idx = 0 AND data LIKE '@r2:%'").bind(id).all()).results.map((r) => r.hash);
-      await r2Drop(env, id, inR2);
+      if (team.role && team.role !== 'owner' && team.role !== 'admin') return json({ error: 'Only the team’s owner or an admin can delete a team project for everyone.' }, 403);
+      // Kept for RETAIN: its last manifest in trash, its data marked unused (removed by the daily clean-up after that).
+      await ensureSchema(env);
+      const row = await current(env, id), now = Date.now();
+      if (row && !row.deleted) await env.DB.prepare('INSERT OR REPLACE INTO trash (pid, rev, t, team_id, name, manifest) VALUES (?, ?, ?, ?, ?, ?)').bind(id, row.rev, now, team.id, row.name, row.manifest).run();
       await env.DB.batch([
-        env.DB.prepare('UPDATE projects SET deleted = 1, manifest = NULL, size = 0, rev = rev + 1, modified = ? WHERE id = ?').bind(Date.now(), id),
-        env.DB.prepare('DELETE FROM blobs WHERE pid = ?').bind(id)
+        env.DB.prepare('UPDATE projects SET deleted = 1, manifest = NULL, size = 0, rev = rev + 1, modified = ? WHERE id = ?').bind(now, id),
+        env.DB.prepare('INSERT OR IGNORE INTO gone (pid, hash, t) SELECT pid, hash, ?2 FROM blobs WHERE pid = ?1 AND idx = 0').bind(id, now)
       ]);
       return json({ ok: true });
     }
@@ -392,7 +458,10 @@ async function projectApi(request, env, ctx, parts, m, team, own) {
       const head = { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'private, max-age=31536000, immutable' };
       if (rows.length === 1 && rows[0].data.startsWith(R2_MARK)) {
         const obj = env.FILES ? await env.FILES.get(r2key(id, hash)) : null;
-        if (!obj) return json({ error: 'Blob not found.' }, 404);
+        if (!obj) { // its data is gone: forget the marker, so the "missing" check asks a device that has it to upload it again
+          if (env.FILES) await env.DB.prepare('DELETE FROM blobs WHERE pid = ? AND hash = ?').bind(id, hash).run();
+          return json({ error: 'Blob not found.' }, 404);
+        }
         // stored gzipped (sent so by GeoCanvas 2026-12-16.3 on): the browser unpacks it
         if (obj.httpMetadata && obj.httpMetadata.contentEncoding === 'gzip') return new Response(obj.body, { headers: Object.assign({ 'Content-Encoding': 'gzip' }, head), encodeBody: 'manual' });
         return new Response(obj.body, { headers: head });
@@ -449,7 +518,7 @@ async function projectApi(request, env, ctx, parts, m, team, own) {
   return json({ error: 'Not found.' }, 404);
 }
 
-async function putProject(request, env, id, team) {
+async function putProject(request, env, ctx, id, team) {
   const body = await request.json();
   const man = body.manifest, baseRev = body.baseRev | 0;
   if (!man || typeof man !== 'object' || !Array.isArray(man.blobs)) return json({ error: 'Bad manifest.' }, 400);
@@ -457,7 +526,14 @@ async function putProject(request, env, id, team) {
   const have = (await env.DB.prepare('SELECT COUNT(*) AS n FROM blobs WHERE pid = ?1 AND idx = 0 AND hash IN (SELECT value FROM json_each(?2))').bind(id, JSON.stringify(blobs)).first()).n;
   if (have !== new Set(blobs).size) return json({ error: 'Some project data has not been uploaded yet.', retry: true }, 400);
 
-  const text = JSON.stringify(man), name = String((man.meta && man.meta.name) || 'Untitled').slice(0, 200), device = String(man.device || '').slice(0, 80), now = Date.now();
+  const name = String((man.meta && man.meta.name) || 'Untitled').slice(0, 200), device = String(man.device || '').slice(0, 80), now = Date.now();
+  let text = JSON.stringify(man), manKey = null;
+  if (env.FILES && text.length >= MAN_R2_MIN) { // large: in R2, the row keeps a marker
+    manKey = 'm' + (await sha256(text)).slice(0, 40);
+    await env.FILES.put(r2key(id, manKey), text, { httpMetadata: { contentType: 'application/json' } });
+    text = MAN_MARK + manKey;
+  }
+  const prev = await env.DB.prepare('SELECT manifest FROM projects WHERE id = ?').bind(id).first(); // the revision this one replaces (else the update below fails)
   let res;
   if (baseRev === 0) {
     res = await env.DB.prepare('INSERT INTO projects (id, rev, name, modified, device, deleted, manifest, team_id) VALUES (?, 1, ?, ?, ?, 0, ?, ?) ON CONFLICT(id) DO NOTHING').bind(id, name, now, device, text, team.id).run();
@@ -466,14 +542,15 @@ async function putProject(request, env, id, team) {
   }
   if (!res.meta.changes) {
     const row = await current(env, id);
-    return json(Object.assign({ error: 'Changed on another device.' }, row ? shape(row) : { rev: 0, missing: true }), 409);
+    if (manKey && (!row || row.manifest !== MAN_MARK + manKey)) await env.DB.prepare('INSERT OR IGNORE INTO gone (pid, hash, t) VALUES (?, ?, ?)').bind(id, manKey, now).run(); // not saved: removed in time
+    return json(Object.assign({ error: 'Changed on another device.' }, row ? await shape(env, row) : { rev: 0, missing: true }), 409);
   }
-  // Drop data the new revision no longer uses, then record the project's size.
-  const gone = (await env.DB.prepare("SELECT hash FROM blobs WHERE pid = ?1 AND idx = 0 AND data LIKE '@r2:%' AND hash NOT IN (SELECT value FROM json_each(?2))").bind(id, JSON.stringify(blobs)).all()).results.map((r) => r.hash);
-  await env.DB.prepare('DELETE FROM blobs WHERE pid = ?1 AND hash NOT IN (SELECT value FROM json_each(?2))').bind(id, JSON.stringify(blobs)).run();
-  await r2Drop(env, id, gone);
-  const size = (await env.DB.prepare('SELECT ' + SIZE_SQL + ' AS s FROM blobs WHERE pid = ?').bind(id).first()).s;
-  const row = await env.DB.prepare('UPDATE projects SET size = ? WHERE id = ? RETURNING rev, modified').bind(size, id).first();
+  // Data the new revision no longer uses is marked, and kept for RETAIN (see the top). So is the previous manifest when in R2.
+  await markGone(env, id, manKey ? blobs.concat([manKey]) : blobs);
+  const pm = prev && prev.manifest;
+  if (pm && pm.startsWith(MAN_MARK) && pm.slice(MAN_MARK.length) !== manKey) await env.DB.prepare('INSERT OR IGNORE INTO gone (pid, hash, t) VALUES (?, ?, ?)').bind(id, pm.slice(MAN_MARK.length), now).run();
+  const p = updateSize(env, id); if (ctx) ctx.waitUntil(p.catch(() => {})); else await p;
+  const row = await env.DB.prepare('SELECT rev, modified FROM projects WHERE id = ?').bind(id).first();
   return json({ rev: row.rev, modified: row.modified });
 }
 
@@ -502,9 +579,9 @@ async function sessionApi(request, env, url, ctx, parts, m) {
   if (!id || !ID.test(id)) return json({ error: 'Bad project id.' }, 400);
   const r = await env.DB.prepare('SELECT team_id FROM projects WHERE id = ?').bind(id).first();
   if (r) {
-    const ok = r.team_id === 'u' + me.user.id || (r.team_id && r.team_id.charAt(0) !== 'u' && await roleIn(env, me.user.id, r.team_id));
-    if (!ok) return json({ error: 'This project belongs to another team.' }, 403);
-    space = { id: r.team_id };
+    const mine = r.team_id === 'u' + me.user.id, role = !mine && r.team_id && r.team_id.charAt(0) !== 'u' ? await roleIn(env, me.user.id, r.team_id) : null;
+    if (!mine && !role) return json({ error: 'This project belongs to another team.' }, 403);
+    space = mine ? { id: r.team_id, personal: true } : { id: r.team_id, role: role };
   }
   if (parts[3] === 'copyfrom' && parts.length === 4 && m === 'POST') return copyBlobs(request, env, me, id);
   return projectApi(request, env, ctx, parts, m, space, r ? 'mine' : 'none');

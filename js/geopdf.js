@@ -355,7 +355,7 @@
       try { g = readGeo(u8); } catch (e) { g = null; }
       if (!g) { GC.busy(null); return false; }
       var tf = transform(g);
-      return GC.georef.loadPdfJs().then(function (pdfjs) { return pdfjs.getDocument({ data: u8 }).promise; }).then(function (doc) {
+      return GC.georef.loadPdfJs().then(function (pdfjs) { return pdfjs.getDocument({ data: u8, isEvalSupported: false }).promise; }).then(function (doc) {
         // the georeferenced page (single-page maps: page 1)
         var find = function (i) {
           return doc.getPage(i).then(function (p) { if (doc.numPages === 1 || (p.ref && p.ref.num === g.page)) return p; return i < doc.numPages ? find(i + 1) : doc.getPage(1); });

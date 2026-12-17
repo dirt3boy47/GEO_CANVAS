@@ -179,6 +179,18 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   }));
   ok(keep.kept && keep.base, 'storage: an ordinary save keeps the stored sync record; the sync saves its record together with the layers it changed for (' + JSON.stringify(keep) + ')');
 
+  // ----- no needless sync work: moving the map is not a change to sync; a round with nothing new stores nothing -----
+  await sync(A); await sync(A);
+  const quiet = await A.evaluate(() => new Promise((res) => {
+    GC.map.panBy([300, 0], { animate: false });
+    setTimeout(() => GC.saveNow().then(() => Store.loadProject(GC.project.id)).then((q0) => {
+      const pend = GC.cloud.isPending(GC.project.id), view = q0.view;
+      return GC.cloud.run(true).then(() => GC.cloud._test.idle()).then(() => Store.loadProject(GC.project.id)).then((q1) => res({ pend, viewSaved: !!view && Math.abs(view.lon - GC.map.getCenter().lng) < 1e-9, sameModified: q1.modified === q0.modified }));
+    }), 1800);
+  }));
+  ok(!quiet.pend && quiet.viewSaved, 'moving the map saves the view on the device and starts no sync (' + JSON.stringify(quiet) + ')');
+  ok(quiet.sameModified, 'a sync round with nothing new does not rewrite the project on the device');
+
   ok(errs.length === 0, 'no page errors' + (errs.length ? ': ' + errs.join('; ') : ''));
   await b.close();
   console.log(fails ? fails + ' FAILED' : 'ALL PASS'); process.exit(fails ? 1 : 0);

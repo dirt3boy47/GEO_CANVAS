@@ -1106,13 +1106,20 @@
       GC.openProject(GC.newProject());
     });
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-      // A new version takes over as soon as it is installed: save, then reload once into it.
-      var hadController = !!navigator.serviceWorker.controller, reloading = false;
+      // A new version takes over as soon as it is installed: save, then reload once into it. Never while something is
+      // being filled in or worked on (a form, a permit step, a signature, a callout, a long task): what is typed there is
+      // not saved yet, so the reload waits until it is closed.
+      var hadController = !!navigator.serviceWorker.controller, reloading = false, told = false;
+      var shown = function (id) { var e = document.getElementById(id); return !!e && !e.hidden; };
+      var working = function () { return shown('modal-wrap') || shown('busy') || shown('card-sheet') || !!document.getElementById('callout-ed') || !!document.querySelector('.in-sk') || !!(GC.gestureActive && GC.gestureActive()); };
       navigator.serviceWorker.addEventListener('controllerchange', function () {
         if (!hadController || reloading) return;
         reloading = true;
-        GC.toast('GeoCanvas has been updated. Reloading…');
-        var go = function () { if (GC.gestureActive && GC.gestureActive()) { setTimeout(go, 1000); return; } GC.saveNow().then(function () { location.reload(); }, function () { location.reload(); }); };
+        var go = function () {
+          if (working()) { if (!told) { told = true; GC.toast('GeoCanvas has been updated. It restarts when you have finished what you are doing.', 'ok', 6000); } setTimeout(go, 1500); return; }
+          GC.toast('GeoCanvas has been updated. Reloading…');
+          GC.saveNow().then(function () { location.reload(); }, function () { location.reload(); });
+        };
         setTimeout(go, 800);
       });
       navigator.serviceWorker.register('sw.js').then(function (reg) {

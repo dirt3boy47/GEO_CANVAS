@@ -11,5 +11,6 @@
   "r2_buckets": [
     { "binding": "FILES", "bucket_name": "geocanvas-files" }
   ],
+  "triggers": { "crons": ["37 17 * * *"] }, // daily clean-up (03:37 in Queensland): data unused for 30 days (worker/index.js)
   "observability": { "enabled": true }
 }

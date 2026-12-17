@@ -95,7 +95,8 @@
 
   // Keep caches honest: anything that changes a layer goes through GC.markDirty (that is also what saves it locally).
   var origMarkDirty = GC.markDirty, origMarkAll = GC.markAllDirty;
-  GC.markDirty = function (lid, soon) {
+  GC.markDirty = function (lid, soon, viewOnly) {
+    if (viewOnly) { origMarkDirty(lid, soon, viewOnly); return; } // the map view is this device's own: no sync round for it
     if (lid) {
       var l = GC.layerById(lid);
       if (l) { linfo.delete(l); if (l.kind !== 'drawing' && COLL[l.kind]) (l[COLL[l.kind].f] || []).forEach(function (it) { icache.delete(it); }); }
@@ -653,8 +654,10 @@
             bigNext[p.id + ':down'] = !!pre.more;
             var notes = Object.keys(res.defer).map(function (id) { return '“' + nameOf(id) + '” ' + (res.defer[id] === STILL ? 'is still downloading' : 'has not downloaded yet (' + res.defer[id] + ')'); });
             var done = function (send, rv) {
-              p.cloud = baseFor(send, rv); held[p.id] = notes.join('; ');
-              return saveBase(p).then(function () { return notes.length ? 'partial' : 'ok'; });
+              var nb = baseFor(send, rv), res0 = notes.length ? 'partial' : 'ok'; held[p.id] = notes.join('; ');
+              if (base && JSON.stringify(nb) === JSON.stringify(base)) { p.cloud = base; return res0; } // nothing new: nothing to store
+              p.cloud = nb;
+              return saveBase(p).then(function () { return res0; });
             };
             return downloadFiles(p, res, man).then(function (dl) {
               if (dl) notes.push(dl);

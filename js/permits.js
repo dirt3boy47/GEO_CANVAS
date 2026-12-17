@@ -960,7 +960,7 @@
           });
         };
         var rasterPdf = function (u8) {
-          return GC.georef.loadPdfJs().then(function (pdfjs) { return pdfjs.getDocument({ data: u8 }).promise; }).then(function (pd) {
+          return GC.georef.loadPdfJs().then(function (pdfjs) { return pdfjs.getDocument({ data: u8, isEvalSupported: false }).promise; }).then(function (pd) {
             var n = pd.numPages, chain = Promise.resolve();
             for (var k = 1; k <= n; k++) (function (k) {
               chain = chain.then(function () { return pd.getPage(k); }).then(function (page) {

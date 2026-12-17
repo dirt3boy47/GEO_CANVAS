@@ -25,7 +25,7 @@
   function canvasToPlan(cv) { return { url: cv.toDataURL('image/jpeg', 0.9), w: cv.width, h: cv.height }; }
   function fromPdf(file) {
     return Promise.all([loadPdfJs(), file.arrayBuffer ? file.arrayBuffer() : new Response(file).arrayBuffer()]).then(function (r) {
-      return r[0].getDocument({ data: new Uint8Array(r[1]) }).promise;
+      return r[0].getDocument({ data: new Uint8Array(r[1]), isEvalSupported: false }).promise;
     }).then(function (doc) {
       var pick = doc.numPages > 1 ? GC.prompt('“' + file.name + '” has ' + doc.numPages + ' pages. Which page is the plan?', '1', 'Page number', 'Open') : Promise.resolve('1');
       return pick.then(function (n) {
