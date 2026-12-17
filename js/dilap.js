@@ -59,7 +59,30 @@
     return l;
   }
   function items(l) { return (l && l.waypoints) || []; }
-  function lots(l) { return items(l || layer(false)).filter(function (w) { return w.k === 'lot'; }); }
+  /** The lots with a record in the layer (opened, surveyed or added before). */
+  function stored(l) { return items(l || layer(false)).filter(function (w) { return w.k === 'lot'; }); }
+  /** Every Dilapidation lot: those with a record, then the register's other lots (not the hydrotests) as unsaved lots
+      (v: true). Opening one (lotScreen) saves its record. A lot dropped from the register stays while assets name it. */
+  function lots(l) {
+    var s = stored(l), have = {};
+    s.forEach(function (x) { have[x.lp] = 1; });
+    if (!GC.lots || !GC.lots.lots) return s;
+    var used = {}; assets(l).forEach(function (a) { if (a.lot) used[a.lot] = 1; });
+    GC.lots.lots().forEach(function (w) {
+      if (!w.lot || have[w.lot] || w.lat == null || w.crew === 'Hydrotest' || (w.gone && !used[w.lot])) return;
+      have[w.lot] = 1; s.push(virt(w));
+    });
+    return s;
+  }
+  var vMemo = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function virt(w) {
+    var sig = [w.desc, w.pipe, w.crew, w.kp0, w.kp1, w.lat, w.lon, w.geom && w.geom.coordinates && JSON.stringify(w.geom.coordinates).length].join('|'), c = vMemo && vMemo.get(w);
+    if (c && c.sig === sig) return c.v;
+    var r = fromReg(w), x = { k: 'lot', v: true, time: lotTime(w.lot), lp: w.lot };
+    Object.keys(r).forEach(function (k) { if (r[k] != null && r[k] !== '') x[k] = r[k]; });
+    if (vMemo) vMemo.set(w, { sig: sig, v: x });
+    return x;
+  }
   function assets(l) { return items(l || layer(false)).filter(function (w) { return w.k === 'asset'; }); }
   function lotOf(a, l) { return lots(l).filter(function (x) { return x.lp === a.lot; })[0] || null; }
   function assetsOf(lot, l) { return assets(l).filter(function (a) { return a.lot === lot.lp; }); }
@@ -244,7 +267,7 @@
   /** Adds the register's lots with these Lot IDs. Returns { added, had, skipped }. */
   function addLots(ids, l) {
     l = l || layer(true);
-    var have = {}; lots(l).forEach(function (x) { have[x.lp] = 1; });
+    var have = {}; stored(l).forEach(function (x) { have[x.lp] = 1; });
     var out = { added: 0, had: 0, skipped: 0 }, add = [];
     ids.forEach(function (id) {
       var w = GC.lots && GC.lots.get(id);
@@ -262,7 +285,7 @@
   function syncReg(l) {
     if (!l || !GC.lots) return 0;
     var n = 0, norm = function (v) { return v == null || v === '' ? null : v; };
-    lots(l).forEach(function (x) {
+    stored(l).forEach(function (x) {
       var w = GC.lots.get(x.lp); if (!w) return;
       var r = fromReg(w), ch = [];
       Object.keys(r).forEach(function (k) {
@@ -275,46 +298,6 @@
     if (n) save(l);
     return n;
   }
-  /** + Add lots: the register's lots (not the hydrotests), filtered by pipeline, crew and when they start. */
-  function addLotsDialog(back) {
-    var LL = GC.lots && GC.lots.lib;
-    var reg = GC.lots ? GC.lots.lots().filter(function (w) { return !w.gone && w.crew !== 'Hydrotest' && w.lat != null; }).sort(LL.bySeq) : [];
-    var have = {}; lots(layer(false)).forEach(function (x) { have[x.lp] = 1; });
-    var f = { pipe: '', crew: '', when: '' }, uniq = function (k) { var o = {}; reg.forEach(function (w) { if (w[k]) o[w[k]] = 1; }); return Object.keys(o).sort(); };
-    var admin = GC.lots && GC.lots.canImport ? GC.lots.canImport() : true;
-    GC.modal('<div class="dl dl-addlots"><h2>Add lots</h2>' + (reg.length ? '<p class="sub">From the lot register. Tick the lots to survey; those already in Dilapidation are ticked and greyed.</p>' +
-      '<div class="in-bar"><select data-f="pipe"><option value="">Every pipeline</option>' + uniq('pipe').map(function (p) { return '<option value="' + esc(p) + '">' + esc(p + (LL.pipeName(p) ? ' · ' + LL.pipeName(p) : '')) + '</option>'; }).join('') + '</select>' +
-      '<select data-f="crew"><option value="">Every crew</option>' + uniq('crew').map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('') + '</select>' +
-      '<select data-f="when"><option value="">Any time</option>' + LL.WHEN.map(function (x) { return '<option value="' + x[0] + '">' + esc(x[1]) + '</option>'; }).join('') + '</select>' +
-      '<button class="btn" data-a="all">Tick all shown</button></div><div class="list dl-reglots"></div>'
-      : '<p class="hint">There is no lot register in this project yet, and Dilapidation lots come from it. ' + (admin ? 'Import it first: Lots › Import &amp; export.' : 'Ask an owner or admin to import it (Lots › Import &amp; export).') + '</p>') +
-      '<div class="actions"><button class="btn" data-a="no">Back</button>' + (reg.length ? '<button class="btn primary" data-a="go" disabled>Add</button>' : (admin && GC.lots ? '<button class="btn primary" data-a="imp">Import the lot register…</button>' : '')) + '</div></div>', function (el, close) {
-      el.querySelector('[data-a=no]').onclick = function () { close(); if (back) back(); };
-      var imp = el.querySelector('[data-a=imp]'); if (imp) imp.onclick = function () { close(); GC.lots.importDialog(); };
-      if (!reg.length) return;
-      var pick = {}, list = el.querySelector('.dl-reglots'), go = el.querySelector('[data-a=go]');
-      var shown = function () { return reg.filter(function (w) { return (!f.pipe || w.pipe === f.pipe) && (!f.crew || w.crew === f.crew) && (!f.when || LL.whenOf(w) === f.when); }); };
-      var count = function () { var n = Object.keys(pick).length; go.disabled = !n; go.textContent = n ? 'Add ' + n + ' lot' + (n === 1 ? '' : 's') : 'Add'; };
-      var paint = function () {
-        var rows = shown();
-        list.innerHTML = rows.length ? rows.map(function (w) {
-          var had = have[w.lot];
-          return '<label class="item dl-regl' + (had ? ' had' : '') + '"><input type="checkbox" data-id="' + esc(w.lot) + '"' + (had || pick[w.lot] ? ' checked' : '') + (had ? ' disabled' : '') + '><div class="grow"><b>' + esc(w.lot) + '</b> <span class="dl-chip" style="--c:' + LL.crewOf(w).c + '">' + esc(w.crew || '') + '</span>' +
-            '<small>' + esc([w.desc, [w.pipe, LL.kpRange(w)].filter(Boolean).join(' '), w.start ? LL.day(w.start) + ' to ' + LL.day(w.finish) : '', had ? 'already in Dilapidation' : ''].filter(Boolean).join(' · ')) + '</small></div></label>';
-        }).join('') : '<p class="hint">No lot matches.</p>';
-        [].forEach.call(list.querySelectorAll('input[data-id]'), function (c) { c.onchange = function () { var id = c.getAttribute('data-id'); if (c.checked) pick[id] = 1; else delete pick[id]; count(); }; });
-      };
-      [].forEach.call(el.querySelectorAll('[data-f]'), function (sl) { sl.onchange = function () { f[sl.getAttribute('data-f')] = sl.value; paint(); }; });
-      el.querySelector('[data-a=all]').onclick = function () { shown().forEach(function (w) { if (!have[w.lot]) pick[w.lot] = 1; }); paint(); count(); };
-      go.onclick = function () {
-        var r = addLots(Object.keys(pick));
-        close(); GC.toast('Added ' + r.added + ' lot' + (r.added === 1 ? '' : 's') + (r.had ? '; ' + r.had + ' already listed' : '') + '.', 'ok', 6000);
-        if (back) back();
-      };
-      paint();
-    });
-  }
-
   // ---------- assets ----------
   /** late: why it was not recorded at pre-con (an asset first recorded at close-out). */
   function newAsset(lot, type, back, late) {
@@ -459,23 +442,31 @@
   }
   function lotsTab(body, close) {
     var l = layer(false); syncReg(l); var all = byChainage(lots(l));
-    body.innerHTML = '<div class="in-bar"><button class="btn primary" data-a="add">+ Add lots</button><input type="search" class="dl-q" placeholder="Search lot, description, landholder" value="' + esc(st.lq) + '"></div><div class="list dl-lots"></div>';
+    body.innerHTML = '<div class="in-bar"><input type="search" class="dl-q" placeholder="Search lot, description, landholder, crew" value="' + esc(st.lq) + '"></div><div class="list dl-lots"></div>';
     var paint = function () {
-      var s = st.lq.toLowerCase(), rows = all.filter(function (x) { return !s || (x.lp + ' ' + (x.name || '') + ' ' + (x.lh || '') + ' ' + (x.ch || '')).toLowerCase().indexOf(s) >= 0; });
+      var s = st.lq.toLowerCase(), rows = all.filter(function (x) { return !s || (x.lp + ' ' + (x.name || '') + ' ' + (x.lh || '') + ' ' + (x.ch || '') + ' ' + (x.crew || '')).toLowerCase().indexOf(s) >= 0; });
       body.querySelector('.dl-lots').innerHTML = rows.length ? rows.map(function (x) {
         var as = assetsOf(x, l).filter(function (a) { return !a.void; }), done = as.filter(function (a) { return a.pre && a.pre.st === 'done'; }).length;
         var cd = as.filter(function (a) { return a.post && a.post.st === 'done'; }).length, bad = as.filter(isBad).length;
         return '<button class="item" data-lp="' + esc(x.lp) + '"><div class="grow"><b>' + esc(x.lp) + '</b> ' + chip(lotStage(x, l)) + '<small>' + esc([x.name, x.ch, x.lh, !as.length ? 'No assets yet' : x.coStart ? cd + ' of ' + as.length + ' assets closed out' + (bad ? ', ' + bad + ' damaged or not found' : '') : done + ' of ' + as.length + ' assets captured'].filter(Boolean).join(' · ')) + '</small></div></button>';
-      }).join('') : '<p class="hint">' + (all.length ? 'No lot matches.' : 'No lots yet: + Add lots picks them from the lot register.') + '</p>';
+      }).join('') : '<p class="hint">' + (all.length ? 'No lot matches.' : noReg()) + '</p>';
+      var imp = body.querySelector('[data-a=imp]'); if (imp) imp.onclick = function () { GC.closeModal(); GC.lots.importDialog(function () { open('lots'); }); };
       [].forEach.call(body.querySelectorAll('[data-lp]'), function (b) { b.onclick = function () { var x = lots(l).filter(function (y) { return y.lp === b.getAttribute('data-lp'); })[0]; if (x) lotScreen(x); }; });
     };
     body.querySelector('.dl-q').oninput = function (e) { st.lq = e.target.value; paint(); };
-    body.querySelector('[data-a=add]').onclick = function () { addLotsDialog(function () { open('lots'); }); };
     paint();
+  }
+  /** No lots: the project has no lot register (they come from it). */
+  function noReg() {
+    var ws = GC.workspace && GC.workspace.id && GC.workspace.id() && !GC.workspace.isWs(GC.project), admin = GC.lots && GC.lots.canImport && GC.lots.canImport();
+    return 'No lots: Dilapidation lists the lots of the lot register, and this project has none.' + (ws ? ' The team’s register is in the team workspace (Open the team workspace, above).' : '') +
+      (admin ? ' To use it here, import the register and its lot plan:</p><p><button class="btn primary" data-a="imp">Import the lot register…</button>' : ' An owner or admin imports it (Lots › Import &amp; export).');
   }
   function distTo(p, w) { return Geo.haversine([p.lon, p.lat], [w.lon, w.lat]); }
   function lotScreen(lot) {
-    var l = layer(true); lot = live(lot, l);
+    var l = layer(true);
+    if (lot.v) addLots([lot.lp], l); // a register lot without a record yet: opening it saves one
+    lot = live(lot, l);
     var as = assetsOf(lot, l).sort(function (a, b) { return (a.no || 0) - (b.no || 0) || a.time - b.time; }), stg = lotStage(lot, l), locked = !!lot.preDone;
     var co = !!lot.coStart, coDone = !!lot.postDone, back = function () { lotScreen(lot); };
     var lf = lot.pre ? (lot.pre.st === 'done' ? 'Lot form ✓' : 'Lot form (continue)') : 'Lot form';
@@ -1141,7 +1132,7 @@
   // ---------- on the map ----------
   function render(l, v) {
     var as = assets(l), lotStageBy = {};
-    lots(l).forEach(function (lot) {
+    stored(l).forEach(function (lot) {
       var s = lotStage(lot, l), c = LOT_ST[s].c, flip = function (q2) { return [q2[1], q2[0]]; };
       lotStageBy[lot.lp] = s;
       rings(lot.geom).forEach(function (poly) {
@@ -1172,7 +1163,7 @@
   function paint(x, px, k, l) {
     var path = function (ring) { ring.forEach(function (q2, i) { var p = px(q2[1], q2[0]); if (i) x.lineTo(p[0], p[1]); else x.moveTo(p[0], p[1]); }); };
     var label = function (t, p, col, size) { x.font = '700 ' + Math.round(size * k) + 'px Helvetica, Arial, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.lineWidth = 3 * k; x.strokeStyle = 'rgba(255,255,255,.92)'; x.strokeText(t, p[0], p[1]); x.fillStyle = col; x.fillText(t, p[0], p[1]); };
-    lots(l).forEach(function (lot) {
+    stored(l).forEach(function (lot) {
       var c = LOT_ST[lotStage(lot, l)].c;
       x.save(); x.beginPath(); rings(lot.geom).forEach(function (poly) { poly.forEach(function (r) { path(r); x.closePath(); }); });
       x.globalAlpha = 0.08; x.fillStyle = c; x.fill('evenodd'); x.globalAlpha = 1; x.lineWidth = 2.5 * k; x.strokeStyle = c; x.stroke(); x.restore();
@@ -1210,8 +1201,8 @@
   // ---------- wiring ----------
   var btn = $('btn-dilap'); if (btn) btn.onclick = function () { if (GC.ui) GC.ui.close(); open(); };
   apply();
-  GC.dilap = { lib: { TYPES: TYPES, LOT_ST: LOT_ST, A_ST: A_ST, CONDS: CONDS, typeOf: typeOf, code: code, condOf: condOf, photoCount: photoCount, lotStage: lotStage, aStage: aStage, lots: lots, assets: assets, assetsOf: assetsOf, lotOf: lotOf, rings: rings, sealCheck: sealCheck, addsFor: addsFor, addLine: addLine, me: me, forms: forms, chgOf: chgOf, isBad: isBad, CHANGES: CHANGES, STAGE_N: STAGE_N, progressOf: progressOf, byPipe: byPipe, byChainage: byChainage, byPipe: byPipe, lhOf: lhOf, inLot: inLot, chNum: chNum, csvText: csvText, lotsCsv: lotsCsv, assetsCsv: assetsCsv, when: when },
+  GC.dilap = { lib: { TYPES: TYPES, LOT_ST: LOT_ST, A_ST: A_ST, CONDS: CONDS, typeOf: typeOf, code: code, condOf: condOf, photoCount: photoCount, lotStage: lotStage, aStage: aStage, lots: lots, stored: stored, assets: assets, assetsOf: assetsOf, lotOf: lotOf, rings: rings, sealCheck: sealCheck, addsFor: addsFor, addLine: addLine, me: me, forms: forms, chgOf: chgOf, isBad: isBad, CHANGES: CHANGES, STAGE_N: STAGE_N, progressOf: progressOf, byPipe: byPipe, byChainage: byChainage, byPipe: byPipe, lhOf: lhOf, inLot: inLot, chNum: chNum, csvText: csvText, lotsCsv: lotsCsv, assetsCsv: assetsCsv, when: when },
     xlsx: xlsx,
     paint: paint, on: on, apply: apply, open: open, layer: layer, render: render, inspect: inspect, describe: describe, lotScreen: lotScreen, assetScreen: assetScreen,
-    _test: { fillPost: fillPost, markPostDone: markPostDone, startCloseout: startCloseout, postStarters: postStarters, chgOf: chgOf, isBad: isBad, addLots: addLots, syncReg: syncReg, lotsAt: function (pt) { return lotsAt(pt, layer(false)); }, starters: starters, addStarters: addStarters, newAsset: newAsset, markDone: markDone, code: code, condOf: condOf, lotStage: lotStage, aStage: aStage, lots: lots, assets: assets, inside: inside, xlsx: xlsx, rowsOf: rowsOf, fillPre: fillPre, addendum: addendum, seal: seal, sealCheck: sealCheck } };
+    _test: { fillPost: fillPost, markPostDone: markPostDone, startCloseout: startCloseout, postStarters: postStarters, chgOf: chgOf, isBad: isBad, addLots: addLots, syncReg: syncReg, lotsAt: function (pt) { return lotsAt(pt, layer(false)); }, starters: starters, addStarters: addStarters, newAsset: newAsset, markDone: markDone, code: code, condOf: condOf, lotStage: lotStage, aStage: aStage, lots: lots, stored: stored, assets: assets, inside: inside, xlsx: xlsx, rowsOf: rowsOf, fillPre: fillPre, addendum: addendum, seal: seal, sealCheck: sealCheck } };
 })(window);

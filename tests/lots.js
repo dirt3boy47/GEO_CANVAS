@@ -90,14 +90,20 @@ function rows(rev) {
   };
 
   // ----- the section, before there is a register -----
-  ok(await A.isVisible('#btn-lots'), 'Lots is in the top bar');
+  ok(!(await A.isVisible('#btn-lots')), 'Lots is hidden until Settings › Dilapidation is on');
+  await A.click('#btn-settings'); await A.check('#modal #st-dilap'); await A.evaluate(() => GC.closeModal());
+  await B.evaluate(() => { GC.settings.dilap = true; GC.saveSettings(); GC.dilap.apply(); });
+  ok(await A.isVisible('#btn-lots'), 'with it on, Lots is in the top bar');
   await A.click('#btn-lots'); await A.waitForSelector('#modal .lt-main');
   ok(/No lot register in this project yet/.test(await A.textContent('#modal')) && await A.isVisible('#modal [data-a=imp]:not([disabled])'), 'with no register yet, Lots opens on Import & export');
 
   // ----- import (the owner): the register and the lot plan together -----
   const r1 = await files(1);
-  await A.click('#modal [data-a=imp]'); await A.waitForSelector('#modal #lt-files');
-  await A.setInputFiles('#modal #lt-files', r1); await A.waitForSelector('#modal .lt-sum');
+  await A.click('#modal [data-a=imp]'); await A.waitForSelector('#modal [data-f=lt-reg]');
+  await A.setInputFiles('#modal #lt-reg', r1[0]); await A.waitForSelector('#modal .lt-sum');
+  ok(/Choose the lot plan \(\.kmz\) too/.test(await A.textContent('#modal .lt-sum')) && await A.isDisabled('#modal [data-a=go]'), 'the register alone: asks for the lot plan that goes with it before importing');
+  await A.setInputFiles('#modal #lt-plan', r1[1]); await A.waitForFunction(() => /lot shapes/.test(document.querySelector('#modal .lt-sum') ? document.querySelector('#modal .lt-sum').textContent : ''));
+  ok(/Test_Lot_Register_r1\.xlsx/.test(await A.textContent('#modal [data-f=lt-reg]')) && /Test_Lot_Plan_r1\.kmz/.test(await A.textContent('#modal [data-f=lt-plan]')) && /Import the register and plan/.test(await A.textContent('#modal [data-a=go]')) && !(await A.isDisabled('#modal [data-a=go]')), 'then the plan: both chosen, Import the register and plan');
   const pv = (await A.textContent('#modal .lt-sum')).replace(/\s+/g, ' ');
   ok(/5 lots in Test_Lot_Register_r1\.xlsx \(Lot Register\): 1 Facilities, 2 Open Cut, 1 Trenchless, 1 Hydrotest/.test(pv) && /5 lot shapes in Test_Lot_Plan_r1\.kmz, 1 facility site, the alignment, 1 KP markers/.test(pv) && /5 new lots/.test(pv),
     'the preview: the register’s lots by crew, and the lot plan’s shapes (' + pv + ')');
@@ -172,8 +178,9 @@ function rows(rev) {
 
   // ----- a newer register: updates, a new lot, one no longer in it; the team's records kept -----
   const r2 = await files(2);
-  await A.evaluate(() => GC.lots.importDialog()); await A.waitForSelector('#modal #lt-files');
-  await A.setInputFiles('#modal #lt-files', r2); await A.waitForSelector('#modal .lt-sum');
+  await A.evaluate(() => GC.lots.importDialog()); await A.waitForSelector('#modal [data-f=lt-reg]');
+  ok(/Now: Test_Lot_Register_r1\.xlsx/.test(await A.textContent('#modal [data-f=lt-reg]')) && /Now: Test_Lot_Plan_r1\.kmz/.test(await A.textContent('#modal [data-f=lt-plan]')), 'importing again: says which register and plan the project has');
+  await A.setInputFiles('#modal #lt-reg', r2); await A.waitForSelector('#modal .lt-sum'); // both files in one picker: each goes to its slot
   const pv2 = (await A.textContent('#modal .lt-sum')).replace(/\s+/g, ' ');
   ok(/1 new lot/.test(pv2) && /lots? changed: .*TST-OC02/.test(pv2) && /1 lot is not in this register: FAC-FL01 \(kept, flagged\)/.test(pv2), 'a newer register: the preview says what changes (' + pv2 + ')');
   await A.click('#modal [data-a=go]'); await A.waitForSelector('#modal .lt-table');

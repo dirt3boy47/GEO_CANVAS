@@ -298,26 +298,50 @@
   function importDialog(back) {
     if (!GC.project) return;
     if (!isAdmin()) { GC.toast('Only an owner or admin of the team can import the lot register.', 'warn'); return; }
-    GC.modal('<div class="dl lt-imp"><h2>Import the lot register</h2><p class="sub">Choose the lot register workbook (.xlsx) and the lot plan (.kmz), together or one at a time. Importing a newer register updates the lots and keeps what the team recorded (status, test results, ITP ref, notes); each change is kept in the lot’s history.</p>' +
+    var l0 = layer(false), hadPlan = !!(l0 && l0.planFile), hadReg = lots(l0).length > 0;
+    var slot = function (id, n, what, acc, cur) {
+      return '<div class="lt-pick"><label class="btn" for="' + id + '">' + n + '</label><div class="grow"><b>' + what + '</b><small class="lt-f" data-f="' + id + '">' + esc(cur) + '</small></div>' +
+        '<input type="file" id="' + id + '" accept="' + acc + '" multiple hidden></div>';
+    };
+    GC.modal('<div class="dl lt-imp"><h2>Import the lot register</h2><p class="sub">Choose the lot register workbook and the lot plan that goes with it: the register has the lots, the plan has their shapes on the map. Importing a newer register updates the lots and keeps what the team recorded (status, test results, ITP ref, notes); each change is kept in the lot’s history.</p>' +
+      slot('lt-reg', 'Choose…', 'Lot register (.xlsx)', '.xlsx,.kmz,.kml', hadReg ? 'Now: ' + (l0.regFile ? l0.regFile.name : lots(l0).length + ' lots') + ' (choose a newer one to update it)' : 'Not chosen') +
+      slot('lt-plan', 'Choose…', 'Lot plan (.kmz or .kml)', '.kmz,.kml,.xlsx', hadPlan ? 'Now: ' + l0.planFile.name + ' (choose a newer one to update it)' : 'Not chosen') +
       '<p class="hint">The register is kept in this project (and your team’s workspace), never in the GeoCanvas app itself.</p>' +
-      '<input type="file" id="lt-files" accept=".xlsx,.kmz,.kml" multiple><div class="lt-prev"></div><div class="row-btns"><button class="btn" data-a="no">Cancel</button><button class="btn primary" data-a="go" disabled>Import</button></div></div>', function (el, close) {
-      var data = null, prev = el.querySelector('.lt-prev'), go = el.querySelector('[data-a=go]');
+      '<div class="lt-prev"></div><div class="row-btns"><button class="btn" data-a="no">Cancel</button><button class="btn primary" data-a="go" disabled>Import</button></div></div>', function (el, close) {
+      var data = null, prev = el.querySelector('.lt-prev'), go = el.querySelector('[data-a=go]'), files = { reg: null, plan: null }, seq = 0;
       el.querySelector('[data-a=no]').onclick = function () { close(); if (back) back(); };
-      el.querySelector('#lt-files').onchange = function (e) {
-        prev.innerHTML = '<p class="hint">Reading…</p>'; go.disabled = true;
-        readFiles(e.target.files).then(function (d) {
+      var read = function () {
+        var fs = [files.reg, files.plan].filter(Boolean), my = ++seq;
+        el.querySelector('[data-f=lt-reg]').textContent = files.reg ? files.reg.name : hadReg ? 'Kept as it is' : 'Not chosen';
+        el.querySelector('[data-f=lt-plan]').textContent = files.plan ? files.plan.name : hadPlan ? 'Kept as it is' : 'Not chosen';
+        data = null; go.disabled = true;
+        if (!fs.length) { prev.innerHTML = ''; return; }
+        prev.innerHTML = '<p class="hint">Reading…</p>';
+        readFiles(fs).then(function (d) {
+          if (my !== seq) return;
           data = d; var pv = plan(d, layer(false)), r = d.reg, p = d.plan, kinds = {};
           if (r) r.rows.forEach(function (x) { kinds[x.crew] = (kinds[x.crew] || 0) + 1; });
+          var needReg = !r && !hadReg, needPlan = !p && !hadPlan;
           prev.innerHTML = '<ul class="lt-sum">' + (r ? '<li><b>' + r.rows.length + ' lots</b> in ' + esc(r.file) + ' (' + esc(r.sheet) + '): ' + esc(Object.keys(kinds).map(function (k) { return kinds[k] + ' ' + k; }).join(', ')) + '</li>' : '') +
             (p ? '<li><b>' + pv.shapes + ' lot shapes</b> in ' + esc(p.file) + (p.sites.length ? ', ' + p.sites.length + ' facility site' + (p.sites.length === 1 ? '' : 's') : '') + (Object.keys(p.align).length ? ', the alignment' : '') + (p.kps.length ? ', ' + p.kps.length + ' KP markers' : '') + '</li>' : '') +
             (pv.add.length ? '<li>' + pv.add.length + ' new lot' + (pv.add.length === 1 ? '' : 's') + '</li>' : '') +
             (pv.change.length ? '<li>' + pv.change.length + ' lot' + (pv.change.length === 1 ? '' : 's') + ' changed: ' + esc(pv.change.slice(0, 6).map(function (c) { return c.id; }).join(', ')) + (pv.change.length > 6 ? '…' : '') + '</li>' : '') +
             (pv.gone.length ? '<li class="warn">' + pv.gone.length + ' lot' + (pv.gone.length === 1 ? ' is' : 's are') + ' not in this register: ' + esc(pv.gone.join(', ')) + ' (kept, flagged)</li>' : '') +
             (pv.noShape.length && p ? '<li class="warn">No shape in the lot plan for ' + esc(pv.noShape.slice(0, 8).join(', ')) + (pv.noShape.length > 8 ? '…' : '') + '</li>' : '') +
-            (!pv.add.length && !pv.change.length && !pv.gone.length && lots().length ? '<li>Nothing has changed.</li>' : '') + '</ul>';
-          go.disabled = false;
-        }).catch(function (err) { prev.innerHTML = '<p class="hint warn">' + esc(err.message || String(err)) + '</p>'; });
+            (!pv.add.length && !pv.change.length && !pv.gone.length && lots().length ? '<li>Nothing has changed.</li>' : '') +
+            (needReg ? '<li class="warn">Choose the lot register too: the plan only has the shapes.</li>' : '') +
+            (needPlan ? '<li class="warn">Choose the lot plan (.kmz) too: without it the lots have no shapes, so the map and Dilapidation can’t place them.</li>' : '') + '</ul>';
+          go.disabled = needReg || needPlan;
+          go.textContent = r && p ? 'Import the register and plan' : r ? 'Import the register' : 'Import the plan';
+        }).catch(function (err) { if (my === seq) prev.innerHTML = '<p class="hint warn">' + esc(err.message || String(err)) + '</p>'; });
       };
+      // either picker takes either file (or both at once): each goes to its slot by its type
+      ['lt-reg', 'lt-plan'].forEach(function (id) {
+        el.querySelector('#' + id).onchange = function (e) {
+          [].forEach.call(e.target.files, function (f) { if (/\.xlsx$/i.test(f.name)) files.reg = f; else if (/\.km[lz]$/i.test(f.name)) files.plan = f; });
+          e.target.value = ''; read();
+        };
+      });
       go.onclick = function () {
         if (!data) return;
         var pv = apply(data);
@@ -580,7 +604,7 @@
     if (GC.register) GC.register.rows().forEach(function (x) { if (of(x.w) === id) (x.w.insp ? out.insp : out.actions).push(x); });
     if (GC.permits && GC.permits.list) GC.permits.list().forEach(function (x) { if (GC.permits.lotsOf(x.p).indexOf(id) >= 0) out.permits.push(x); });
     var dl = GC.dilap && GC.dilap.layer(false);
-    if (dl) { var D = GC.dilap.lib; out.dl = D.lots(dl).filter(function (x) { return x.lp === id; })[0] || null; if (out.dl) out.assets = D.assets(dl).filter(function (a) { return a.lot === id && !a.void; }).length; }
+    if (dl || (GC.dilap && GC.dilap.on())) { var D = GC.dilap.lib; out.dl = D.lots(dl || undefined).filter(function (x) { return x.lp === id; })[0] || null; if (out.dl) out.assets = D.assets(dl).filter(function (a) { return a.lot === id && !a.void; }).length; }
     return out;
   }
   function inLotHtml(id) {

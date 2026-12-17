@@ -51,10 +51,7 @@ const sq = (lon, lat, d) => ({ type: 'Polygon', coordinates: [[[lon, lat], [lon 
 
   // ----- lots come from the lot register: none yet -----
   await A.click('#btn-dilap'); await A.waitForSelector('#modal .dl-main');
-  ok(/Not started|No lots yet/.test(await A.textContent('#modal')), 'Dilapidation opens on its lots');
-  await A.click('#modal [data-a=add]');
-  ok(/no lot register/i.test(await A.textContent('#modal')) && await A.$('#modal [data-a=imp]'), 'Add lots with no lot register: says to import it first, with the button (owner)');
-  await A.click('#modal [data-a=no]'); await A.waitForSelector('#modal .dl-main');
+  ok(/lots of the lot register, and this project has none/.test(await A.textContent('#modal .dl-lots')) && await A.$('#modal .dl-lots [data-a=imp]') && !(await A.$('#modal [data-a=add]')), 'Dilapidation opens on its lots: none without a lot register, with the button to import it (owner)');
   // a made-up register: two open-cut lots side by side, a crossing further on, and a hydrotest (no corridor of its own)
   await A.evaluate(([g1, g2, g3]) => GC.lots._test.apply({
     reg: { file: 'Test register.xlsx', quals: [], rows: [
@@ -64,18 +61,17 @@ const sq = (lon, lat, d) => ({ type: 'Polygon', coordinates: [[[lon, lat], [lon 
       { lot: 'TST-HT01', desc: 'Hydrotest, whole line', pipe: 'TST', crew: 'Hydrotest', seq: 4 }] },
     plan: { file: 'Test plan.kmz', lots: { 'TST-OC01': { geom: g1 }, 'TST-OC02': { geom: g2 }, 'TST-SX01': { geom: g3 } }, sites: [], align: {}, kps: [], pipes: { TST: 'Test pipeline' } } }),
     [sq(151.950, -27.560, 0.002), sq(151.952, -27.560, 0.002), sq(151.960, -27.560, 0.002)]);
-  await A.click('#modal [data-a=add]'); await A.waitForSelector('#modal .dl-reglots input[data-id]');
-  const offered = await A.$$eval('#modal .dl-reglots input[data-id]', b => b.map(x => x.getAttribute('data-id')));
-  ok(offered.join() === 'TST-OC01,TST-OC02,TST-SX01', 'Add lots lists the register’s lots in order, not the hydrotest (' + offered + ')');
-  ok(/Open cut, west paddock/.test(await A.textContent('#modal .dl-reglots')) && /TST KP1\.200 – 1\.400/.test(await A.textContent('#modal .dl-reglots')), 'each with its description and KPs');
-  await A.selectOption('#modal [data-f=crew]', 'Open Cut');
-  ok((await A.$$('#modal .dl-reglots input[data-id]')).length === 2, 'filtered by crew: the open-cut lots');
-  await A.click('#modal [data-a=all]');
-  ok(/Add 2 lots/.test(await A.textContent('#modal [data-a=go]')), 'Tick all shown: Add 2 lots');
-  await A.click('#modal [data-a=go]');
-  await A.waitForSelector('#modal .dl-lots [data-lp]');
+  await A.evaluate(() => GC.dilap.open('lots')); await A.waitForSelector('#modal .dl-lots [data-lp]');
   const lots0 = await A.$$eval('#modal .dl-lots [data-lp]', b => b.map(x => x.getAttribute('data-lp')));
-  ok(lots0.join() === 'TST-OC01,TST-OC02', 'the two lots are in Dilapidation (' + lots0 + ')');
+  ok(lots0.join() === 'TST-OC01,TST-OC02,TST-SX01', 'every register lot is in Dilapidation by itself, in order, not the hydrotest (' + lots0 + ')');
+  ok(/Open cut, west paddock/.test(await A.textContent('#modal .dl-lots')) && /TST KP1\.200 – 1\.400/.test(await A.textContent('#modal .dl-lots')), 'each with its description and KPs');
+  ok(!(await items(A)).some(w => w.k === 'lot'), 'no lot record is saved until a lot is opened');
+  await A.fill('#modal .dl-q', 'open cut'); await A.dispatchEvent('#modal .dl-q', 'input');
+  ok((await A.$$('#modal .dl-lots [data-lp]')).length === 2, 'search by crew: the open-cut lots');
+  await A.fill('#modal .dl-q', ''); await A.dispatchEvent('#modal .dl-q', 'input');
+  await A.click('#modal .dl-lots [data-lp="TST-OC01"]'); await A.waitForSelector('#modal [data-k=lh]');
+  ok((await items(A)).filter(w => w.k === 'lot').map(w => w.lp).join() === 'TST-OC01', 'opening a lot saves its record');
+  await A.evaluate(() => GC.dilap.open('lots')); await A.waitForSelector('#modal .dl-lots [data-lp]');
   const L0 = (await items(A)).find(w => w.lp === 'TST-OC01');
   ok(L0 && L0.name === 'Open cut, west paddock' && L0.ch === 'TST KP1.200 – 1.400' && L0.crew === 'Open Cut' && L0.kp0 === 1.2 && L0.geom && L0.geom.type === 'Polygon' && !L0.tenure && !L0.area, 'a lot takes the register’s description, KPs, crew and corridor');
   ok(await A.evaluate(() => { const at = (lon, lat) => GC.dilap._test.lotsAt([lon, lat]).map(x => x.lp).join();
@@ -125,8 +121,8 @@ const sq = (lon, lat, d) => ({ type: 'Polygon', coordinates: [[[lon, lat], [lon 
   await B.evaluate(() => GC.dilap.lotScreen(GC.dilap._test.lots().find(x => x.lp === 'TST-OC01'))); await B.click('#modal [data-a=asset]'); await B.click('#modal [data-t=gate]'); await B.waitForSelector('#modal .in-fill');
   await B.click('#modal .in-q[data-id=cond] [data-v="4 Good"]'); await photo(B, 'ph-front'); await B.click('#modal [data-a=done]'); await B.waitForSelector('#modal .dl #dl-an');
   // the same lot added on both, and the lot's details changed on both
-  await A.evaluate(() => GC.dilap._test.addLots(['TST-SX01']));
-  await B.evaluate(() => GC.dilap._test.addLots(['TST-SX01']));
+  await A.evaluate(() => GC.dilap._test.addLots(['TST-SX01', 'TST-OC02']));
+  await B.evaluate(() => GC.dilap._test.addLots(['TST-SX01', 'TST-OC02']));
   await A.evaluate(() => { const l = GC.dilap.layer(false), w = l.waypoints.find(x => x.lp === 'TST-OC02'); w.lh = 'Darling Downs Pastoral'; GC.camera.touch(w, ['lh']); GC.markDirty(l.id); });
   await B.evaluate(() => { const l = GC.dilap.layer(false), w = l.waypoints.find(x => x.lp === 'TST-OC02'); w.ct = '0400 000 000'; GC.camera.touch(w, ['ct']); GC.markDirty(l.id); });
   await both(A, B);
