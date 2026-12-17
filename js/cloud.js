@@ -31,7 +31,10 @@
   var COLL = {
     drawing: { f: 'items', key: function (it) { return it.id; }, clean: function (it) { return Ink.stripCache(it); } },
     track: { f: 'tracks', key: function (t) { return 's' + t.started; }, clean: function (t) { return { name: t.name, points: t.points, distance: t.distance, started: t.started }; } },
-    waypoints: { f: 'waypoints', key: function (w) { return w.time != null ? 't' + w.time : 'j' + hash(JSON.stringify(w)); }, clean: function (w) { return w; } },
+    // waypoints (photo points, actions, inspections): changed on two devices, joined (js/camera.js combine: the pin's details
+    // as last changed, the photos of both, an inspection question by question); the layer's forms and categories of both
+    waypoints: { f: 'waypoints', key: function (w) { return w.time != null ? 't' + w.time : 'j' + hash(JSON.stringify(w)); }, clean: function (w) { return w; },
+      combine: function (a, b) { return GC.camera && GC.camera.combine ? GC.camera.combine(a, b) : a; }, props: function (lp, rp) { return GC.camera && GC.camera.mergeProps ? GC.camera.mergeProps(lp, rp) : lp; } },
     // permits (js/permits.js): changed on two devices, the newer details win and both logs are kept. union: whenever this
     // device and the cloud differ, the two are joined (every permit, every step of each) whatever this device believes it
     // synced last, so a permit or a step of one (approved, closed…) is never lost: none is ever deleted, and a log only grows.
@@ -306,8 +309,8 @@
 
   /** Item-by-item three-way merge of a drawing/track/waypoint layer changed on both sides. */
   function mergeLayer(lo, ro, be) {
-    var li = info(lo), ri = info(ro), spec = li.spec, bk = (be && be.k) || {};
-    var out = li.p === (be && be.p) ? propsOf(ro) : propsOf(lo);
+    var li = info(lo), ri = info(ro), spec = li.spec, bk = (be && be.k) || {}, bp = be && be.p;
+    var out = li.p === bp ? propsOf(ro) : spec.props && ri.p !== bp && ri.p !== li.p ? spec.props(propsOf(lo), propsOf(ro)) : propsOf(lo); // settings changed on both: joined where the kind knows how
     var lmap = {}, larr = lo[spec.f] || [], rarr = ro[spec.f] || [];
     li.keys.forEach(function (k, i) { lmap[k] = i; });
     var items = [], seen = {};
@@ -401,9 +404,18 @@
       }
       // Update in place: other code (GPS recording, open sheets) may hold this layer object. Whether it is shown, and
       // its opacity, are this device's own.
-      var wasDefault = cur.shelfOn, wasStub = cur.kind === 'stub' && !cur.dl;
+      var wasDefault = cur.shelfOn, wasStub = cur.kind === 'stub' && !cur.dl, before = cur.kind === 'waypoints' && o.kind === 'waypoints' ? cur.waypoints || [] : null;
       Object.keys(cur).forEach(function (k) { if (k !== '_leaflet' && !(k in o) && !PERSONAL[k]) delete cur[k]; });
       Object.keys(o).forEach(function (k) { if (!PERSONAL[k] || cur[k] == null) cur[k] = o[k]; });
+      if (before) { // the same pin stays the same object, brought up to date: a card or form open on it keeps working on the live one
+        var spec = COLL.waypoints, mine = {}; before.forEach(function (it) { mine[spec.key(it)] = it; });
+        cur.waypoints = (cur.waypoints || []).map(function (it) {
+          var was = mine[spec.key(it)]; if (!was || was === it) return it;
+          Object.keys(was).forEach(function (k) { delete was[k]; }); // emptied first: its keys then come in the cloud copy's order (the same hash)
+          Object.keys(it).forEach(function (k) { was[k] = it[k]; });
+          icache.delete(was); return was;
+        });
+      }
       if (cur.kind === 'stub' && !cur.dl) cur.visible = false;
       else if (wasStub) cur.visible = o.visible !== false; // an older version's shelf stub, now listed (on or off as worked out above)
       else if (ws && cur.shelfOn && !wasDefault && !cur.picked) cur.visible = true;

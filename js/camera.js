@@ -57,9 +57,71 @@
   /** When the photo was taken: the camera's own time (EXIF), else when it was pinned. */
   function taken(w) { return w.taken || (w.photos && w.photos[0] && w.photos[0].t) || w.time; }
   function me() { var s = GC.settings || {}; return (s.cloud && s.cloud.device) || s.lastName || 'This device'; }
+  // ---------- the same photo point changed on two devices (js/cloud.js) ----------
+  // Each of a pin's own details (name, note, category, importance, tick, position, drawing) comes from whichever device
+  // changed it last (ft: field → time, set by every edit through touch); its photos are those of both, less the ones
+  // removed on either (rmPh); an inspection on it is joined question by question (js/inspect.js). The same result on
+  // every device, whichever copy is a and which b.
+  var JOINED = { photos: 1, insp: 1, rmPh: 1, ft: 1 };
+  function touch(w, fields) { var t = Date.now(); w.ft = Object.assign({}, w.ft); fields.forEach(function (k) { w.ft[k] = t; }); }
+  /** JSON with every object's keys in order, so two devices that hold the same data compare and hash the same. */
+  function canon(v) {
+    if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
+    if (v && typeof v === 'object') return '{' + Object.keys(v).sort().filter(function (k) { return v[k] !== undefined; }).map(function (k) { return JSON.stringify(k) + ':' + canon(v[k]); }).join(',') + '}';
+    return JSON.stringify(v);
+  }
+  /** A copy of o with its keys in order (a merged result is the same object, key for key, on every device). */
+  function sorted(o) { var r = {}; Object.keys(o).sort().forEach(function (k) { r[k] = o[k]; }); return r; }
+  function combine(a, b) {
+    var fa = a.ft || {}, fb = b.ft || {}, top = function (w, ft) { var t = w.time || 0; Object.keys(ft).forEach(function (k) { t = Math.max(t, ft[k] || 0); }); return t; };
+    var sa = top(a, fa), sb = top(b, fb), w = sb > sa ? b : sa > sb ? a : canon(b) > canon(a) ? b : a, o = w === a ? b : a;
+    var r = Object.assign({}, w), keys = {}, ft = {}, gone = {};
+    Object.keys(a).concat(Object.keys(b)).forEach(function (k) { if (!JOINED[k]) keys[k] = 1; });
+    Object.keys(keys).forEach(function (k) {
+      var ta = fa[k] || 0, tb = fb[k] || 0, src = ta > tb ? a : tb > ta ? b : (k in w ? w : o);
+      if (k in src) r[k] = src[k]; else delete r[k];
+    });
+    Object.keys(fa).concat(Object.keys(fb)).forEach(function (k) { ft[k] = Math.max(fa[k] || 0, fb[k] || 0); });
+    if (Object.keys(ft).length) r.ft = ft; else delete r.ft;
+    (a.rmPh || []).concat(b.rmPh || []).forEach(function (id) { gone[id] = 1; });
+    if (w.photos || o.photos) {
+      var seen = {}, ph = [];
+      (w.photos || []).concat(o.photos || []).forEach(function (p) { if (p && !seen[p.id] && !gone[p.id]) { seen[p.id] = 1; ph.push(p); } });
+      if (ph.length) r.photos = ph; else delete r.photos;
+    }
+    var rm = Object.keys(gone).sort(); if (rm.length) r.rmPh = rm; else delete r.rmPh;
+    if (a.insp && b.insp) r.insp = GC.insp && GC.insp.combine ? GC.insp.combine(a.insp, b.insp) : w.insp;
+    else if (a.insp || b.insp) r.insp = a.insp || b.insp;
+    return sorted(r);
+  }
+  /** The Photo points layer's settings changed on two devices: the forms and categories of both (a form changed on both:
+      its later version). Other settings: this device's. */
+  function mergeProps(lp, rp) {
+    var out = Object.assign({}, lp);
+    // in the same order on both devices: by the earliest place in either list, then by id
+    var join = function (a, b, better) {
+      var by = {}, pos = {};
+      [a || [], b || []].forEach(function (list) { list.forEach(function (x, i) {
+        if (!x || x.id == null) return; var c = by[x.id];
+        if (!c) by[x.id] = x; else if (better && better(x, c)) by[x.id] = x;
+        pos[x.id] = Math.min(pos[x.id] == null ? i : pos[x.id], i);
+      }); });
+      return Object.keys(by).sort(function (p, q) { return (pos[p] - pos[q]) || (p < q ? -1 : p > q ? 1 : 0); }).map(function (id) { return by[id]; });
+    };
+    if (lp.forms || rp.forms) out.forms = join(lp.forms, rp.forms, function (x, c) { var vx = x.v || 1, vc = c.v || 1; return vx > vc || (vx === vc && canon(x) > canon(c)); });
+    if (lp.cats || rp.cats) out.cats = join(lp.cats, rp.cats, function (x, c) { return canon(x) > canon(c); });
+    return out;
+  }
+  /** Notes photos taken off a pin, so another device's copy of the pin does not bring them back. */
+  function removedPhotos(w, refs) {
+    var keep = {}; (refs || []).forEach(function (r) { keep[r.id] = 1; });
+    (w.photos || []).forEach(function (p) { if (!keep[p.id] && (w.rmPh || []).indexOf(p.id) < 0) w.rmPh = (w.rmPh || []).concat([p.id]); });
+  }
+
   /** Ticks a photo point as checked (who and when), or unticks it. */
   function setChecked(l, w, on) {
     if (on) w.chk = { t: Date.now(), by: me() }; else delete w.chk;
+    touch(w, ['chk']);
     GC.renderLayer(l); GC.markDirty(l.id); GC.refreshLayers(true);
   }
   function checkedText(w) { return w.chk ? 'Checked by ' + w.chk.by + ' · ' + GC.fmtTime(w.chk.t) : 'Not checked yet'; }
@@ -307,7 +369,7 @@
       stopSketch();
       var al = GC.layerById(s.l.id) || s.l, w = (al.waypoints || []).filter(function (x) { return x.time === s.w.time; })[0];
       if (!w) { GC.toast('That action was deleted meanwhile.', 'warn'); return; }
-      var pin = sketchPin(items); w.sketch = items; if (pin) { w.lon = pin[0]; w.lat = pin[1]; }
+      var pin = sketchPin(items); w.sketch = items; if (pin) { w.lon = pin[0]; w.lat = pin[1]; } touch(w, ['sketch', 'lat', 'lon']);
       GC.renderLayer(al); GC.markDirty(al.id); GC.refreshLayers(true); GC.toast('Drawing updated.');
       GC.inspectWaypoint(al, w); return;
     }
@@ -348,6 +410,7 @@
     [].forEach.call(d.querySelectorAll('select'), function (s) {
       s.onchange = function () {
         if (s.getAttribute('data-k') === 'cat') w.cat = s.value; else { w.imp = +s.value; s.style.setProperty('--ic', impOf(w).c); }
+        touch(w, [s.getAttribute('data-k')]);
         GC.renderLayer(l); GC.markDirty(l.id); GC.refreshLayers(true); if (onChange) onChange();
       };
     });
@@ -422,7 +485,7 @@
   map.on('movestart zoomstart', function () { if (hold) { clearTimeout(hold.t); hold = null; } });
   map.getContainer().addEventListener('contextmenu', function (e) { e.preventDefault(); if (e.pointerType === 'touch' || !holdOk(e) || Date.now() < (GC.suppressClickUntil || 0)) return; dropAt(e.clientX, e.clientY); });
 
-  GC.camera = { capture: capture, layer: layer, icon: icon, shown: shown, isPhotoPt: isPhotoPt, label: label, cardBody: cardBody, catOf: catOf, impOf: impOf,
+  GC.camera = { canon: canon, sorted: sorted, touch: touch, combine: combine, mergeProps: mergeProps, removedPhotos: removedPhotos, capture: capture, layer: layer, icon: icon, shown: shown, isPhotoPt: isPhotoPt, label: label, cardBody: cardBody, catOf: catOf, impOf: impOf,
     optionsHtml: optionsHtml, bindOptions: bindOptions, IMP: IMP, CATS: CATS, cats: cats, taken: taken, setChecked: setChecked, checkedText: checkedText, pinSvg: pinSvg,
     newAction: newAction, drawAction: drawAction, geomInfo: geomInfo, kindOf: kindOf, symbol: symbol,
     sketch: sketch, sketching: function () { return !!SK; }, inkEl: inkEl, drawInk: drawInk, sketchThumb: sketchThumb, sketchBounds: sketchBounds, shapeOf: shapeOf, marks: marks };

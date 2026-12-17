@@ -105,6 +105,34 @@
     if (it.t === 'map') return v && v.s && v.s.length ? 'Map sketch · ' + v.s.length + (v.s.length === 1 ? ' mark' : ' marks') : '';
     return v == null ? '' : String(v);
   }
+  /** The same inspection changed on two devices (or here while the sync brought another device's changes): each
+      question as last changed (its time in at; an older version's untimed answers fill in only what the other lacks),
+      the photos of both (less the ones removed on either: rmPh), completed when completed on either (first completion
+      kept), the latest change noted. The same result on every device, whichever is x and y. */
+  function combine(x, y) {
+    var top = function (s) { var t = Math.max(s.ed ? s.ed.t || 0 : 0, s.t1 || 0, s.t0 || 0); Object.keys(s.at || {}).forEach(function (k) { t = Math.max(t, s.at[k] || 0); }); return t; };
+    var tx = top(x), ty = top(y), w = ty > tx ? y : tx > ty ? x : GC.camera.canon(y) > GC.camera.canon(x) ? y : x, o = w === x ? y : x;
+    var r = Object.assign({}, w), aw = w.at || {}, ao = o.at || {}, keys = {}, gone = {}, at = {};
+    [w, o].forEach(function (z) { ['a', 'c', 'p', 'at'].forEach(function (k) { Object.keys(z[k] || {}).forEach(function (q) { keys[q] = 1; }); }); (z.rmPh || []).forEach(function (id) { gone[id] = 1; }); });
+    r.a = {}; r.c = {}; r.p = {};
+    Object.keys(keys).sort().forEach(function (q) {
+      var t1 = aw[q] || 0, t2 = ao[q] || 0, z = t2 > t1 ? o : w, u = z === w ? o : w;
+      ['a', 'c'].forEach(function (k) { var v = (z[k] || {})[q]; if (v === undefined && t1 === t2) v = (u[k] || {})[q]; if (v !== undefined) r[k][q] = v; });
+      var seen = {}, ph = [];
+      ((z.p || {})[q] || []).concat((u.p || {})[q] || []).forEach(function (ref) { if (ref && !seen[ref.id] && !gone[ref.id]) { seen[ref.id] = 1; ph.push(ref); } });
+      if (ph.length) r.p[q] = ph;
+      if (t1 || t2) at[q] = Math.max(t1, t2);
+    });
+    if (Object.keys(at).length) r.at = at; else delete r.at;
+    var rm = Object.keys(gone).sort(); if (rm.length) r.rmPh = rm; else delete r.rmPh;
+    if ((o.v || 1) > (w.v || 1) && o.items) { r.items = o.items; r.v = o.v; r.fn = o.fn; }
+    var done = [x, y].filter(function (z) { return z.st === 'done'; }).sort(function (p, q) { return ((p.t1 || 0) - (q.t1 || 0)) || (String(p.by) < String(q.by) ? -1 : String(p.by) > String(q.by) ? 1 : 0); })[0];
+    if (done) { r.st = 'done'; r.t1 = done.t1; r.by = done.by; }
+    var eds = [x.ed, y.ed].filter(Boolean).sort(function (p, q) { return ((q.t || 0) - (p.t || 0)) || (String(p.by) < String(q.by) ? -1 : 1); });
+    if (eds.length) r.ed = eds[0]; else delete r.ed;
+    if (r.items) r.fails = tally(r).fails;
+    return GC.camera.sorted(r);
+  }
   function status(x) {
     var t = tally(x);
     if (x.st !== 'done') return { k: 'draft', n: 'Draft · ' + t.n + ' of ' + t.of + ' answered', c: AMBER };
@@ -433,6 +461,7 @@
     var w0 = o.w && o.w.insp ? o.w : null, f = o.form || o.preview;
     var x = w0 ? JSON.parse(JSON.stringify(w0.insp)) : { f: f.id, fn: f.name, v: f.v || 1, items: JSON.parse(JSON.stringify(f.items)), a: {}, c: {}, p: {}, st: 'draft', by: me(), t0: Date.now() };
     x.a = x.a || {}; x.c = x.c || {}; x.p = x.p || {};
+    var orig = JSON.parse(JSON.stringify(x)); // as opened: what this session changes is told apart on saving
     var ro = !!(o.l && o.l.locked), pads = {}, timer = null, saved = false;
     var here = function () { var w = o.w; if (w && w.lat != null) return { lat: w.lat, lon: w.lon }; var p = where(o); return { lat: p.lat, lon: p.lon }; };
     var newer = w0 && formById(x.f) && (formById(x.f).v || 1) > (x.v || 1);
@@ -540,7 +569,27 @@
         if (done) { if (x.st !== 'done') { x.t1 = Date.now(); x.by = me(); } else x.ed = { t: Date.now(), by: me() }; x.st = 'done'; }
         else if (x.st !== 'done') x.st = 'draft';
         x.fails = t.fails;
+        // the questions changed in this session carry the time, so they count over another device's older changes;
+        // a photo removed here is noted, so the other device's copy of it does not bring it back
+        var now = Date.now(), same = function (u, v) { return JSON.stringify(u) === JSON.stringify(v); }, ids = {};
+        x.at = Object.assign({}, x.at);
+        ['a', 'c', 'p'].forEach(function (k) { [x, orig].forEach(function (z) { Object.keys(z[k] || {}).forEach(function (id) { ids[id] = 1; }); }); });
+        Object.keys(ids).forEach(function (id) {
+          if (same(x.a[id], orig.a[id]) && same(x.c[id], orig.c[id]) && same(x.p[id], orig.p[id])) return;
+          x.at[id] = now;
+          var kept = {}; (x.p[id] || []).forEach(function (r) { kept[r.id] = 1; });
+          (orig.p[id] || []).forEach(function (r) { if (!kept[r.id] && (x.rmPh || []).indexOf(r.id) < 0) x.rmPh = (x.rmPh || []).concat([r.id]); });
+        });
+        if (!Object.keys(x.at).length) delete x.at;
         var nm = q('#if-name') ? q('#if-name').value.trim() : '';
+        if (l && !GC.layerById(l.id)) l = null; // its layer was removed meanwhile
+        if (w) { // the pin as it is now: a sync may have brought a new copy of it while this was open
+          l = l || layer(true);
+          var cur = (l.waypoints || []).filter(function (y) { return y.time === w.time; })[0];
+          if (!cur) { cur = w; l.waypoints = (l.waypoints || []).concat([w]); } // deleted elsewhere meanwhile: kept, with this work
+          w = cur;
+          if (w.insp) x = combine(w.insp, x); // another device's changes to it meanwhile stay
+        }
         if (!w) {
           l = layer(true); ensureCat(l);
           var p = where(o), base = o.feat ? o.feat.n + ' – ' + x.fn : x.fn, n = l.waypoints.filter(function (y) { return y.insp && (o.feat ? y.name && y.name.indexOf(base) === 0 : y.insp.f === x.f); }).length + 1;
@@ -548,11 +597,11 @@
           if (o.feat) w.feat = o.feat;
           l.waypoints.push(w);
           if (p.src === 'centre' && !o.feat) GC.toast('No GPS fix yet, so the inspection is at the map centre. Tap it › More › Move pin to put it in the right spot.', 'warn', 8000);
-        } else { ensureCat(l); if (nm) w.name = nm; if (w.cat == null) w.cat = CAT.id; }
-        w.insp = x; saved = true;
+        } else { ensureCat(l); if (nm && nm !== w.name) { w.name = nm; GC.camera.touch(w, ['name']); } if (w.cat == null) w.cat = CAT.id; }
+        w.insp = x; saved = true; orig = JSON.parse(JSON.stringify(x));
         if (!l.visible) l.visible = true;
         GC.renderLayer(l); GC.applyLayerState(); GC.markDirty(l.id, true); GC.refreshLayers(true); GC.saveNow && GC.saveNow();
-        GC.toast(done ? '“' + w.name + '” complete' + (t.fails ? ': ' + t.fails + ' failed item' + (t.fails === 1 ? '' : 's') + ' flagged.' : ', no failed items.') : 'Draft saved: open it from Inspections or its pin to carry on.', done && t.fails ? 'warn' : 'ok', 6000);
+        GC.toast(done ? '“' + w.name + '” complete' + (x.fails ? ': ' + x.fails + ' failed item' + (x.fails === 1 ? '' : 's') + ' flagged.' : ', no failed items.') : 'Draft saved: open it from Inspections or its pin to carry on.', done && x.fails ? 'warn' : 'ok', 6000);
         o.l = l; o.w = w;
         return true;
       };
@@ -791,7 +840,7 @@
   // ---------- wiring ----------
   var btn = GC.$('btn-insp'); if (btn) btn.onclick = function () { open(); };
   apply();
-  GC.insp = { open: open, start: start, fill: fill, on: on, apply: apply, cardBlock: cardBlock, moreItems: moreItems, csv: csv, featBlock: featBlock, featMore: featMore, linked: linked, placeOn: placeOn, all: all, forms: forms, saveForms: saveForms,
+  GC.insp = { combine: combine, open: open, start: start, fill: fill, on: on, apply: apply, cardBlock: cardBlock, moreItems: moreItems, csv: csv, featBlock: featBlock, featMore: featMore, linked: linked, placeOn: placeOn, all: all, forms: forms, saveForms: saveForms,
     status: status, CAT: CAT, sketchEdit: sketchEdit, sketchCanvas: sketchCanvas, lib: { failed: failed, tally: tally, answered: answered, answerText: answerText, status: status, asks: asks, ruleText: ruleText, optLabel: optLabel,
       sketchCanvas: sketchCanvas, day: day, me: me, takesPhotos: takesPhotos, RED: RED, GREEN: GREEN, AMBER: AMBER },
     _test: { ruleText: ruleText, failed: failed, tally: tally, answerText: answerText, examples: examples, needsPhoto: needsPhoto } };

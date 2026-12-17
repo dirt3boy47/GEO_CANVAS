@@ -477,14 +477,14 @@
     if (cam) { var bd = document.createElement('div'); if (w.insp && GC.insp) bd.appendChild(GC.insp.cardBlock(l, w)); bd.appendChild(GC.camera.cardBody(l, w, function () { var s = c && c.root.querySelector('.gc-sub'); if (s) s.textContent = l.name + ' · ' + GC.camera.label(l, w); })); bd.insertAdjacentHTML('beforeend', body); body = bd; }
     var c = GC.card.open({ ll: ll, title: w.name || 'Waypoint', sub: l.name + ' · ' + (cam ? GC.camera.label(l, w) : 'waypoint'), body: body, at: [w.lon, w.lat], zoom: shape ? GC.card.boundsOf(shape) : L.latLngBounds(ll, ll),
       target: shape || null, highlight: w.geom || null,
-      photos: { refs: w.photos || [], onChange: l.locked ? null : function (refs) { if (refs.length) w.photos = refs; else delete w.photos; GC.renderLayer(l); GC.markDirty(l.id); } },
-      note: l.locked ? null : { text: w.note || '', save: function (t) { w.note = t; GC.renderLayer(l); GC.markDirty(l.id); } },
+      photos: { refs: w.photos || [], onChange: l.locked ? null : function (refs) { if (GC.camera) GC.camera.removedPhotos(w, refs); if (refs.length) w.photos = refs; else delete w.photos; GC.renderLayer(l); GC.markDirty(l.id); } },
+      note: l.locked ? null : { text: w.note || '', save: function (t) { w.note = t; if (GC.camera) GC.camera.touch(w, ['note']); GC.renderLayer(l); GC.markDirty(l.id); } },
       more: (GC.insp && cam ? GC.insp.moreItems(l, w) : []).concat(GC.parcels && w.geom && w.geom.type === 'LineString' ? [{ label: 'Parcels along this line', fn: function () { GC.closeInspector(); GC.parcels.forLine(w.name || 'the action line', w.geom); } }] : []).concat(sectionItem(w.name || 'Action line', w.geom)).concat(l.locked ? [] : (w.sketch ? [{ label: 'Edit drawing', fn: function () { GC.camera.sketch({ l: l, w: w }); } }] : w.geom ? [] : [
         { label: 'Move pin', fn: function () {
           GC.closeInspector(); GC.toast('Tap the map where “' + (w.name || 'the waypoint') + '” should be.', null, 8000);
-          GC.placeOnce = function (p) { w.lat = Math.round(p.lat * 1e7) / 1e7; w.lon = Math.round(p.lng * 1e7) / 1e7; w.acc = null; w.moved = true; GC.renderLayer(l); GC.markDirty(l.id); GC.toast('Moved.'); GC.inspectWaypoint(l, w); };
+          GC.placeOnce = function (p) { w.lat = Math.round(p.lat * 1e7) / 1e7; w.lon = Math.round(p.lng * 1e7) / 1e7; w.acc = null; w.moved = true; if (GC.camera) GC.camera.touch(w, ['lat', 'lon', 'acc', 'moved']); GC.renderLayer(l); GC.markDirty(l.id); GC.toast('Moved.'); GC.inspectWaypoint(l, w); };
         } }]).concat(l.locked ? [] : [
-        { label: 'Rename', fn: function () { GC.prompt('Rename', w.name || '', 'Name', 'Rename').then(function (n) { if (!n) return; w.name = n; GC.renderLayer(l); GC.markDirty(l.id); GC.refreshLayers(true); GC.inspectWaypoint(l, w); }); } },
+        { label: 'Rename', fn: function () { GC.prompt('Rename', w.name || '', 'Name', 'Rename').then(function (n) { if (!n) return; w.name = n; if (GC.camera) GC.camera.touch(w, ['name']); GC.renderLayer(l); GC.markDirty(l.id); GC.refreshLayers(true); GC.inspectWaypoint(l, w); }); } },
         { label: 'Delete', danger: true, fn: function () { l.waypoints = l.waypoints.filter(function (x) { return x !== w; }); GC.renderLayer(l); GC.markDirty(l.id); GC.refreshLayers(true); GC.closeInspector(); } }])) });
   };
 

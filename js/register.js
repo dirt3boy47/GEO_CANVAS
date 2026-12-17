@@ -168,13 +168,14 @@
           var sel = e.target; sel.value = w.cat || 'gen';
           GC.prompt('New category', '', 'e.g. Tree removal, Fencing', 'Add').then(function (v) {
             var c = v && addCat(x.l, v); if (!c) return;
-            w.cat = c.id; GC.renderLayer(x.l); GC.markDirty(x.l.id); GC.refreshLayers(true);
+            w.cat = c.id; cam.touch(w, ['cat']); GC.renderLayer(x.l); GC.markDirty(x.l.id); GC.refreshLayers(true);
             GC.toast('“' + (w.name || 'Action') + '” is now “' + c.name + '”.'); open();
           });
           return;
         }
         if (k === 'cat') w.cat = e.target.value;
         if (k === 'imp') { w.imp = +e.target.value; r.style.setProperty('--ic', cam.impOf(w).c); }
+        if (k === 'cat' || k === 'imp') cam.touch(w, [k]);
         GC.renderLayer(x.l); GC.markDirty(x.l.id); GC.refreshLayers(true);
       });
       bodyEl.addEventListener('click', function (e) {
