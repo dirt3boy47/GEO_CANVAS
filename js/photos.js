@@ -283,6 +283,7 @@
       else if (l.kind === 'waypoints') {
         (l.waypoints || []).forEach(function (w) {
           add(w.photos);
+          (w.adds || []).forEach(function (e) { add(e.ph); }); // a dilapidation addendum's photos
           ['insp', 'pre', 'post'].forEach(function (s) { // inspection answers' photos (js/inspect.js); a dilapidation asset's pre-con and close-out (js/dilap.js)
             var x = w[s]; if (x) { Object.keys(x.p || {}).forEach(function (k) { add(x.p[k]); }); (x.items || []).forEach(function (it) { add(it.ref); }); }
           });

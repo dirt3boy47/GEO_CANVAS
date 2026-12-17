@@ -504,7 +504,7 @@
   }
 
   GC.xlsxBook = { book: book, sheetName: sheetName, serial: serial, ST: ST, DX: DX, colName: colName };
-  GC.inspReport = { report: report, pdf: pdf, xlsx: xlsx, _: { rr: rr, pill: pill, kindOf: kindOf, cfRules: cfRules } };
+  GC.inspReport = { report: report, pdf: pdf, xlsx: xlsx, _: { rr: rr, pill: pill, kindOf: kindOf, cfRules: cfRules, fit: fit, C: C, stamp: stamp, imgJpeg: imgJpeg, photoJpeg: photoJpeg } };
   GC.insp.pdf = pdf;
   GC.insp.report = report;
   GC.insp.xlsx = xlsx;

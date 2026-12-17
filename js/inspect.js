@@ -492,7 +492,7 @@
       var rt = ruleText(it), crit = rt && it.t !== 'pf' ? '<small class="in-crit">Fails if ' + (it.t === 'num' || it.t === 'date' ? '' : 'the answer is ') + esc(rt) + '</small>' : '';
       var phq = it.phq && extra && it.t !== 'photo' ? '<small class="in-phreq">Photo required' + (it.phq === 'fail' ? ' if it fails' : '') + '</small>' : '';
       return '<div class="in-q' + (failed(it, v, x) ? ' fail' : '') + '" data-id="' + id + '"><div class="in-ql">' + esc(it.q) + req + (it.help ? '<small>' + esc(it.help) + '</small>' : '') + crit + phq + '</div>' +
-        (it.ref && it.ref.length ? '<div class="in-refwrap"><small>Reference</small><div class="in-phs in-refs"></div></div>' : '') + h +
+        (it.ref && it.ref.length ? '<div class="in-refwrap"><small>Reference</small><div class="in-phs in-refs"></div></div>' : '') + h + (o.extra ? o.extra(it) : '') +
         (extra ? (cmt ? '<textarea class="in-cmt" rows="1" placeholder="Comment (optional)"' + (x.c[it.id] ? '' : ' hidden') + '>' + esc(x.c[it.id] || '') + '</textarea>' : '') +
           '<div class="in-phs in-ans"></div><div class="in-qb">' + (cmt ? '<button type="button" class="link" data-cmt>' + (x.c[it.id] ? '' : '+ Comment') + '</button>' : '') + '<button type="button" class="link" data-ph>+ Photo</button></div>' : '') + '</div>';
     };

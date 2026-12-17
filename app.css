@@ -1378,3 +1378,15 @@ body:not(.dilap) .dilap-only { display: none !important; }
 .dl-pin span.todo { color: #6d4c41; border-color: #6d4c41; border-style: dashed; }
 @media (max-width: 640px) { .dl-fields { grid-template-columns: 1fr; } .dl-head .dl-tabs { margin-left: 0; order: 3; width: 100%; } }
 .dl-lotpin span { display: flex; align-items: center; justify-content: center; height: 22px; padding: 0 6px; border-radius: 11px; background: var(--c); color: #fff; font: 700 11.5px/1 var(--font); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.35); box-sizing: border-box; white-space: nowrap; }
+.dl-seal { margin-top: 6px; font-size: 13px; }
+.dl-seal.ok { color: #1e7b3a; } .dl-seal.bad { color: var(--danger); font-weight: 600; }
+.dl-adds { margin: 10px 0; display: flex; flex-direction: column; gap: 6px; }
+.dl-add { background: color-mix(in srgb, #f29900 12%, transparent); border-left: 3px solid #d98200; border-radius: 8px; padding: 7px 10px; font-size: 13px; line-height: 1.35; }
+.dl-add b { color: #a15c00; margin-right: 4px; }
+.in-q .dl-adds { margin: 8px 0 0; }
+.dl-adph:empty { display: none; }
+.dl-adph { margin-top: 6px; }
+.dl-hist { margin: 10px 0; font-size: 13px; }
+.dl-hist summary { cursor: pointer; font-weight: 650; color: var(--muted); }
+.dl-hist ol { margin: 6px 0 0; padding-left: 18px; max-height: 220px; overflow: auto; }
+.dl-hist li { margin: 3px 0; } .dl-hist li span { color: var(--muted); }

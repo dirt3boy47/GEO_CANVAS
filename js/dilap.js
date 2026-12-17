@@ -40,6 +40,9 @@
   function isAdmin() { var t = GC.cloud && GC.cloud.team && GC.cloud.team(); return !t || !t.role || t.role === 'owner' || t.role === 'admin'; }
   function touch(w, fields) { GC.camera.touch(w, fields); }
   function r7(v) { return Math.round(v * 1e7) / 1e7; }
+  /** The record's history: who did what, when. Only ever added to (each device's entries are joined, js/camera.js). */
+  function logE(w, e) { w.log = (w.log || []).concat([{ id: global.Ink.uid(), t: Date.now(), by: me(), e: e }]); }
+  function q3(v) { return '“' + v + '”'; }
 
   // ---------- the layer ----------
   function layer(create) {
@@ -205,7 +208,7 @@
       if (have[lp]) { out.had++; return; }
       have[lp] = 1;
       var c = centre(g) || [0, 0];
-      add.push({ k: 'lot', time: lotTime(lp), lp: lp, name: p.name || ('Lot on ' + lp), lat: r7(c[1]), lon: r7(c[0]), geom: g, tenure: p.tenure || '', ch: p.chainage || '', area: Math.round(Math.abs(p.area_m2 || areaOf(g))), by: me(), t0: Date.now() });
+      add.push({ k: 'lot', time: lotTime(lp), lp: lp, name: p.name || ('Lot on ' + lp), lat: r7(c[1]), lon: r7(c[0]), geom: g, tenure: p.tenure || '', ch: p.chainage || '', area: Math.round(Math.abs(p.area_m2 || areaOf(g))), by: me(), t0: Date.now(), log: [{ id: global.Ink.uid(), t: Date.now(), by: me(), e: 'Lot added' }] });
       out.added++;
     });
     if (add.length) { l.waypoints = items(l).concat(add); save(l); }
@@ -252,6 +255,7 @@
       var nos = assets(l).filter(function (a) { return a.lot === target.lp; }).map(function (a) { return a.no || 0; });
       var a = { k: 'asset', time: newTime(l), taken: Date.now(), ty: type.id, no: (nos.length ? Math.max.apply(null, nos) : 0) + 1, lot: target.lp, name: '', lat: p.lat, lon: p.lon, acc: p.acc, by: me() };
       if (!inside(pt, target.geom)) a.out = true;
+      logE(a, 'Captured: ' + typeOf(type.id).n + ' at ' + p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + (p.src === 'gps' ? ' (GPS ±' + Math.round(p.acc || 0) + ' m)' : ' (map centre: no GPS fix)'));
       l.waypoints = items(l).concat([a]); save(l);
       if (p.src === 'centre') GC.toast('No GPS fix yet, so the asset is at the map centre. Open it › Move to my GPS position once you have a fix.', 'warn', 8000);
       fillPre(a, function () { assetScreen(a, back); });
@@ -281,7 +285,9 @@
       GC.toast('There is no pre-construction form for ' + (w.k === 'lot' ? 'the lot' : typeOf(w.ty).n.toLowerCase()) + ' yet: Dilapidation › Forms › Add starter forms, or build one.', 'warn', 8000);
       if (back) back(); return;
     }
-    GC.insp.fill({ l: l, w: w, form: f, slot: 'pre', label: w.k === 'lot' ? w.lp : code(w, l) + (w.name ? ' · ' + w.name : ''), formById: formById, ro: locked, camera: true, mkLayer: function () { return layer(true); }, back: back });
+    GC.insp.fill({ extra: function (it) { return addsHtml(live(w, l), it.id); },
+      onSave: function (w2, x2, done) { logE(w2, (w2.k === 'lot' ? 'Lot form' : 'Pre-con form') + (done ? ' completed' : ' saved as a draft') + ' (' + x2.fn + ')'); save(l); },
+      l: l, w: w, form: f, slot: 'pre', label: w.k === 'lot' ? w.lp : code(w, l) + (w.name ? ' · ' + w.name : ''), formById: formById, ro: locked, camera: true, mkLayer: function () { return layer(true); }, back: back });
   }
   function canEdit(a) { var lot = lotOf(a); return !(lot && lot.preDone) && !a.void; }
   function drawShape(a, back) {
@@ -294,7 +300,7 @@
         var l = layer(true), w = live(a, l); w.geom = g;
         var mid = g.type === 'Polygon' ? centre(g) : g.coordinates[Math.floor(g.coordinates.length / 2)];
         if (mid) { w.lat = r7(mid[1]); w.lon = r7(mid[0]); }
-        touch(w, ['geom', 'lat', 'lon']); save(l); assetScreen(w, back);
+        touch(w, ['geom', 'lat', 'lon']); logE(w, (g.type === 'Polygon' ? 'Area' : 'Line') + ' drawn'); save(l); assetScreen(w, back);
       }, cancel: function () { assetScreen(a, back); } });
   }
 
@@ -349,34 +355,141 @@
     var lf = lot.pre ? (lot.pre.st === 'done' ? 'Lot form ✓' : 'Lot form (continue)') : 'Lot form';
     GC.modal('<div class="dl"><div class="dl-head"><h2>' + esc(lot.lp) + '</h2>' + chip(stg) + '<span class="spacer"></span><button class="ib" data-a="x" aria-label="Close">✕</button></div>' +
       '<p class="sub">' + esc([lot.name, lot.tenure, lot.ch, lot.area ? GC.fmtArea ? GC.fmtArea(lot.area) : lot.area + ' m²' : ''].filter(Boolean).join(' · ')) + '</p>' + upLine() +
-      (locked ? '<p class="hint dl-lock">🔒 Pre-con complete: marked by ' + esc(lot.preDone.by) + ' · ' + GC.fmtTime(lot.preDone.t) + '. Its answers and photos can no longer be changed.</p>' : '') +
+      (locked ? '<div class="hint dl-lock">🔒 Pre-con complete: marked by ' + esc(lot.preDone.by) + ' · ' + GC.fmtTime(lot.preDone.t) + '. Its answers and photos can no longer be changed; correct a mistake with <b>+ Addendum</b> on the lot or the asset.<div class="dl-seal">Checking the record’s fingerprints…</div></div>' : '') +
       '<div class="dl-fields"><label>Landholder<input type="text" data-k="lh" value="' + esc(lot.lh || '') + '"></label><label>Contact<input type="text" data-k="ct" value="' + esc(lot.ct || '') + '" placeholder="Phone, email"></label>' +
       '<label class="wide">Access notes<textarea data-k="notes" rows="2" placeholder="Gates, codes, dogs, where to park">' + esc(lot.notes || '') + '</textarea></label></div>' +
-      '<div class="row-btns"><button class="btn' + (lot.pre ? '' : ' primary') + '" data-a="lotform">' + lf + '</button>' + (locked ? '' : '<button class="btn primary" data-a="asset">+ Asset</button>') +
-      '<button class="btn" data-a="map">Show on map</button></div>' +
+      '<div class="row-btns"><button class="btn' + (lot.pre ? '' : ' primary') + '" data-a="lotform">' + lf + '</button>' + (locked ? '<button class="btn" data-a="add">+ Addendum</button>' : '<button class="btn primary" data-a="asset">+ Asset</button>') +
+      '<button class="btn" data-a="map">Show on map</button><button class="btn" data-a="pdf">PDF report</button></div>' +
       '<div class="pop-title small">Assets (' + as.length + ')</div><div class="list dl-alist">' + (as.length ? as.map(function (a, i) {
         var s = aStage(a, lot);
         return '<button class="item" data-i="' + i + '"><i class="dl-sym">' + esc(typeOf(a.ty).s) + '</i><div class="grow"><b>' + esc(code(a, l)) + '</b> ' + aChip(s) + '<small>' + esc([typeOf(a.ty).n, a.name, a.out ? 'outside the lot boundary: check its position' : ''].filter(Boolean).join(' · ')) + '</small></div></button>';
-      }).join('') : '<p class="hint">No assets yet. Stand at each one and tap + Asset.</p>') + '</div>' +
+      }).join('') : '<p class="hint">No assets yet. Stand at each one and tap + Asset.</p>') + '</div>' + addsHtml(lot) + histHtml(lot) +
       '<div class="actions"><button class="btn" data-a="back">All lots</button><span class="spacer"></span>' +
       (locked ? (isAdmin() ? '<button class="btn" data-a="reopen">Reopen pre-con…</button>' : '') : '<button class="btn primary" data-a="done">Mark pre-con complete</button>') + '</div></div>', function (el, close) {
       var qq = function (s) { return el.querySelector(s); };
       qq('[data-a=x]').onclick = close;
       qq('[data-a=back]').onclick = function () { open('lots'); };
       [].forEach.call(el.querySelectorAll('.dl-fields [data-k]'), function (inp) {
-        inp.onchange = function () { var w = live(lot, l), k = inp.getAttribute('data-k'), v = inp.value.trim(); if ((w[k] || '') === v) return; if (v) w[k] = v; else delete w[k]; touch(w, [k]); save(l); lot = w; };
+        inp.onchange = function () {
+          var w = live(lot, l), k = inp.getAttribute('data-k'), v = inp.value.trim(), was = w[k] || ''; if (was === v) return;
+          if (v) w[k] = v; else delete w[k]; touch(w, [k]);
+          logE(w, { lh: 'Landholder', ct: 'Contact', notes: 'Access notes' }[k] + (was ? ' changed from ' + q3(was) : ' set') + (v ? ' to ' + q3(v) : ' to nothing')); save(l); lot = w;
+        };
       });
       qq('[data-a=lotform]').onclick = function () { fillPre(lot, back); };
       if (qq('[data-a=asset]')) qq('[data-a=asset]').onclick = function () { pickType(lot, back); };
       qq('[data-a=map]').onclick = function () { close(); showOnMap(lot.geom); };
+      qq('[data-a=pdf]').onclick = function () { if (GC.dilapReport) GC.dilapReport.pdf(lot.lp); };
+      if (qq('[data-a=add]')) qq('[data-a=add]').onclick = function () { addendum(lot, back); };
+      paintAdds(el, lot);
+      if (locked) sealCheck(lot, l).then(function (r) { var d = qq('.dl-seal'); if (d) { d.className = 'dl-seal' + (r.ok ? ' ok' : ' bad'); d.textContent = r.text; } });
       [].forEach.call(el.querySelectorAll('.dl-alist [data-i]'), function (b) { b.onclick = function () { assetScreen(as[+b.getAttribute('data-i')], back); }; });
       if (qq('[data-a=done]')) qq('[data-a=done]').onclick = function () { markDone(lot, back); };
       if (qq('[data-a=reopen]')) qq('[data-a=reopen]').onclick = function () {
         GC.prompt('Why reopen the pre-con of ' + lot.lp + '?', '', 'The reason is kept with the lot', 'Reopen').then(function (why) {
           if (!why) { back(); return; }
-          var w = live(lot, l); w.reopened = (w.reopened || []).concat([{ t: Date.now(), by: me(), why: why, was: w.preDone }]); delete w.preDone; touch(w, ['preDone', 'reopened']); save(l);
+          var w = live(lot, l); w.reopened = (w.reopened || []).concat([{ t: Date.now(), by: me(), why: why, was: w.preDone }]); delete w.preDone; touch(w, ['preDone', 'reopened']);
+          logE(w, 'Pre-con reopened: ' + why); save(l);
           GC.toast('Pre-con of ' + lot.lp + ' reopened.'); lotScreen(w);
         });
+      };
+    });
+  }
+  // ---------- the seal: each record's fingerprint when the lot was marked complete ----------
+  function recHash(x) { return x ? GC.photos.sha256(new TextEncoder().encode(GC.camera.canon(x))) : Promise.resolve(null); }
+  /** { lot: fingerprint of the lot form, a: { asset time: fingerprint of its pre-con form } } */
+  function seal(lot, l) {
+    var as = assetsOf(lot, l).filter(function (a) { return !a.void; }), out = { lot: null, a: {} };
+    return recHash(lot.pre).then(function (h) { out.lot = h; return Promise.all(as.map(function (a) { return recHash(a.pre).then(function (h2) { out.a[a.time] = h2; }); })); }).then(function () { return out; });
+  }
+  /** Checks a locked lot's records against its seal: { ok, text, bad: { 'lot' | asset time: why } }. A device that was offline
+      when the lot was locked may still have changed a form; that change is kept, and shown here, in the PDF and the Excel. */
+  function sealCheck(lot, l) {
+    var sl = lot.preDone && lot.preDone.seal, bad = {};
+    if (!sl) return Promise.resolve({ ok: true, none: true, bad: bad, text: 'Locked before records were sealed (no fingerprints to check).' });
+    var as = assetsOf(lot, l).filter(function (a) { return !a.void; });
+    return recHash(lot.pre).then(function (h) { if (h !== sl.lot) bad.lot = 'changed'; return Promise.all(as.map(function (a) {
+      if (!(a.time in sl.a)) { bad[a.time] = 'added'; return null; }
+      return recHash(a.pre).then(function (h2) { if (h2 !== sl.a[a.time]) bad[a.time] = 'changed'; });
+    })); }).then(function () {
+      var n = Object.keys(bad).length, names = Object.keys(bad).map(function (k) { if (k === 'lot') return 'the lot form'; var a = as.filter(function (y) { return String(y.time) === k; })[0]; return a ? code(a, l) + (bad[k] === 'added' ? ' (added after)' : '') : k; });
+      return { ok: !n, bad: bad, text: n ? '⚠ Changed after it was locked: ' + names.join(', ') + '. Probably by a device that was offline when it was marked complete; the change is kept. Check it, and add an addendum if it needs one.'
+        : '✓ Sealed: the lot form and ' + Object.keys(sl.a).length + ' asset record' + (Object.keys(sl.a).length === 1 ? '' : 's') + ' match their fingerprints from when it was marked complete.' };
+    });
+  }
+
+  // ---------- addenda: corrections to a locked record, beside the original ----------
+  function addsFor(w, qid) { return (w.adds || []).filter(function (e) { return qid == null || e.q === qid; }); }
+  function addLine(e) { return GC.fmtTime(e.t) + ' · ' + e.by + ' — ' + e.qn + (e.was != null && e.was !== '' ? ': ' + e.was + ' » ' : ': ') + (e.now || (e.ph && e.ph.length ? e.ph.length + ' photo' + (e.ph.length === 1 ? '' : 's') : '')) + '. Why: ' + e.why; }
+  /** The addenda of a record (or of one question, for the form), as HTML. */
+  function addsHtml(w, qid) {
+    var list = addsFor(w, qid); if (!list.length) return '';
+    return '<div class="dl-adds">' + (qid == null ? '<div class="pop-title small">Addenda (' + list.length + ')</div>' : '') + list.map(function (e) {
+      return '<div class="dl-add" data-ad="' + esc(e.id) + '"><b>Addendum</b> ' + esc(addLine(e)) + (e.ph && e.ph.length ? '<div class="dl-adph"></div>' : '') + '</div>';
+    }).join('') + '</div>';
+  }
+  function paintAdds(el, w) { [].forEach.call(el.querySelectorAll('.dl-add[data-ad]'), function (d) { var e = (w.adds || []).filter(function (y) { return y.id === d.getAttribute('data-ad'); })[0], box = d.querySelector('.dl-adph'); if (e && box) GC.photos.strip(box, e.ph, {}); }); }
+  function histHtml(w) {
+    var h = (w.log || []).slice().reverse(); if (!h.length) return '';
+    return '<details class="dl-hist"><summary>History (' + h.length + ')</summary><ol>' + h.map(function (e) { return '<li><span>' + esc(GC.fmtTime(e.t)) + ' · ' + esc(e.by) + '</span> ' + esc(e.e) + '</li>'; }).join('') + '</ol></details>';
+  }
+  /** Adds an addendum to a lot or an asset whose pre-con is locked: what it corrects, the correction, why, photos. */
+  function addendum(w0, back) {
+    var l = layer(true), w = live(w0, l), x = w.pre, isLot = w.k === 'lot', lib = GC.insp.lib, ph = [];
+    var qs = x ? x.items.filter(function (it) { return it.t !== 'head' && it.t !== 'sig' && it.t !== 'map'; }) : [];
+    var opts = qs.map(function (it) { return [it.id, it.q]; }).concat(isLot ? [] : [['_pos', 'Position (to my GPS position)'], ['_type', 'Type']]).concat([['_note', 'Something else (a note)']]);
+    var name = isLot ? w.lp : code(w, l);
+    GC.modal('<div class="dl"><h2>Addendum to ' + esc(name) + '</h2><p class="sub">The record stays as it was captured. The addendum is added beside it, with your name, the time and why, and shows in the reports.</p>' +
+      '<label class="field">What it corrects<select id="ad-q">' + opts.map(function (o) { return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>'; }).join('') + '</select></label>' +
+      '<p class="hint" id="ad-was"></p><div id="ad-now"></div>' +
+      '<label class="field">Why<textarea id="ad-why" rows="2" placeholder="e.g. Wrong option tapped on site; checked against the photos"></textarea></label>' +
+      '<div class="row-btns"><button class="btn" data-a="ph">+ Photo</button></div><div class="dl-adph" id="ad-phs"></div>' +
+      '<p class="hint warn" id="ad-err"></p><div class="actions"><button class="btn" data-a="no">Cancel</button><span class="spacer"></span><button class="btn primary" data-a="ok">Add addendum</button></div></div>', function (el, close) {
+      var qq = function (s2) { return el.querySelector(s2); }, it = null;
+      var paint = function () {
+        var k = qq('#ad-q').value, nw = qq('#ad-now'), wasT = '';
+        it = qs.filter(function (y) { return y.id === k; })[0] || null;
+        if (it) {
+          wasT = lib.answered(it, x) ? lib.answerText(it, x) : 'Not answered';
+          var pc = (x.p[it.id] || []).length; if (pc) wasT += (wasT ? ' · ' : '') + pc + ' photo' + (pc === 1 ? '' : 's');
+          var sel = function (list) { return '<label class="field">Correct answer<select id="ad-v"><option value="">Choose…</option>' + list.map(function (o) { return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>'; }).join('') + '</select></label>'; };
+          nw.innerHTML = it.t === 'choice' ? sel((it.opts || []).map(function (o) { var t = lib.optLabel(o); return [t, t]; })) : it.t === 'pf' ? sel([['pass', 'Pass'], ['fail', 'Fail'], ['na', 'N/A']]) : it.t === 'yn' ? sel([['yes', 'Yes'], ['no', 'No'], ['na', 'N/A']])
+            : it.t === 'num' ? '<label class="field">Correct value' + (it.unit ? ' (' + esc(it.unit) + ')' : '') + '<input type="text" inputmode="decimal" id="ad-v"></label>' : it.t === 'date' ? '<label class="field">Correct date<input type="date" id="ad-v"></label>'
+            : it.t === 'photo' ? '<p class="hint">Add the photos below.</p>' : '<label class="field">Correct answer<textarea id="ad-v" rows="2"></textarea></label>';
+        } else if (k === '_pos') {
+          var p = where(); wasT = w.lat.toFixed(6) + ', ' + w.lon.toFixed(6) + (w.acc != null ? ' ±' + Math.round(w.acc) + ' m' : '');
+          nw.innerHTML = '<p class="hint">' + (p.src === 'gps' ? 'Moves it to where you are: ' + p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + ' ±' + Math.round(p.acc || 0) + ' m.' : 'No GPS fix yet: wait for one.') + '</p>';
+          if (GC.gps) GC.gps.start();
+        } else if (k === '_type') {
+          wasT = typeOf(w.ty).n;
+          nw.innerHTML = '<label class="field">Correct type<select id="ad-v">' + TYPES.map(function (t) { return '<option value="' + t.id + '"' + (t.id === w.ty ? ' selected' : '') + '>' + esc(t.n) + '</option>'; }).join('') + '</select></label>';
+        } else nw.innerHTML = '<label class="field">Note<textarea id="ad-v" rows="3"></textarea></label>';
+        qq('#ad-was').textContent = wasT ? 'Recorded: ' + wasT : '';
+        qq('#ad-was').setAttribute('data-was', wasT);
+      };
+      var paintPh = function () { GC.photos.strip(qq('#ad-phs'), ph, { onChange: function (left) { ph = left; paintPh(); } }); };
+      qq('#ad-q').onchange = paint; paint();
+      qq('[data-a=ph]').onclick = function () { GC.photos.pick({ camera: true }).then(function (more) { ph = ph.concat(more); paintPh(); }); };
+      qq('[data-a=no]').onclick = function () { close(); if (back) back(); };
+      qq('[data-a=ok]').onclick = function () {
+        var k = qq('#ad-q').value, why = qq('#ad-why').value.trim(), vEl = qq('#ad-v'), v = vEl ? vEl.value.trim() : '', err = '', now = v, p = where();
+        if (it && it.t === 'photo' && !ph.length) err = 'Add the photos that correct it.';
+        else if (k === '_pos' && p.src !== 'gps') err = 'No GPS fix yet: wait for one, then add it.';
+        else if (k !== '_pos' && !(it && it.t === 'photo') && !v && !ph.length) err = 'Enter the correction.';
+        if (!err && !why) err = 'Say why.';
+        if (err) { qq('#ad-err').textContent = err; return; }
+        if (it && (it.t === 'pf' || it.t === 'yn')) now = { pass: 'Pass', fail: 'Fail', yes: 'Yes', no: 'No', na: 'N/A' }[v] || v;
+        if (it && it.unit && v) now = v + ' ' + it.unit;
+        var cur = live(w, l), e = { id: global.Ink.uid(), t: Date.now(), by: me(), q: k, qn: it ? it.q : { _pos: 'Position', _type: 'Type', _note: 'Note' }[k], was: qq('#ad-was').getAttribute('data-was') || '', now: now, why: why };
+        if (it) e.v = v;
+        if (p.src === 'gps') { e.lat = p.lat; e.lon = p.lon; }
+        if (ph.length) e.ph = ph;
+        if (k === '_pos') { e.now = p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + ' ±' + Math.round(p.acc || 0) + ' m'; cur.lat = p.lat; cur.lon = p.lon; cur.acc = p.acc; var lt = lotOf(cur, l); if (lt && inside([p.lon, p.lat], lt.geom)) delete cur.out; else cur.out = true; touch(cur, ['lat', 'lon', 'acc', 'out']); }
+        if (k === '_type') { e.now = typeOf(v).n; if (v === cur.ty) { qq('#ad-err').textContent = 'That is the type it has.'; return; } cur.ty = v; touch(cur, ['ty']); }
+        if (k === '_note') e.was = '';
+        cur.adds = (cur.adds || []).concat([e]);
+        logE(cur, 'Addendum: ' + e.qn); save(l);
+        close(); GC.toast('Addendum added to ' + name + '.', 'ok'); if (back) back();
       };
     });
   }
@@ -391,9 +504,13 @@
     var u = GC.cloud && GC.cloud.uploaded ? GC.cloud.uploaded(GC.project) : null;
     GC.confirm('Mark the pre-con of ' + lot.lp + ' complete?', (as.length ? as.length + ' asset' + (as.length === 1 ? '' : 's') : 'No assets') + ' recorded. Its answers and photos then lock: nobody can change them.' + (u && !u.all && !u.off ? ' ' + u.text : ''), 'Mark complete').then(function (ok) {
       if (!ok) { back(); return; }
-      var w = live(lot, l), p = where();
-      w.preDone = { t: Date.now(), by: me(), lat: p.src === 'gps' ? p.lat : null, lon: p.src === 'gps' ? p.lon : null }; touch(w, ['preDone']); save(l);
-      GC.toast('Pre-con of ' + lot.lp + ' is complete and locked.', 'ok'); lotScreen(w);
+      var p = where();
+      seal(live(lot, l), l).then(function (sl) {
+        var w = live(lot, l);
+        w.preDone = { t: Date.now(), by: me(), lat: p.src === 'gps' ? p.lat : null, lon: p.src === 'gps' ? p.lon : null, seal: sl }; touch(w, ['preDone']);
+        logE(w, 'Pre-con marked complete and locked (' + Object.keys(sl.a).length + ' asset record' + (Object.keys(sl.a).length === 1 ? '' : 's') + ' sealed)'); save(l);
+        GC.toast('Pre-con of ' + lot.lp + ' is complete and locked.', 'ok'); lotScreen(w);
+      });
     });
   }
   function assetScreen(a, back) {
@@ -413,26 +530,29 @@
       '<div class="row-btns"><button class="btn primary" data-a="form">' + (x ? (x.st === 'done' ? (ed ? 'Pre-con form ✓ (change)' : 'Pre-con form ✓') : 'Pre-con form (continue)') : 'Fill in the pre-con form') + '</button>' +
       '<button class="btn" data-a="map">Show on map</button>' +
       (ed ? (t.g !== 'point' ? '<button class="btn" data-a="shape">' + (a.geom ? 'Redraw its ' : 'Draw its ') + (t.g === 'line' ? 'line' : 'area') + '</button>' : '') + '<button class="btn" data-a="move">Move to my GPS position</button><button class="btn" data-a="type">Change type</button>' : '') +
-      (x && photoCount(x) ? '<button class="btn" data-a="verify">Check photo fingerprints</button>' : '') + '</div>' +
+      (lot && lot.preDone && !a.void ? '<button class="btn" data-a="add">+ Addendum</button>' : '') +
+      (x && photoCount(x) ? '<button class="btn" data-a="verify">Check photo fingerprints</button>' : '') + '</div>' + addsHtml(a) + histHtml(a) +
       '<div class="actions"><button class="btn" data-a="back">Back</button><span class="spacer"></span>' + (!a.void && isAdmin() && ed ? '<button class="btn danger" data-a="void">Void…</button>' : '') + '</div></div>', function (el, close) {
       var qq = function (sel) { return el.querySelector(sel); };
       qq('[data-a=x]').onclick = close;
       qq('[data-a=back]').onclick = function () { if (back) back(); else close(); };
-      qq('#dl-an').onchange = function () { var w = live(a, l), v = qq('#dl-an').value.trim(); if ((w.name || '') === v) return; w.name = v; touch(w, ['name']); save(l); };
-      qq('#dl-notes').onchange = function () { var w = live(a, l), v = qq('#dl-notes').value.trim(); if ((w.notes || '') === v) return; if (v) w.notes = v; else delete w.notes; touch(w, ['notes']); save(l); };
+      qq('#dl-an').onchange = function () { var w = live(a, l), v = qq('#dl-an').value.trim(), was = w.name || ''; if (was === v) return; w.name = v; touch(w, ['name']); logE(w, 'Name' + (was ? ' changed from ' + q3(was) : ' set') + ' to ' + (v ? q3(v) : 'nothing')); save(l); };
+      qq('#dl-notes').onchange = function () { var w = live(a, l), v = qq('#dl-notes').value.trim(), was = w.notes || ''; if (was === v) return; if (v) w.notes = v; else delete w.notes; touch(w, ['notes']); logE(w, 'Notes' + (was ? ' changed from ' + q3(was) : ' set') + ' to ' + (v ? q3(v) : 'nothing')); save(l); };
+      paintAdds(el, a);
+      if (qq('[data-a=add]')) qq('[data-a=add]').onclick = function () { addendum(a, again); };
       qq('[data-a=form]').onclick = function () { fillPre(a, again); };
       qq('[data-a=map]').onclick = function () { close(); showOnMap(a.geom || { type: 'Point', coordinates: [a.lon, a.lat] }); };
       if (qq('[data-a=shape]')) qq('[data-a=shape]').onclick = function () { drawShape(a, back); };
       if (qq('[data-a=move]')) qq('[data-a=move]').onclick = function () {
         var p = where(); if (p.src !== 'gps') { GC.toast('No GPS fix yet: wait for one, then try again.', 'warn'); if (GC.gps) GC.gps.start(); return; }
-        var w = live(a, l); w.lat = p.lat; w.lon = p.lon; w.acc = p.acc; var lt = lotOf(w, l); if (lt && inside([p.lon, p.lat], lt.geom)) delete w.out; else w.out = true;
-        touch(w, ['lat', 'lon', 'acc', 'out']); save(l); GC.toast('Moved to your position (±' + Math.round(p.acc || 0) + ' m).', 'ok'); again();
+        var w = live(a, l), was = w.lat.toFixed(6) + ', ' + w.lon.toFixed(6); w.lat = p.lat; w.lon = p.lon; w.acc = p.acc; var lt = lotOf(w, l); if (lt && inside([p.lon, p.lat], lt.geom)) delete w.out; else w.out = true;
+        touch(w, ['lat', 'lon', 'acc', 'out']); logE(w, 'Moved from ' + was + ' to ' + p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + ' (GPS ±' + Math.round(p.acc || 0) + ' m)'); save(l); GC.toast('Moved to your position (±' + Math.round(p.acc || 0) + ' m).', 'ok'); again();
       };
       if (qq('[data-a=type]')) qq('[data-a=type]').onclick = function () {
         GC.modal('<div class="dl"><h2>Change the type of ' + esc(code(a, l)) + '</h2>' + (a.pre ? '<p class="hint">Its pre-con form stays as it was filled in.</p>' : '') + '<div class="dl-types">' +
           TYPES.map(function (y) { return '<button class="btn' + (y.id === a.ty ? ' primary' : '') + '" data-t="' + y.id + '"><i class="dl-sym">' + esc(y.s) + '</i>' + esc(y.n) + '</button>'; }).join('') + '</div><div class="actions"><button class="btn" data-a="no">Cancel</button></div></div>', function (e2, c2) {
           e2.querySelector('[data-a=no]').onclick = again;
-          [].forEach.call(e2.querySelectorAll('[data-t]'), function (b) { b.onclick = function () { var w = live(a, l); w.ty = b.getAttribute('data-t'); touch(w, ['ty']); save(l); again(); }; });
+          [].forEach.call(e2.querySelectorAll('[data-t]'), function (b) { b.onclick = function () { var w = live(a, l), was = w.ty; w.ty = b.getAttribute('data-t'); if (was === w.ty) { again(); return; } touch(w, ['ty']); logE(w, 'Type changed from ' + typeOf(was).n + ' to ' + typeOf(w.ty).n); save(l); again(); }; });
         });
       };
       if (qq('[data-a=verify]')) qq('[data-a=verify]').onclick = function () {
@@ -445,7 +565,7 @@
       if (qq('[data-a=void]')) qq('[data-a=void]').onclick = function () {
         GC.prompt('Why void ' + code(a, l) + '?', '', 'e.g. captured twice, not an asset', 'Void').then(function (why) {
           if (!why) { again(); return; }
-          var w = live(a, l); w.void = { t: Date.now(), by: me(), why: why }; touch(w, ['void']); save(l); GC.toast(code(w, l) + ' is void; it stays in the register.'); again();
+          var w = live(a, l); w.void = { t: Date.now(), by: me(), why: why }; touch(w, ['void']); logE(w, 'Voided: ' + why); save(l); GC.toast(code(w, l) + ' is void; it stays in the register.'); again();
         });
       };
     });
@@ -540,6 +660,7 @@
           nos[lot.lp] = (nos[lot.lp] || 0) + 1;
           var ty = fixed || guess(p.type || p.TYPE || p.asset_type || p.class || nm) || 'other';
           var a = { k: 'asset', time: t0 + add.length, taken: Date.now(), ty: ty, no: nos[lot.lp], lot: lot.lp, name: nm, lat: r7(c[1]), lon: r7(c[0]), acc: null, by: me(), todo: true, src: key };
+          logE(a, 'Imported from ' + key + ', to capture');
           if (g.type === 'LineString') a.geom = { type: 'LineString', coordinates: g.coordinates.map(function (q2) { return [r7(q2[0]), r7(q2[1])]; }) };
           add.push(a);
         });
@@ -584,7 +705,9 @@
     var l = layer(false), ls = lots(l);
     body.innerHTML = '<div class="dl-rep"><h3>Excel workbook</h3><p class="hint">Summary (a row per lot), Lots (the lot forms), Assets (the database), and a sheet per form: a row per asset, a column per question.</p>' +
       '<div class="row-btns"><button class="btn primary" data-a="all">Every lot</button><select id="dl-rlot"><option value="">One lot…</option>' + ls.map(function (x) { return '<option>' + esc(x.lp) + '</option>'; }).join('') + '</select></div>' +
-      '<p class="hint">PDF reports per lot come with the next release.</p></div>';
+      '<h3>Pre-construction report (PDF)</h3><p class="hint">One lot: a cover with the lot map, landholder and who marked it complete; the lot form; then every asset with its location map, answers, addenda, and photos with their time, GPS position, bearing and fingerprint.</p>' +
+      '<div class="row-btns"><select id="dl-plot"><option value="">Choose a lot…</option>' + ls.map(function (x) { return '<option>' + esc(x.lp) + '</option>'; }).join('') + '</select></div></div>';
+    body.querySelector('#dl-plot').onchange = function (e) { var lp = e.target.value; if (lp && GC.dilapReport) GC.dilapReport.pdf(lp); e.target.value = ''; };
     body.querySelector('[data-a=all]').onclick = function () { xlsx(assets(l), ls); };
     body.querySelector('#dl-rlot').onchange = function (e) { var lp = e.target.value; if (!lp) return; xlsx(assets(l).filter(function (a) { return a.lot === lp; }), ls.filter(function (x) { return x.lp === lp; }), lp); e.target.value = ''; };
   }
@@ -629,7 +752,7 @@
       base = base.concat([{ h: 'Status', w: 11 }, { h: 'Date', w: 17 }, { h: 'Inspector', w: 16 }]);
       var qcols = qs.map(function (it) { var h = it.q + (it.unit ? ' (' + it.unit + ')' : '') + (it.t === 'photo' ? ' (photos)' : ''); return { h: h, w: Math.min(34, Math.max(12, Math.round(h.length * 0.6) + 4)) }; });
       var sh = { name: X.sheetName(rs[0].x.fn, used), freeze: isLot ? 1 : 2, headHt: 48, pre: head(rs[0].x.fn, 'One row per ' + (isLot ? 'lot' : 'asset') + ', one column per question. Photos: the number taken.'),
-        cols: base.concat(qcols, [{ h: 'Comments', w: 44 }, { h: 'Photos', w: 8 }, { h: 'Latitude', w: 12 }, { h: 'Longitude', w: 12 }]),
+        cols: base.concat(qcols, [{ h: 'Comments', w: 44 }, { h: 'Addenda', w: 50 }, { h: 'Photos', w: 8 }, { h: 'Latitude', w: 12 }, { h: 'Longitude', w: 12 }]),
         rows: rs.map(function (r) {
           var x = r.x, w = r.w, mine = {}; x.items.forEach(function (it) { mine[it.id] = it; });
           var cm = x.items.filter(function (it) { return x.c[it.id]; }).map(function (it) { return it.q + ': ' + x.c[it.id]; }).join('\n');
@@ -641,11 +764,17 @@
             if (it.t === 'num') { var f = parseFloat(v); return isFinite(f) ? n(f) : t(String(v)); }
             if (it.t === 'photo') return n((x.p[it.id] || []).length);
             return t(lib.answerText(it, x));
-          }), [t(cm), n(photoCount(x)), n(w.lat), n(w.lon)]);
+          }), [t(cm), t(addsFor(w).map(addLine).join('\n')), n(photoCount(x)), n(w.lat), n(w.lon)]);
         }) };
       sh.cf = [{ col: base.length - 3, rules: [{ f: '{c}="Draft"', dx: DX.amber }, { f: '{c}="Complete"', dx: DX.green }] }];
       sheets.push(sh);
     });
+    // every addendum
+    var adds = [];
+    lotList.concat(list).forEach(function (w) { addsFor(w).forEach(function (e) { adds.push({ w: w, e: e }); }); });
+    if (adds.length) sheets.push({ name: X.sheetName('Addenda', used), freeze: 1, pre: head('Addenda', 'Corrections made after a lot was locked. The record keeps what was captured; each addendum is beside it.'),
+      cols: [{ h: 'Record', w: 20 }, { h: 'Lot on plan', w: 16 }, { h: 'Date', w: 17 }, { h: 'By', w: 16 }, { h: 'Corrects', w: 28 }, { h: 'Recorded', w: 28 }, { h: 'Correction', w: 28 }, { h: 'Why', w: 44 }, { h: 'Photos', w: 8 }],
+      rows: adds.map(function (r) { var e = r.e, isLot = r.w.k === 'lot'; return [t(isLot ? r.w.lp : code(r.w, l), ST.bold), t(isLot ? r.w.lp : r.w.lot), dt(e.t), t(e.by), t(e.qn), t(e.was), t(e.now), t(e.why), n((e.ph || []).length)]; }) });
     return X.book(sheets).then(function (b) { GC.saveBlob(b, (title + ' ' + new Date(made).toISOString().slice(0, 10)).replace(/[\\/:*?"<>|]+/g, ' ') + '.xlsx'); });
   }
 
@@ -679,6 +808,25 @@
       if (map.getZoom() >= 17) v.labels.push({ ll: L.latLng(a.lat, a.lon), text: code(a, l).replace(/^.*-A/, 'A') + (a.name ? ' ' + a.name : ''), kind: 'right', box: true, dx: 14, dy: 0 });
     });
   }
+  /** Draws the layer onto a canvas (map sketches, the PDF report's maps, plan sheets: js/maprender.js). px(lat, lon) → [x, y]. */
+  function paint(x, px, k, l) {
+    var path = function (ring) { ring.forEach(function (q2, i) { var p = px(q2[1], q2[0]); if (i) x.lineTo(p[0], p[1]); else x.moveTo(p[0], p[1]); }); };
+    var label = function (t, p, col, size) { x.font = '700 ' + Math.round(size * k) + 'px Helvetica, Arial, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.lineWidth = 3 * k; x.strokeStyle = 'rgba(255,255,255,.92)'; x.strokeText(t, p[0], p[1]); x.fillStyle = col; x.fillText(t, p[0], p[1]); };
+    lots(l).forEach(function (lot) {
+      var c = LOT_ST[lotStage(lot, l)].c;
+      x.save(); x.beginPath(); rings(lot.geom).forEach(function (poly) { poly.forEach(function (r) { path(r); x.closePath(); }); });
+      x.globalAlpha = 0.08; x.fillStyle = c; x.fill('evenodd'); x.globalAlpha = 1; x.lineWidth = 2.5 * k; x.strokeStyle = c; x.stroke(); x.restore();
+      x.save(); label(lot.lp, px(lot.lat, lot.lon), '#202124', 12); x.restore();
+    });
+    assets(l).forEach(function (a) {
+      if (a.void) return;
+      x.save();
+      if (a.geom) { x.beginPath(); if (a.geom.type === 'Polygon') { path(a.geom.coordinates[0]); x.closePath(); x.globalAlpha = 0.18; x.fillStyle = '#6d4c41'; x.fill(); x.globalAlpha = 1; } else path(a.geom.coordinates); x.lineWidth = 3.5 * k; x.strokeStyle = '#6d4c41'; x.stroke(); }
+      var p = px(a.lat, a.lon), r = 8 * k; x.fillStyle = '#6d4c41'; x.strokeStyle = '#fff'; x.lineWidth = 2 * k; x.beginPath(); x.rect(p[0] - r, p[1] - r, 2 * r, 2 * r); x.fill(); x.stroke();
+      x.fillStyle = '#fff'; x.font = '700 ' + Math.round(9 * k) + 'px Helvetica, Arial, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(typeOf(a.ty).s, p[0], p[1] + 0.5 * k);
+      x.restore();
+    });
+  }
   /** A tap on a lot or an asset on the map. */
   function inspect(l, w) {
     if (w.k === 'lot') {
@@ -699,6 +847,7 @@
   // ---------- wiring ----------
   var btn = $('btn-dilap'); if (btn) btn.onclick = function () { if (GC.ui) GC.ui.close(); open(); };
   apply();
-  GC.dilap = { on: on, apply: apply, open: open, layer: layer, render: render, inspect: inspect, describe: describe, addParcel: addParcel, lotScreen: lotScreen, assetScreen: assetScreen,
-    _test: { addLots: addLots, crossed: crossed, starters: starters, addStarters: addStarters, newAsset: newAsset, markDone: markDone, code: code, condOf: condOf, lotStage: lotStage, aStage: aStage, lots: lots, assets: assets, inside: inside, xlsx: xlsx, rowsOf: rowsOf, fillPre: fillPre } };
+  GC.dilap = { lib: { TYPES: TYPES, LOT_ST: LOT_ST, A_ST: A_ST, CONDS: CONDS, typeOf: typeOf, code: code, condOf: condOf, photoCount: photoCount, lotStage: lotStage, aStage: aStage, lots: lots, assets: assets, assetsOf: assetsOf, lotOf: lotOf, rings: rings, sealCheck: sealCheck, addsFor: addsFor, addLine: addLine, me: me, forms: forms },
+    paint: paint, on: on, apply: apply, open: open, layer: layer, render: render, inspect: inspect, describe: describe, addParcel: addParcel, lotScreen: lotScreen, assetScreen: assetScreen,
+    _test: { addLots: addLots, crossed: crossed, starters: starters, addStarters: addStarters, newAsset: newAsset, markDone: markDone, code: code, condOf: condOf, lotStage: lotStage, aStage: aStage, lots: lots, assets: assets, inside: inside, xlsx: xlsx, rowsOf: rowsOf, fillPre: fillPre, addendum: addendum, seal: seal, sealCheck: sealCheck } };
 })(window);

@@ -143,6 +143,64 @@ const sq = (lon, lat, d) => ({ type: 'Polygon', coordinates: [[[lon, lat], [lon 
   await B.evaluate(() => GC.dilap.lotScreen(GC.dilap._test.lots().find(x => x.lp === '1RP111')));
   ok(await B.$('#modal .dl-lock') && !(await B.$('#modal [data-a=reopen]')) && !(await B.$('#modal [data-a=asset]')), 'iPad: the lot is locked there too; a member cannot reopen it');
 
+  // ===== phase 2: history, the seal, addenda, the PDF =====
+  const fenceT = (await items(A)).find(w => w.ty === 'fence').time, gateT = (await items(A)).find(w => w.ty === 'gate').time;
+  const rec = async (p, t) => (await items(p)).find(w => w.time === t);
+  let F = await rec(A, fenceT), L1 = (await items(A)).find(w => w.lp === '1RP111');
+  ok(F.log.some(e => /^Captured: Fence at -27\.559500, 151\.950500 \(GPS ±3 m\)/.test(e.e)) && F.log.some(e => /Pre-con form completed/.test(e.e)), 'history: the asset’s capture and its form, with who and when (' + F.log.map(e => e.e).join(' | ') + ')');
+  ok(L1.log.some(e => /^Landholder set to “J & M Brown”/.test(e.e)) && L1.log.some(e => /marked complete and locked \(2 asset records sealed\)/.test(e.e)), 'history: the lot’s landholder and its locking');
+  ok(/^[0-9a-f]{64}$/.test(L1.preDone.seal.lot) && Object.keys(L1.preDone.seal.a).length === 2 && /^[0-9a-f]{64}$/.test(L1.preDone.seal.a[fenceT]), 'Mark complete seals the lot form and each asset record with a fingerprint (the void one left out)');
+  await A.evaluate(() => GC.dilap.lotScreen(GC.dilap._test.lots().find(x => x.lp === '1RP111')));
+  await A.waitForSelector('#modal .dl-seal.ok');
+  ok(/Sealed: the lot form and 2 asset records match/.test(await A.textContent('#modal .dl-seal')), 'the lot screen checks the seal: everything matches');
+  // an addendum on the PC (the condition) and, at the same time, one on the iPad (the position) to the same asset, and a note with a photo on the gate
+  await A.evaluate(t => GC.dilap.assetScreen(GC.dilap._test.assets().find(x => x.time === t)), fenceT);
+  ok(!(await A.$('#modal [data-a=move]')) && !(await A.$('#modal [data-a=type]')) && await A.$('#modal [data-a=add]'), 'a locked asset: no Move or Change type, but + Addendum');
+  await A.click('#modal [data-a=add]'); await A.selectOption('#ad-q', 'cond');
+  ok(/Recorded: 2 Poor/.test(await A.textContent('#ad-was')), 'the addendum shows what was recorded');
+  await A.selectOption('#ad-v', '3 Fair'); await A.click('#modal [data-a=ok]');
+  ok(/Say why/.test(await A.textContent('#ad-err')), 'an addendum needs a reason');
+  await A.fill('#ad-why', 'Rated against the wrong post; checked with the landholder'); await A.click('#modal [data-a=ok]');
+  await A.waitForSelector('#modal .dl-add');
+  await B.evaluate(() => { window.__at = [151.95055, -27.55955]; GC.closeModal(); });
+  await B.evaluate(t => GC.dilap.assetScreen(GC.dilap._test.assets().find(x => x.time === t)), fenceT);
+  await B.click('#modal [data-a=add]'); await B.selectOption('#ad-q', '_pos'); await B.fill('#ad-why', 'First fix was poor under the trees'); await B.click('#modal [data-a=ok]'); await B.waitForSelector('#modal .dl-add');
+  await B.evaluate(t => GC.dilap.assetScreen(GC.dilap._test.assets().find(x => x.time === t)), gateT);
+  await B.click('#modal [data-a=add]'); await B.selectOption('#ad-q', '_note'); await B.fill('#ad-v', 'Latch spring missing, not noted on the day');
+  { const [ch] = await Promise.all([B.waitForEvent('filechooser'), B.click('#modal [data-a=ph]')]); await ch.setFiles(jpg); await B.waitForSelector('#ad-phs img, #ad-phs [data-id]', { timeout: 10000 }); }
+  await B.fill('#ad-why', 'Seen when we came back for the gate code'); await B.click('#modal [data-a=ok]'); await B.waitForSelector('#modal .dl-add');
+  await both(A, B);
+  F = await rec(A, fenceT); const FB = await rec(B, fenceT), G = await rec(A, gateT);
+  ok(F.adds.length === 2 && FB.adds.length === 2 && F.adds.map(e => e.q).sort().join() === '_pos,cond', 'addenda made on both devices at once are both kept, on both (' + F.adds.map(e => e.q + ' by ' + e.by) + ')');
+  const ad = F.adds.find(e => e.q === 'cond');
+  ok(ad.was === '2 Poor' && ad.now === '3 Fair' && ad.by === 'PC' && /wrong post/.test(ad.why) && F.pre.a.cond === '2 Poor', 'the addendum holds the recorded value, the correction, who and why; the record itself is unchanged');
+  ok(F.lat === -27.55955 && F.lon === 151.95055 && /^-27\.559500, 151\.950500/.test(F.adds.find(e => e.q === '_pos').was), 'a position addendum moves the pin and keeps where it was');
+  ok(G.adds.length === 1 && G.adds[0].ph.length === 1 && /^[0-9a-f]{64}$/.test(G.adds[0].ph[0].sha) && await A.evaluate(id => !!GC.photos.refsIn(GC.project.layers)[id], G.adds[0].ph[0].id), 'an addendum’s photo is fingerprinted, and syncs with the project');
+  ok(F.log.filter(e => /^Addendum/.test(e.e)).length === 2 && await layerHash(A) === await layerHash(B), 'both addenda are in the history; both devices the same');
+  await A.evaluate(() => GC.closeModal());
+  await A.evaluate(t => GC.dilap._test.fillPre(GC.dilap._test.assets().find(x => x.time === t)), fenceT);
+  await A.waitForSelector('#modal .in-fill');
+  ok(/3 Fair/.test(await A.textContent('#modal .in-q[data-id=cond] .dl-add')) && !(await A.$('#modal [data-a=done]')), 'the locked form shows the addendum beside its question');
+  await A.click('#modal [data-a=no]');
+  // a device that was offline when the lot was locked changes a form: kept, and caught by the seal
+  await B.evaluate(t => { const l = GC.dilap.layer(false), w = l.waypoints.find(x => x.time === t); w.pre = JSON.parse(JSON.stringify(w.pre)); w.pre.a.damage = 'Hinge pin bent'; w.pre.at = Object.assign({}, w.pre.at, { damage: Date.now() }); GC.markDirty(l.id); }, gateT);
+  await both(A, B);
+  const sc = await A.evaluate(() => { const l = GC.dilap.layer(false); return GC.dilap._test.sealCheck(GC.dilap._test.lots(l).find(x => x.lp === '1RP111'), l); });
+  ok(!sc.ok && Object.keys(sc.bad).length === 1 && sc.bad[gateT] === 'changed' && /1RP111-A02b|1RP111-A02/.test(sc.text), 'a form changed after locking (by a device that was offline) is caught by the seal (' + sc.text.slice(0, 80) + '…)');
+  await A.evaluate(() => GC.dilap.lotScreen(GC.dilap._test.lots().find(x => x.lp === '1RP111')));
+  await A.waitForSelector('#modal .dl-seal.bad');
+  // the PDF
+  const pdfOut = await A.evaluate(() => new Promise(res => { const keep = GC.saveBlob; GC.saveBlob = (b, name) => { GC.saveBlob = keep; b.arrayBuffer().then(buf => { const u = new Uint8Array(buf); let bin = ''; for (let i = 0; i < u.length; i += 8192) bin += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); res({ name, size: buf.byteLength, text: bin }); }); }; document.querySelector('#modal [data-a=pdf]').click(); }));
+  ok(/^Dilapidation 1RP111 pre-construction .*\.pdf$/.test(pdfOut.name) && !/DRAFT/.test(pdfOut.name) && pdfOut.size > 30000, 'PDF report: one lot (' + pdfOut.name + ', ' + Math.round(pdfOut.size / 1024) + ' KB)');
+  const has = s => pdfOut.text.indexOf('(' + s) >= 0;
+  if (process.env.SAVEPDF) fs.writeFileSync(process.env.SAVEPDF, Buffer.from(pdfOut.text, 'latin1'));
+  ok(has('PRE-CON COMPLETE') && has('Marked complete by PC') && has('Lot 1RP111') && has('J & M Brown'), 'its cover: the lot, the landholder, who marked it complete');
+  ok(has('1RP111-A01') && has('Fence') && has('2 Poor') && has('Why: Rated against the wrong post') && has('ADDENDUM'), 'each asset with its answers and its addenda');
+  ok(has('SHA-256 ' + F.pre.p['ph-end'][0].sha.slice(0, 32)) && has(F.pre.p['ph-end'][0].sha.slice(32)) && has('Camera'), 'each photo with its full fingerprint and how it was taken');
+  ok(has('Changed after the lot was locked') && /Changed after it was locked/.test(pdfOut.text), 'and the record changed after locking is called out');
+  ok(!has('1RP111-A02 · Track') && /Captured twice/.test(pdfOut.text), 'the void asset is listed with its reason, not reported in full');
+  await A.evaluate(() => GC.closeModal());
+
   // ----- the asset database -----
   await A.evaluate(() => { GC.closeModal(); GC.dilap.open('assets'); });
   await A.waitForSelector('#modal .dl-table tbody tr[data-i]');
@@ -177,6 +235,7 @@ const sq = (lon, lat, d) => ({ type: 'Polygon', coordinates: [[[lon, lat], [lon 
   const sheets = [...xl.wb.matchAll(/<sheet [^>]*name="([^"]+)"/g)].map(m => m[1].replace(/&amp;/g, '&'));
   ok(/^Dilapidation \d{4}-\d\d-\d\d\.xlsx$/.test(xl.name), 'Reports › Excel: a workbook (' + xl.name + ')');
   ok(sheets[0] === 'Summary' && sheets[1] === 'Assets' && sheets.some(s => /^Lot – pre-construction/.test(s)) && sheets.some(s => /^Fence – pre-construction/.test(s)) && sheets.some(s => /^Gate – pre-construction/.test(s)), 'Summary, Assets, and a sheet per form (' + sheets.join(' | ') + ')');
+  ok(sheets[sheets.length - 1] === 'Addenda' && ['3 Fair', 'Rated against the wrong post', 'Latch spring missing'].every(x => xl.all.indexOf(x) >= 0), 'the workbook has an Addenda sheet');
   ok(['1RP111-A01', 'J &amp; M Brown', 'Pre-con complete', 'Two posts leaning at the creek crossing', '2 Poor', 'Captured twice', 'Stock trough'].every(s => xl.all.indexOf(s) >= 0), 'it holds the assets, the landholder, the statuses, the answers and the void reason');
 
   // ----- the map -----
