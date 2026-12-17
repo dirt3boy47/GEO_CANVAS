@@ -431,7 +431,8 @@
       doc.image(doc.jpeg(r[0], c.width, c.height), m + 2 * MM, m + 2 * MM, gw, gh);
       var y = m + gh + 5 * MM, bx = m + 6 * MM, logo = r[1];
       doc.line(m, y - 1 * MM, W - m, y - 1 * MM, '#202124', 0.6);
-      doc.text(bx, y + 7 * MM, title, 15, true);
+      var TS = P.T ? P.T.style() : null; // the document template (js/docstyle.js)
+      doc.text(bx, y + 7 * MM, title, 15, true, TS ? TS.ink : null);
       doc.text(bx, y + 13 * MM, (xs ? (S.standalone ? '' : '±' + S.o.xw + ' m across ' + S.name + ', looking ahead (left to right)') : fmtCh(S.startCh) + ' to ' + fmtCh(S.startCh + d.len) + ' · ' + GC.fmtDist(d.len)) + (GC.project && GC.project.name ? ' · ' + GC.project.name : ''), 10, false, '#3c4043');
       doc.text(bx, y + 19 * MM, 'Levels: ' + (d.series.length ? d.series.map(function (s) { return s.name; }).join('; ') : 'none'), 9, false, '#3c4043');
       var lc = marks.length ? 'Lines crossing: ' + marks.slice(0, 14).map(function (k) { return k.name + ' ' + (xs ? off(k.ch) : fmtCh(S.startCh + k.ch)) + (k.z != null ? ' (' + (k.dia ? 'IL ' : 'RL ') + k.z.toFixed(2) + (k.dia ? ' Ø' + Math.round(k.dia * 1000) : '') + ')' : ''); }).join('; ') + (marks.length > 14 ? '; …' : '') : '';
@@ -439,6 +440,7 @@
       if (lc || mc) doc.text(bx, y + 24 * MM, [lc, mc].filter(Boolean).join(' · ').slice(0, 300), 8, false, '#3c4043');
       doc.text(bx, y + 30 * MM, 'Heights in metres (QLD LiDAR: AHD). Points every ' + d.step.toFixed(d.step < 1 ? 2 : 0) + ' m. ' + new Date().toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' }) + (who ? ' · Prepared by ' + who : '') + ' · GeoCanvas. Not a survey.', 8, false, '#5c6862');
       if (logo) { var lh = 16 * MM, lw = lh * logo.w / logo.h; doc.image(doc.jpeg(logo.bytes, logo.w, logo.h), W - m - lw - 5 * MM, y + 2 * MM, lw, lh); }
+      if (TS && TS.ok) { var tl = [TS.projNo ? 'Project No: ' + TS.projNo : '', TS.contractNo ? 'Contract No: ' + TS.contractNo : '', TS.footer].filter(Boolean).join('  |  '); doc.text(W - m - 5 * MM - P.textWidth(tl, 7, true), y + 30 * MM, tl, 7, true, '#000000'); }
       GC.busy(null);
       var blob = doc.blob(title), name = fileBase() + '.pdf';
       S.lastPdf = blob;

@@ -282,9 +282,10 @@
     doc.rect(x0, my, bw, fh, '#ffffff', ink, 0.9);
     var sep = function () { y += 2.2 * MM; doc.line(x0, y, x0 + bw, y, ink, 0.5); y += 3 * MM; };
     if (logo) { var lw = iw, lh = logo.h / logo.w * lw; if (lh > 15 * MM) { lh = 15 * MM; lw = logo.w / logo.h * lh; } doc.image(doc.jpeg(logo.bytes, logo.w, logo.h), ix, y, lw, lh); y += lh; sep(); }
-    var ts = a3 ? 15 : 12;
-    P.wrap(opt.title, ts, true, iw).slice(0, 3).forEach(function (s) { y += ts; doc.text(ix, y, s, ts, true, ink); y += ts * 0.18; });
-    if (GC.project && GC.project.name && GC.project.name !== opt.title) { y += 3 + 8.5; doc.text(ix, y, P.wrap(GC.project.name, 8.5, false, iw)[0], 8.5, false, grey); }
+    var ts = a3 ? 15 : 12, TS = P.T ? P.T.style() : null; // the document template's colours and project (js/docstyle.js)
+    P.wrap(opt.title, ts, true, iw).slice(0, 3).forEach(function (s) { y += ts; doc.text(ix, y, s, ts, true, TS ? TS.ink : ink); y += ts * 0.18; });
+    if (TS && TS.ok && TS.title !== opt.title) { y += 3 + 8.5; P.wrap(TS.title, 8.5, true, iw).slice(0, 2).forEach(function (s, k) { if (k) y += 10.5; doc.text(ix, y, s, 8.5, true, TS.acc); }); }
+    else if (GC.project && GC.project.name && GC.project.name !== opt.title) { y += 3 + 8.5; doc.text(ix, y, P.wrap(GC.project.name, 8.5, false, iw)[0], 8.5, false, grey); }
     if (opt.notes) { y += 4; var ns = a3 ? 8 : 7.5; P.wrap(opt.notes, ns, false, iw).slice(0, a3 ? 12 : 8).forEach(function (s) { y += ns * 1.25; doc.text(ix, y, s, ns, false, ink); }); }
     sep();
 
@@ -312,12 +313,14 @@
     var d = new Date(), c0 = mga(opt.ll);
     var rows = [['Date', d.toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric' })]];
     if (opt.by) rows.push(['Prepared by', opt.by]);
+    if (TS && TS.projNo) rows.push(['Project No', TS.projNo]);
+    if (TS && TS.contractNo) rows.push(['Contract No', TS.contractNo]);
     rows.push(['Coordinates', 'GDA2020 / MGA zone ' + zone], ['Centre', group(c0[0]) + ' E  ' + group(c0[1]) + ' N'], ['', opt.ll.lat.toFixed(6) + ', ' + opt.ll.lng.toFixed(6)]);
     if (opt.grid) rows.push(['Grid', 'MGA ticks and crosses every ' + dist(step)]);
     rows.push(['Imagery', bg ? bg.label + (bg.attr ? ' (' + bg.attr + ')' : '') : 'none (could not be loaded)']);
     var info = [];
     rows.forEach(function (r) { P.wrap(r[1], fs, false, iw - labW).forEach(function (s, k) { info.push([k ? '' : r[0], s]); }); });
-    var disc = P.wrap('Not a survey. Positions come from GPS, imported files and online imagery; confirm on site before relying on them. Scale is exact at the centre of the sheet. Made with GeoCanvas ' + GC.VERSION + '.', 5.8, false, iw);
+    var disc = P.wrap((TS && TS.ok && TS.footer ? TS.footer + '. ' : '') + 'Not a survey. Positions come from GPS, imported files and online imagery; confirm on site before relying on them. Scale is exact at the centre of the sheet. Made with GeoCanvas ' + GC.VERSION + '.', 5.8, false, iw);
     var footH = info.length * lh2 + 4 + disc.length * 5.8 * 1.3 + pad;
     var fy = yEnd - footH;
 

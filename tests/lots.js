@@ -270,12 +270,13 @@ function rows(rev) {
       ref: GC.camera.layer(false).waypoints.find(w => w.name === 'Fence damage').photos[0].sha };
   }));
   const has = f => pk.files.some(x => typeof f === 'string' ? x === f : f.test(x));
+  if (process.env.SAVEPACK) fs.writeFileSync(process.env.SAVEPACK, Buffer.from(pk.pdf, 'latin1'));
   ok(/^TST-OC01 lot pack \d{4}-\d\d-\d\d\.zip$/.test(pk.name) && !pk.problems.length && !pk.missing, 'Lot pack (zip) for the lot, every part made (' + pk.name + (pk.problems.length ? ': ' + pk.problems.join(' / ') : '') + ')');
   ok(has('TST-OC01 lot summary.pdf') && has('TST-OC01 register.xlsx') && has(/^Inspections\/I1 Trench check .*\.pdf$/) && has('Inspections/Inspections.xlsx') && has('Actions photo report.pdf') && has(/^Permits\/PTE-0001 Tie-in trench\.pdf$/) && has('README.txt') && !has(/^Dilapidation\//),
     'it holds the summary, the register row, each inspection’s PDF and their Excel, the actions photo report, the permit and a README (' + pk.files.join(' | ') + ')');
   ok(has(/^Photos\/A1 Fence damage\/.*\.jpg$/) && pk.sha && pk.sha === pk.ref && pk.csv.indexOf(pk.sha) > 0 && /A1 Fence damage,Action,Photo/.test(pk.csv), 'the original photo, its SHA-256 the same as its fingerprint, listed in Photos.csv');
   const hp = t => pk.pdf.indexOf('(' + t) >= 0;
-  const lack = ['LOT PACK', 'TST-OC01', 'East end to the creek bore', 'Conforming', 'ITP-PL-001 rev 2', 'PLAN', 'I1', 'A1', 'Fence damage', 'PTE-0001', 'Tie-in trench'].filter(t => !hp(t));
+  const lack = ['Lot Pack', 'TST-OC01', 'Lot TST-OC01 \\226 East end to the creek bore', 'Conforming', 'ITP-PL-001 rev 2', 'Plan', 'I1', 'A1', 'Fence damage', 'PTE-0001', 'Tie-in trench'].filter(t => !hp(t));
   ok(!lack.length, 'the summary: the lot, its status and ITP ref, the plan, its inspections, actions and permits' + (lack.length ? ' (missing: ' + lack.join(', ') + ')' : ''));
   ok(/Lot pack for TST-OC01 \(East end to the creek bore\)/.test(pk.readme) && /certutil -hashfile/.test(pk.readme) && /Permits\//.test(pk.readme), 'the README says what is in the pack and how to check a photo');
   await A.evaluate(() => GC.closeModal());

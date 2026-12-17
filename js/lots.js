@@ -698,7 +698,7 @@
       cols: [{ h: 'Crew', w: 18 }, { h: 'Pipeline', w: 9 }, { h: 'Lots', w: 7 }, { h: 'Pipe length (m)', w: 11 }, { h: 'Working days', w: 9 }].concat(STATUS.map(function (s) { return { h: s.n, w: 11 }; }), quals.map(function (q) { return { h: q, w: 10 }; })),
       rows: g.map(function (x) { return [t(x.crew, ST.bold), t(x.pipe), n(x.lots), n(x.len), n(x.days)].concat(STATUS.map(function (s) { return n(x.st[s.n] || null); }), quals.map(function (q) { return n(x.q[q]); })); }) });
     var name = (proj + 'Lot register ' + new Date(made).toISOString().slice(0, 10)).replace(/[\\/:*?"<>|]+/g, ' ') + '.xlsx';
-    return X.book(sheets).then(function (blob) { if (keep) return { blob: blob, name: name }; GC.saveBlob(blob, name); });
+    return X.book(sheets, { title: 'Lot Register', t: made }).then(function (blob) { if (keep) return { blob: blob, name: name }; GC.saveBlob(blob, name); });
   }
 
   // ---------- wiring ----------

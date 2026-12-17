@@ -73,9 +73,10 @@ const BLANK = String.fromCharCode(0); // the filter key of empty cells
   const f = path.join(out || require('os').tmpdir(), d.suggestedFilename()); await d.saveAs(f);
   const z = await JSZip.loadAsync(fs.readFileSync(f)), sh = await z.file('xl/worksheets/sheet1.xml').async('string');
   const rowsN = (sh.match(/<row /g) || []).length;
-  ok(/^ROW valves assets \d{4}-\d\d-\d\d\.xlsx$/.test(d.suggestedFilename()) && rowsN === 3 + 1 + 360, dev + ': Excel export of the 360 filtered rows, below a title and the filters used (' + d.suggestedFilename() + ', ' + rowsN + ' rows)');
-  ok(/<autoFilter ref="A4:/.test(sh) && /ySplit="4"/.test(sh) && /DN: ≤ 200/.test(sh) && /STATUS: Existing/.test(sh), dev + ': with Excel’s own filters on the heading row, the heading frozen, and the filters written above');
-  ok(/<c r="C5" s="3"><v>12970<\/v><\/c>/.test(sh) && /<c r="I5" s="4"><v>\d+(\.\d+)?<\/v><\/c>/.test(sh) && !/acad 050/.test(sh) && !/1\.7976931|e\+308/i.test(sh), dev + ': numbers stay numbers, dates are dates, hidden columns and placeholders are left out');
+  ok(/^ROW valves assets \d{4}-\d\d-\d\d\.xlsx$/.test(d.suggestedFilename()) && rowsN === 6 + 3 + 1 + 360, dev + ': Excel export of the 360 filtered rows, below the letterhead, a title and the filters used (' + d.suggestedFilename() + ', ' + rowsN + ' rows)');
+  ok(/ROW valves Asset Register/.test(sh) && /Date published/.test(sh) && /<oddFooter>&amp;L.*Title: ROW valves Asset Register.*Page &amp;P of &amp;N<\/oddFooter>/.test(sh) && /<drawing r:id="rId1"\/>/.test(sh) && !!z.file('xl/media/logo.jpeg') && /<name val="Arial"\/>/.test(await z.file('xl/styles.xml').async('string')), dev + ': in the document style: the letterhead with the logo, Arial, and the template footer');
+  ok(/<autoFilter ref="A10:/.test(sh) && /ySplit="10"/.test(sh) && /DN: ≤ 200/.test(sh) && /STATUS: Existing/.test(sh), dev + ': with Excel’s own filters on the heading row, the heading frozen, and the filters written above');
+  ok(/<c r="C11" s="3"><v>12970<\/v><\/c>/.test(sh) && /<c r="I11" s="4"><v>\d+(\.\d+)?<\/v><\/c>/.test(sh) && !/acad 050/.test(sh) && !/1\.7976931|e\+308/i.test(sh), dev + ': numbers stay numbers, dates are dates, hidden columns and placeholders are left out');
   await p.click('[data-a=all]');
   ok(await p.evaluate(() => !Object.keys(GC.layerById('av').hiddenFeats || {}).length), dev + ': Show all on the map brings them back');
   ok(errs.length === 0, dev + ': no page errors' + (errs.length ? ' (' + errs.join('; ') + ')' : ''));

@@ -218,7 +218,7 @@
       pre: [{ ht: 24, cells: [{ v: l.name + ' · assets', s: S.title }] }, { cells: [{ v: rows.length + ' of ' + T.rows.length + ' rows · ' + (f.length ? 'filtered by ' + f.join('; ') : 'no filters') + ' · GeoCanvas ' + made.toLocaleString('en-AU'), s: S.note }] }, { cells: [] }],
       cols: cs.map(function (c) { return { h: c.k === '#ch' ? 'Chainage (m)' : c.h, w: width(c) }; }),
       rows: rows.map(function (r) { return cs.map(function (c) { return c.k === '#name' ? { v: show(c, r.v[c.k]), s: S.bold } : cell(c, r.v[c.k]); }); }) };
-    return X.book([sheet]).then(function (b) { GC.saveBlob(b, (l.name + ' assets ' + made.toISOString().slice(0, 10)).replace(/[\\/:*?"<>|]+/g, ' ') + '.xlsx'); });
+    return X.book([sheet], { title: l.name + ' Asset Register', t: made.getTime() }).then(function (b) { GC.saveBlob(b, (l.name + ' assets ' + made.toISOString().slice(0, 10)).replace(/[\\/:*?"<>|]+/g, ' ') + '.xlsx'); });
   }
 
   GC.assets = { open: open, table: table, clean: clean };

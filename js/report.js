@@ -231,14 +231,9 @@
     var dateStr = when.toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric' });
     var say = function (t) { if (progress) progress(t); };
     var lg = null, where = {}, addrSrc = {};
-    var head = function (cover) {
-      var x0 = M;
-      if (lg && !cover) { var lh = 22, lw = lh * lg.w / lg.h; doc.image(lg.name, M, 14, lw, lh); x0 = M + lw + 10; }
-      doc.text(x0, 28, proj.name || 'GeoCanvas', 8.5, true, '#5f6368');
-      var r = (opt.title || 'Photo report') + ' · ' + dateStr; doc.text(W - M - textWidth(r, 8.5), 28, r, 8.5, false, '#5f6368');
-      doc.line(M, 40, W - M, 40);
-    };
-    var TOP = 48;
+    var T = GC.pdf.T, BOT = H - T.FOOT;
+    var head = function () {}; // pages after the cover: no header (the document template's footer is on every page)
+    var TOP = 40;
     var pics = {}, missing = 0;
     var need = []; items.forEach(function (it) { (it.x.w.photos || []).slice(0, 5).forEach(function (r) { need.push(r); }); });
     var steps = Promise.resolve();
@@ -264,14 +259,9 @@
       var addrLine = function (it) { var a = where[it.n] && where[it.n].addr; return a ? (a.near ? 'Near ' : '') + a.t : ''; };
       var lotLine = function (it) { var l = where[it.n] && where[it.n].lot; return !l ? '' : l.none ? 'No lot (road reserve or unparcelled)' : l.lot + (l.tenure ? ' · ' + l.tenure : ''); };
       // ----- cover -----
-      doc.page(); head(true);
-      var y = 64;
-      if (lg) { var ch = 46, cw = ch * lg.w / lg.h; doc.image(lg.name, W - M - cw, 52, cw, ch); }
-      doc.text(M, y + 28, opt.title || 'Photo report', 24, true);
-      doc.text(M, y + 50, proj.name || '', 12.5, false, '#3c4043');
-      var meta = [['Date', dateStr], ['Prepared by', opt.by || '—']].concat(opt.forWho ? [['Prepared for', opt.forWho]] : []).concat(team ? [['Team', team.name]] : []).concat([['Covers', opt.scope || 'All actions']]);
-      y += 76; meta.forEach(function (m, i) { doc.text(M, y + i * 15, m[0], 9.5, true, '#5f6368'); doc.text(M + 80, y + i * 15, m[1], 9.5); });
-      y += meta.length * 15 + 10;
+      doc.page();
+      var y = T.top(doc, { cover: true, lg: lg, M: M, t: when.getTime(), by: opt.by || '', docNo: opt.docNo, title: opt.title || 'Photo Report',
+        line: [proj.name, 'Covers: ' + (opt.scope || 'All actions'), opt.forWho ? 'Prepared for ' + opt.forWho : '', team ? 'Team ' + team.name : ''].filter(Boolean).join('  ·  '), remarks: opt.forWho ? 'For ' + opt.forWho : '' });
       var n = items.length, done = items.filter(function (it) { return it.x.w.chk; }).length;
       doc.text(M, y, n + ' action' + (n === 1 ? '' : 's') + ' · ' + done + ' checked · ' + (n - done) + ' to check' + (missing ? ' · ' + missing + ' photo' + (missing === 1 ? '' : 's') + ' not on this device' : ''), 10.5, true);
       var bx = M; y += 16;
@@ -283,6 +273,7 @@
       if (ov) {
         var mw = W - 2 * M, mh = mw * ov.h / ov.w;
         if (opt.register) { mh = Math.min(mh, 250); mw = mh * ov.w / ov.h; }
+        if (y + 6 + mh + 40 > BOT) { doc.page(); y = TOP; }
         var my = y + 6;
         doc.image(doc.jpeg(ov.bytes, ov.w, ov.h), M, my, mw, mh); doc.rect(M, my, mw, mh, null, '#9aa0a6', 0.6);
         y = my + mh + 12;
@@ -297,12 +288,9 @@
       var regRows = [];
       if (opt.register && items.length) {
         var cols = [{ t: '#', w: 22 }, { t: 'Action', w: 118 }, { t: 'Category · importance', w: 92 }, { t: 'Where', w: 203 }, { t: 'Status', w: 80 }];
-        var rowH = 26, header = function (yy) {
-          doc.rect(M, yy, W - 2 * M, 16, '#eef1ef'); var cx = M + 4;
-          cols.forEach(function (c) { doc.text(cx, yy + 11, c.t, 8, true, '#3c4043'); cx += c.w; });
-          return yy + 16;
-        };
-        doc.text(M, y + 12, 'Register', 12, true); y = header(y + 20);
+        var rowH = 26, header = function (yy) { return yy + T.thead(doc, M, yy, cols.map(function (c) { return [c.t, c.w + (c === cols[cols.length - 1] ? W - 2 * M - 515 : 0)]; }), 17); };
+        if (y + 80 > BOT) { doc.page(); y = TOP; }
+        y = header(T.heading(doc, M, y, 'Register', 1));
         items.forEach(function (it) {
           var w = it.x.w, imp = cam.impOf(w), c = cam.catOf(it.x.l, w), cx = M + 4, wh = [];
           var al = addrLine(it), ll = lotLine(it), ww = cols[3].w - 30;
@@ -310,7 +298,7 @@
           if (ll) wrap(ll, 7.5, false, ww).slice(0, 2).forEach(function (t) { wh.push([t, 7.5, '#5f6368']); });
           if (!wh.length) wh = [[w.lat.toFixed(5) + ', ' + w.lon.toFixed(5), 8.5, '#202124']];
           rowH = Math.max(26, 8 + wh.length * 10);
-          if (y + rowH > H - 40) { doc.page(); head(); doc.text(M, TOP + 14, 'Register (continued)', 11, true); y = header(TOP + 22); }
+          if (y + rowH > BOT) { doc.page(); head(); y = header(T.heading(doc, M, TOP, 'Register (continued)', 1)); }
           doc.circle(cx + 7, y + 10, 7, imp.c); var ns = String(it.n); doc.text(cx + 7 - textWidth(ns, 7.5, true) / 2, y + 12.6, ns, 7.5, true, '#ffffff'); cx += cols[0].w;
           doc.text(cx, y + 11, wrap(w.name || 'Action', 9, true, cols[1].w - 6)[0], 9, true); doc.text(cx, y + 21, Geo.fmt([w.lon, w.lat], 'mga').replace(/\s+/g, ' '), 7, false, '#5f6368'); cx += cols[1].w;
           doc.text(cx, y + 11, wrap(c ? c.name : 'General', 8.5, false, cols[2].w - 6)[0], 8.5); doc.text(cx, y + 21, imp.n, 8, false, imp.c); cx += cols[2].w;
@@ -322,10 +310,10 @@
           doc.line(M, y + rowH, W - M, y + rowH, '#e3e6e3', 0.5);
           y += rowH;
         });
-        if (addrSrc.osm || addrSrc.esri) doc.text(M, Math.min(y + 12, H - 32), 'Addresses are the nearest found online (' + [addrSrc.osm ? '© OpenStreetMap contributors' : '', addrSrc.esri ? 'Esri' : ''].filter(Boolean).join(', ') + '); lots from the QLD cadastre (a guide only). Tap a row to go to its page.', 7, false, '#5f6368');
+        if (addrSrc.osm || addrSrc.esri) doc.text(M, Math.min(y + 12, BOT - 2), 'Addresses are the nearest found online (' + [addrSrc.osm ? '© OpenStreetMap contributors' : '', addrSrc.esri ? 'Esri' : ''].filter(Boolean).join(', ') + '); lots from the QLD cadastre (a guide only). Tap a row to go to its page.', 7, false, '#5f6368');
       }
       // ----- the actions -----
-      var per = opt.perPage === 1 ? 1 : 2, slotH = (H - TOP - 46) / per, pageOf = {};
+      var per = opt.perPage === 1 ? 1 : 2, slotH = (BOT - TOP) / per, pageOf = {};
       items.forEach(function (it, i) {
         if (i % per === 0) { doc.page(); head(); }
         var w = it.x.w, top = TOP + (i % per) * slotH + 4, imp = cam.impOf(w), kd = cam.kindOf(w), c = cam.catOf(it.x.l, w);
@@ -381,7 +369,7 @@
       regRows.forEach(function (r) { doc.link(M, r.y, W - 2 * M - (opt.links ? 120 : 0), r.h, pageOf[r.it.n], r.page); }); // register row → its page
       // page numbers
       var total = doc.pages.length;
-      doc.pages.forEach(function (p, i) { doc.p = p; var s2 = 'Page ' + (i + 1) + ' of ' + total; doc.text(W - M - textWidth(s2, 8), H - 22, s2, 8, false, '#5f6368'); doc.text(M, H - 22, 'GeoCanvas', 8, false, '#9aa0a6'); });
+      T.footers(doc, null, (opt.title || 'Photo Report') + (proj.name ? ' – ' + proj.name : ''), when.getTime(), M);
       return { blob: doc.blob(opt.title), pages: total, items: items.length, missing: missing, map: !!ov, mapBg: ov && ov.bg, where: where, rows: items.map(function (it) { return it.x; }), numbers: items.map(function (it) { return it.n; }) };
     });
   }
@@ -493,12 +481,13 @@
     var on = function (k, d) { return preset.pack || (last[k] == null ? d : last[k]) ? ' checked' : ''; }; // a work pack: everything a contractor needs
     var withPh = list.filter(function (x) { return x.w.photos && x.w.photos.length; }).length, withInk = list.filter(function (x) { return x.w.sketch && !(x.w.photos && x.w.photos.length); }).length;
     GC.modal('<h2>' + (preset.pack ? 'Work pack (PDF)' : 'PDF photo report') + '</h2>' + (preset.pack ? '<p class="sub">For a contractor, e.g. the arborist: your logo, a register on the front page, a location map, nearest address, lot and Google Maps links for every action, and its comments.</p>' : '') + '<p class="sub">' + list.length + ' action' + (list.length === 1 ? '' : 's') + ' (' + esc(scope || 'All actions') + '), ' + withPh + ' with photos' + (withInk ? ', ' + withInk + ' drawing' + (withInk === 1 ? '' : 's') : '') + '.</p>' +
-      '<label class="field">Title<input type="text" id="pr-title" value="' + esc(preset.title || last.title || 'Photo report') + '"></label>' +
+      '<label class="field">Title<input type="text" id="pr-title" value="' + esc(preset.title || last.title || 'Photo Report') + '"></label>' +
       '<div style="display:flex;gap:10px;flex-wrap:wrap"><label class="field" style="flex:1;min-width:160px">Prepared by<input type="text" id="pr-by" value="' + esc(me) + '" placeholder="Your name"></label>' +
       '<label class="field" style="flex:1;min-width:160px">Prepared for<input type="text" id="pr-for" value="' + esc(last.forWho || '') + '" placeholder="e.g. the arborist (optional)"></label></div>' +
+      '<label class="field">Document number <small>on the cover</small><input type="text" id="pr-docno" value="' + esc((GC.docStyle && GC.docStyle.get().docNo) || '') + '" placeholder="Optional"></label>' +
       '<div class="cam-lbl">Layout</div><div class="seg small" id="pr-per"><button data-p="2" class="on">2 per page</button><button data-p="1">1 per page, large photo</button></div>' +
       '<div class="cam-lbl">Front page</div>' +
-      '<label class="opt"><input type="checkbox" id="pr-logo"' + on('logo', true) + '> Logo in the header (CPB | nacap · CNJV T2W – Stage 1)</label>' +
+      '<label class="opt"><input type="checkbox" id="pr-logo"' + on('logo', true) + '> Logo (from Settings › Document style)</label>' +
       '<label class="opt"><input type="checkbox" id="pr-map" checked> Overview map (numbered pins)</label>' +
       '<label class="opt"><input type="checkbox" id="pr-reg"' + on('register', true) + '> Register: a table of every action (tap a row to go to its page)</label>' +
       '<div class="cam-lbl">Each action</div>' +
@@ -516,7 +505,7 @@
       q('#pr-per').onclick = function (e) { var b = e.target.closest('[data-p]'); if (!b) return; per = +b.getAttribute('data-p'); [].forEach.call(this.children, function (x) { x.classList.toggle('on', x === b); }); };
       q('[data-a=no]').onclick = close;
       q('[data-a=go]').onclick = function () {
-        var opt = { title: q('#pr-title').value.trim() || 'Photo report', by: q('#pr-by').value.trim(), forWho: q('#pr-for').value.trim(), perPage: per, map: q('#pr-map').checked, noPhoto: q('#pr-nophoto').checked, layers: q('#pr-layers').checked, scope: scope,
+        var opt = { title: q('#pr-title').value.trim() || 'Photo Report', by: q('#pr-by').value.trim(), forWho: q('#pr-for').value.trim(), docNo: q('#pr-docno').value.trim(), perPage: per, map: q('#pr-map').checked, noPhoto: q('#pr-nophoto').checked, layers: q('#pr-layers').checked, scope: scope,
           logo: q('#pr-logo').checked, register: q('#pr-reg').checked, locMaps: q('#pr-loc').checked, lookup: q('#pr-look').checked, links: q('#pr-links').checked, kmz: q('#pr-kmz').checked };
         try { localStorage.setItem(OPTS, JSON.stringify(preset.pack ? Object.assign(last, { forWho: opt.forWho }) : { title: opt.title, forWho: opt.forWho, logo: opt.logo, register: opt.register, locMaps: opt.locMaps, lookup: opt.lookup, links: opt.links, kmz: opt.kmz })); } catch (e) { /* private mode */ } // a work pack keeps the PDF report's own choices
         close(); GC.busy('Creating the report…');

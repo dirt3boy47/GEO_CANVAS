@@ -124,7 +124,7 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     await shot(p, 'insp-card');
     await grab(p); await p.click('.gc-card .in-card [data-a=pdf]');
     const pdf = await saved(p);
-    ok(/^%PDF/.test(pdf.text) && pdf.size > 3000 && /\(Pump station check\)/.test(pdf.text) && /\(INSPECTION REPORT\)/.test(pdf.text) && /\(FAIL\)/.test(pdf.text) && /\(2 failed items\)/.test(pdf.text) && /\(Failed items \(2\)\)|Failed items \\\(2\\\)/.test(pdf.text) &&
+    ok(/^%PDF/.test(pdf.text) && pdf.size > 3000 && /\(Pump station check\)/.test(pdf.text) && /\(Inspection Report\)/.test(pdf.text) && /\(FAIL\)/.test(pdf.text) && /\(2 failed items\)/.test(pdf.text) && /\(Failed items \(2\)\)|Failed items \\\(2\\\)/.test(pdf.text) &&
       /Comment: Weeping gland on pump 2/.test(pdf.text) && /\(650 kPa\)/.test(pdf.text) && /Fails if below 200 or above 600 kPa/.test(pdf.text) && /\/Subtype \/Image/.test(pdf.text) && /Page 1 of \d/.test(pdf.text), dev + ': the PDF has the result, failed items first, answers, fail criteria, comment, signature and page numbers (' + pdf.size + ' bytes)');
     if (out) fs.writeFileSync(path.join(out, 'inspection.pdf'), Buffer.from(pdf.text, 'latin1'));
     await p.click('.gc-card .in-card [data-a=open]'); await p.waitForSelector('.in-fill');
@@ -170,7 +170,7 @@ const shot = async (p, n) => { if (out) await p.screenshot({ path: path.join(out
     await grab(p); await p.click('.in [data-a=ok]');
     const comb = await saved(p);
     const pages = (comb.text.match(/\/Type \/Page\b/g) || []).length;
-    ok(/^%PDF/.test(comb.text) && /\(INSPECTIONS REPORT\)/.test(comb.text) && /Failed items across the inspections/.test(comb.text) && /\(INSPECTION 1 OF 2\)/.test(comb.text) && /\(INSPECTION 2 OF 2\)/.test(comb.text) && /Page 1 of /.test(comb.text) && pages >= 3 && /Pump station check report \d{4}-\d\d-\d\d\.pdf/.test(comb.name),
+    ok(/^%PDF/.test(comb.text) && /\(Inspections Report\)/.test(comb.text) && /Failed items across the inspections/.test(comb.text) && /\(Inspection 1 of 2\)/.test(comb.text) && /\(Inspection 2 of 2\)/.test(comb.text) && /Page 1 of /.test(comb.text) && pages >= 3 && /Pump station check report \d{4}-\d\d-\d\d\.pdf/.test(comb.name),
       dev + ': Report (PDF) makes one combined PDF: a cover with totals and failed items, then each inspection (' + pages + ' pages, ' + comb.size + ' bytes)');
     if (out) fs.writeFileSync(path.join(out, 'inspections-combined.pdf'), Buffer.from(comb.text, 'latin1'));
     await p.waitForSelector('.in-reg');
@@ -184,14 +184,14 @@ import json, sys, openpyxl
 wb = openpyxl.load_workbook(sys.argv[1])
 o = {'sheets': wb.sheetnames}
 ws = wb['Pump station check']
-hdr = [c.value for c in ws[4]]
+hdr = [c.value for c in ws[7]]
 o['hdr'] = hdr
-o['rows'] = [[c.value for c in r] for r in ws.iter_rows(min_row=5, max_row=ws.max_row)]
+o['rows'] = [[c.value for c in r] for r in ws.iter_rows(min_row=8, max_row=ws.max_row)]
 o['cf'] = sorted([(str(r.sqref), [ (x.dxfId, x.formula[0]) for x in r.rules]) for r in ws.conditional_formatting], key=lambda z: z[0])
 o['freeze'] = ws.freeze_panes
 o['filter'] = ws.auto_filter.ref
-s = wb['Summary']; o['sum'] = [[c.value for c in r] for r in s.iter_rows(min_row=4, max_row=7)]
-f = wb['Failed items']; o['fail'] = [[c.value for c in r] for r in f.iter_rows(min_row=3, max_row=f.max_row)]
+s = wb['Summary']; o['sum'] = [[c.value for c in r] for r in s.iter_rows(min_row=10, max_row=13)]
+f = wb['Failed items']; o['fail'] = [[c.value for c in r] for r in f.iter_rows(min_row=6, max_row=f.max_row)]
 print(json.dumps(o, default=str))`;
     const X = JSON.parse(require('child_process').execFileSync('python3', ['-c', py, xf]).toString());
     fs.unlinkSync(xf);
@@ -201,11 +201,11 @@ print(json.dumps(o, default=str))`;
       dev + ': each question is a column and its header says what fails it');
     const ps3 = X.rows.find(r => r[1] === 'PS3 Wellcamp') || X.rows[0];
     ok(ps3[1] === 'PS3 Wellcamp' && ps3[4] === 'Failed items' && ps3[5] === 2 && ps3[col('Discharge pressure')] === 650 && ps3[col('Duty pump')] === 'Pass' && ps3[col('Free of leaks')] === 'No' && /Weeping gland/.test(ps3[col('Comments')]), dev + ': each inspection is a row with its answers (numbers as numbers): ' + JSON.stringify(ps3.slice(0, 14)));
-    const cfOf = h => { const L = String.fromCharCode(65 + col(h)); return (X.cf.find(c => c[0].startsWith(L + '5:')) || [0, []])[1]; };
+    const cfOf = h => { const L = String.fromCharCode(65 + col(h)); return (X.cf.find(c => c[0].startsWith(L + '8:')) || [0, []])[1]; };
     const dp = cfOf('Discharge pressure'), lk = cfOf('Free of leaks'), kc = cfOf('Kiosk condition'), L0 = String.fromCharCode(65 + col('Discharge pressure'));
-    ok(dp.length === 2 && dp[0][0] === 0 && dp[0][1] === 'AND(ISNUMBER(' + L0 + '5),OR(' + L0 + '5<200,' + L0 + '5>600))' && dp[1][0] === 1 && lk.some(r => r[0] === 0 && /="No"$/.test(r[1])) && lk.some(r => r[0] === 1 && /="Yes"$/.test(r[1])) && kc.some(r => r[0] === 0 && /="Damaged"/.test(r[1])),
+    ok(dp.length === 2 && dp[0][0] === 0 && dp[0][1] === 'AND(ISNUMBER(' + L0 + '8),OR(' + L0 + '8<200,' + L0 + '8>600))' && dp[1][0] === 1 && lk.some(r => r[0] === 0 && /="No"$/.test(r[1])) && lk.some(r => r[0] === 1 && /="Yes"$/.test(r[1])) && kc.some(r => r[0] === 0 && /="Damaged"/.test(r[1])),
       dev + ': conditional formatting follows each question’s fail criteria (range, failing answer, failing option): ' + JSON.stringify([dp, lk, kc]));
-    ok(X.freeze === 'C5' && /^A4:/.test(X.filter) && X.sum.length >= 4 && X.sum[0][1] === 'Inspection' && X.fail.some(r => r[0] === 'PS3 Wellcamp' && r[5] === 'Free of leaks?' && r[6] === 'No' && r[8] === 'Weeping gland on pump 2'),
+    ok(X.freeze === 'C8' && /^A7:/.test(X.filter) && X.sum.length >= 4 && X.sum[0][1] === 'Inspection' && X.fail.some(r => r[0] === 'PS3 Wellcamp' && r[5] === 'Free of leaks?' && r[6] === 'No' && r[8] === 'Weeping gland on pump 2'),
       dev + ': headers frozen with filters; the Summary and Failed items sheets list them');
     await p.evaluate(() => GC.closeModal());
 

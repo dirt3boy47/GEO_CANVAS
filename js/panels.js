@@ -1022,6 +1022,8 @@
       '<div class="pop-title small">Team & cloud</div><div id="st-cloud"></div>' +
       '<div class="pop-title small">Offline maps</div><p class="hint" style="margin:0 0 6px">Select areas of the map to save, so imagery and lot boundaries show with no signal.</p>' +
       '<div class="row-btns" style="margin:0"><button class="btn" id="st-offline">Offline maps…</button></div>' +
+      '<div class="pop-title small">Documents</div><p class="hint" style="margin:0 0 6px">' + (GC.docStyle && GC.docStyle.get().ok ? 'PDF and Excel exports use the document style from ' + esc(GC.docStyle.get().from || 'your template') + '.' : 'PDF and Excel exports use the built-in style. Import your document template to use its logo, project numbers and footer.') + '</p>' +
+      '<div class="row-btns" style="margin:0"><button class="btn" id="st-docstyle">Document style…</button></div>' +
       '<div class="pop-title small">Storage</div><p class="hint" id="st-store" style="margin:0">Checking…</p>' +
       '<div class="pop-title small">Version</div><p class="hint" style="margin:0">GeoCanvas ' + GC.VERSION + '</p>' +
       '<div class="pop-title small">Help</div><p class="hint" style="margin:0 0 6px">Add GeoCanvas to your Home Screen (Share › Add to Home Screen) so it opens full screen and iOS keeps its data.</p><div class="row-btns" style="margin:0"><button class="btn" id="st-help">Help: quick start, offline &amp; online, tools</button></div>' +
@@ -1042,6 +1044,7 @@
         s.insp = q('#st-insp').checked; GC.saveSettings(); if (GC.insp) GC.insp.apply();
         GC.toast(s.insp ? 'Inspections is on: Inspections in the top bar' + (document.body.classList.contains('phone') ? ' (More › Inspections)' : '') + ', and Fill in a form… on every action’s card.' : 'Inspections is off. Inspections already done still open from their pins.', null, 6000);
       };
+      q('#st-docstyle').onclick = function () { close(); GC.docStyle.dialog(); };
       q('#st-dilap').onchange = function () {
         s.dilap = q('#st-dilap').checked; GC.saveSettings(); if (GC.dilap) GC.dilap.apply();
         GC.toast(s.dilap ? 'Dilapidation is on: Dilapidation in the top bar' + (document.body.classList.contains('phone') ? ' (More › Dilapidation)' : '') + '.' : 'Dilapidation is off. Its layer and records stay in the project.', null, 6000);

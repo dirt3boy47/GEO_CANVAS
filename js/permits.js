@@ -1296,10 +1296,12 @@
     return Promise.all([mapPicture(p, 1100, 520), D.logo ? D.logo() : null, allSigs(p).then(function (s2) { sigs = s2; })]).then(function (res) {
       var mp = res[0], logo = res[1], doc = new D.Doc(W, H), y = 0, ink = '#17201c', grey = '#5c6862', pageN = 0;
       if (p.type === 'dig' && global.PTE) { PTE.drawPdf(doc, p, { sigs: sigs, logo: logo }); } // the Permit to Excavate form first, then GeoCanvas's own record
-      var footer = function () { doc.text(M, H - 18, 'GeoCanvas permit ' + p.no + ' · printed ' + GC.fmtTime(Date.now()) + ' · status at print: ' + s.n, 7, false, grey); };
-      var page = function () { if (pageN) footer(); doc.page(); pageN++; y = M; };
-      var need = function (h) { if (y + h > H - 40) { page(); doc.text(M, y + 10, p.no + ' (continued)', 9, true, grey); y += 20; } };
-      var heading = function (t) { need(30); y += 14; doc.text(M, y, t.toUpperCase(), 8.5, true, grey); y += 4; doc.line(M, y, M + cw, y, '#c9d1cc', 0.6); y += 4; };
+      var kindTitle = p.type === 'nogo' || /permit/i.test(T.n) ? T.n.charAt(0).toUpperCase() + T.n.slice(1) : T.n + ' Permit'; // 'Permit to Excavate', 'Permit to work', 'Land access Permit'
+      var TT = D.T, TS = TT.style(), made = Date.now(), pg0 = doc.pages.length; // the permit's own pages: the document template's style (js/docstyle.js)
+      var footer = function () { TT.footers(doc, doc.pages.slice(pg0), kindTitle + ' ' + p.no + (p.title ? ' – ' + p.title : '') + ' · status at print: ' + s.n, made, M); };
+      var page = function () { doc.page(); pageN++; y = M; };
+      var need = function (h) { if (y + h > H - TT.FOOT) { page(); doc.text(M, y + 10, p.no + ' (continued)', 9, true, grey); y += 20; } };
+      var heading = function (t) { need(34); y += 16; doc.text(M, y, t, 11, true, TS.acc); y += 6; };
       var para = function (t, size, bold, col) { var sz = size || 9.5; D.wrap(t, sz, bold, cw).forEach(function (ln) { need(sz * 1.35); y += sz * 1.35; doc.text(M, y, ln, sz, bold, col || ink); }); };
       var table = function (rs) {
         rs.forEach(function (r) {
@@ -1311,21 +1313,18 @@
       var sig = function (eid, x0, y0, w, h) { var b = sigs[eid]; if (!b) return; var nm = doc.jpeg(b, 300, 100); doc.image(nm, x0, y0, w, h); };
       page();
       // header: kind, number, status, QR
-      var qr = GC.qr ? GC.qr(link) : null, qs = 78;
-      if (logo) { var lw = 90, lh = lw * logo.h / logo.w; if (lh > 34) { lh = 34; lw = lh * logo.w / logo.h; } doc.image(doc.jpeg(logo.bytes, logo.w, logo.h), M, y, lw, lh); y += lh + 8; }
-      doc.text(M, y + 12, T.n.toUpperCase() + (p.type === 'nogo' ? '' : ' PERMIT'), 11, true, grey);
-      doc.text(M, y + 38, p.no, 24, true, ink);
-      var bw = D.textWidth(s.n, 10, true) + 16; doc.rect(M, y + 48, bw, 17, s.c); doc.text(M + 8, y + 60, s.n, 10, true, '#ffffff');
+      var qr = GC.qr ? GC.qr(link) : null, qs = 70;
+      y = TT.top(doc, { title: kindTitle, sub: p.no + (p.title ? ' – ' + p.title : ''), line: GC.project && GC.project.name, M: M, t: made,
+        lg: logo ? { name: doc.jpeg(logo.bytes, logo.w, logo.h), w: logo.w, h: logo.h } : null });
+      var bw = D.textWidth(s.n, 10, true) + 16; doc.rect(M, y, bw, 17, s.c); doc.text(M + 8, y + 12, s.n, 10, true, '#ffffff');
       if (qr) {
-        var qx = M + cw - qs, qy = M, u = qs / (qr.size + 8);
+        var qx = M + cw - qs, qy = y - 8, u = qs / (qr.size + 8);
         doc.rect(qx, qy, qs, qs, '#ffffff');
         for (var yy = 0; yy < qr.size; yy++) for (var xx = 0; xx < qr.size; xx++) if (qr.dark(xx, yy)) doc.rect(qx + (xx + 4) * u, qy + (yy + 4) * u, u + 0.05, u + 0.05, '#000000');
         doc.link(qx, qy, qs, qs, link);
         doc.text(qx - 2, qy + qs + 9, 'Scan to open in GeoCanvas', 6.5, false, grey);
       }
-      y += 74;
-      para(p.title || '', 13, true);
-      y += 6;
+      y += qr ? qs + 6 : 26;
       // map
       var mh = cw * 520 / 1100;
       return D.canvasJpeg(mp.cv, 0.86).then(function (bytes) {
@@ -1377,7 +1376,7 @@
         if (!ons.length) for (var i = 0; i < 5; i++) { need(26); y += 24; doc.line(M, y, M + 160, y, '#9aa8a0', 0.5); doc.line(M + 175, y, M + 300, y, '#9aa8a0', 0.5); doc.line(M + 315, y, M + 400, y, '#9aa8a0', 0.5); doc.line(M + 415, y, M + cw, y, '#9aa8a0', 0.5); }
         if (!ons.length) { y += 10; doc.text(M, y, 'Name', 7, false, grey); doc.text(M + 175, y, 'Company / role', 7, false, grey); doc.text(M + 315, y, 'Date / time', 7, false, grey); doc.text(M + 415, y, 'Signature', 7, false, grey); }
         need(20); y += 18; doc.linkText(M, y, 'Open this permit in GeoCanvas', 8.5, link);
-        footer();
+        footer(); // before the plan sheet: it has its own title block
         return planPage(doc, p, s).then(function (planMissed) {
         var blob = doc.blob(p.no + ' ' + (p.title || T.n));
         GC.busy(null);

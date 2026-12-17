@@ -84,14 +84,14 @@
   }
 
   // ---------- the summary PDF ----------
-  function summary(id, R, parts) {
-    var P = GC.pdf, w = GC.lots.get(id), L = GC.lots.layer(false), lib = GC.lots.lib, made = Date.now(), who = me();
+  function summary(id, R, parts, lgo) {
+    var P = GC.pdf, T = P.T, TS = T.style(), w = GC.lots.get(id), L = GC.lots.layer(false), lib = GC.lots.lib, made = Date.now(), who = me();
     var doc = new P.Doc(W, H), cw = W - 2 * M, y = 0, pages = [];
     var wrap = function (t, size, bold, width) { return P.wrap(String(t == null ? '' : t), size, bold, width); };
     var fit = function (t, size, bold, width) { t = String(t == null ? '' : t); if (P.textWidth(t, size, bold) <= width) return t; while (t.length > 1 && P.textWidth(t + '…', size, bold) > width) t = t.slice(0, -1); return t + '…'; };
     var page = function () { doc.page(); pages.push(doc.p); y = M; };
-    var need = function (h) { if (y + h > H - 44) { page(); doc.text(M, y + 8, id + ' (continued)', 8, true, C.muted); y += 18; return true; } return false; };
-    var heading = function (t) { need(40); y += 8; doc.text(M, y + 10, t.toUpperCase(), 9, true, C.band); doc.line(M, y + 15, W - M, y + 15, C.band, 0.8); y += 24; };
+    var need = function (h) { if (y + h > H - T.FOOT) { page(); doc.text(M, y + 8, id + ' (continued)', 8, true, C.muted); y += 18; return true; } return false; };
+    var heading = function (t) { need(40); y += 8; doc.text(M, y + 11, t, 11.5, true, TS.acc); y += 22; };
     var grid = function (rows) {
       rows.filter(function (r) { return r[1] != null && r[1] !== ''; }).forEach(function (r) {
         var ls = wrap(r[1], 9, false, cw - 130); need(ls.length * 12 + 4);
@@ -99,7 +99,7 @@
       });
     };
     var table = function (cols, rows, colour) {
-      var th = function () { doc.rect(M, y, cw, 17, C.band); var cx = M; cols.forEach(function (c) { doc.text(cx + 4, y + 11.5, fit(c[0], 6.6, true, c[1] - 6), 6.6, true, '#ffffff'); cx += c[1]; }); y += 19; };
+      var th = function () { y += T.thead(doc, M, y, cols.map(function (c) { return [c[0].charAt(0) + c[0].slice(1).toLowerCase(), c[1]]; }), 17, 7) + 2; };
       need(40); th();
       rows.forEach(function (r, i) {
         if (need(16)) th();
@@ -110,15 +110,10 @@
       y += 4;
     };
     page();
-    // the band
+    // the document template's cover (js/docstyle.js)
     var st = lib.statusOf(w);
-    doc.rect(0, 0, W, 92, C.band);
-    doc.text(M, 28, 'LOT PACK' + (L && L.regFile ? ' · ' + L.regFile.name : ''), 8, true, '#9fd6c2');
-    doc.text(M, 56, fit(id, 22, true, cw * 0.55), 22, true, '#ffffff');
-    doc.text(M, 76, fit(w.desc || '', 9.5, false, cw), 9.5, false, '#d7ece4');
-    var right = [GC.project && GC.project.name ? GC.project.name : '', 'Made ' + when(made) + ' by ' + who];
-    right.forEach(function (t, i) { var tw = P.textWidth(t, 8.5, i === 0); doc.text(W - M - Math.min(tw, cw * 0.42), 30 + i * 13, fit(t, 8.5, i === 0, cw * 0.42), 8.5, i === 0, i ? '#cfe9df' : '#ffffff'); });
-    y = 108;
+    y = T.top(doc, { cover: true, title: 'Lot Pack', sub: 'Lot ' + id + (w.desc ? ' – ' + w.desc : ''), line: [GC.project && GC.project.name, L && L.regFile ? 'From ' + L.regFile.name : ''].filter(Boolean).join('  ·  '),
+      lg: lgo ? { name: doc.jpeg(lgo.bytes, lgo.w, lgo.h), w: lgo.w, h: lgo.h } : null, M: M, t: made, by: who, remarks: 'Lot status: ' + st.n });
     // status pill
     var pw = P.textWidth(st.n, 10, true) + 22; doc.rect(M, y, pw, 20, st.c); doc.text(M + 11, y + 13.5, st.n, 10, true, '#ffffff');
     var cnt = [R.insp.length + ' inspection' + (R.insp.length === 1 ? '' : 's'), R.actions.length + ' action' + (R.actions.length === 1 ? '' : 's'), R.permits.length + ' permit' + (R.permits.length === 1 ? '' : 's')].join(' · ');
@@ -169,12 +164,7 @@
     // what is in the pack
     heading('In this pack');
     parts.forEach(function (p) { var ls = wrap(p[1], 8, false, cw - 160); need(ls.length * 11 + 4); doc.text(M, y + 8, fit(p[0], 8.4, true, 150), 8.4, true, C.ink); ls.forEach(function (t, i) { doc.text(M + 160, y + 8 + i * 11, t, 8, false, C.muted); }); y += ls.length * 11 + 4; });
-    pages.forEach(function (pg, i) {
-      doc.p = pg; doc.line(M, H - 32, W - M, H - 32, C.line, 0.6);
-      var r2 = 'Page ' + (i + 1) + ' of ' + pages.length, rw = P.textWidth(r2, 7.2);
-      doc.text(M, H - 20, fit('Lot pack ' + id + (GC.project && GC.project.name ? ' · ' + GC.project.name : '') + ' · made ' + when(made) + ' by ' + who, 7.2, false, cw - rw - 16), 7.2, false, C.muted);
-      doc.text(W - M - rw, H - 20, r2, 7.2, false, C.muted);
-    });
+    T.footers(doc, pages, 'Lot Pack – ' + id + (w.desc ? ' – ' + w.desc : ''), made, M);
     return doc.blob('Lot pack ' + id);
   }
 
@@ -255,10 +245,10 @@
       });
       parts.push(['Photos/', 'Every original photo of the lot’s actions and inspections, a folder per record, exactly as stored; Photos.csv lists each one with its time, place, who took it and its SHA-256 fingerprint.']);
     }
-    return chain.then(function () {
+    return chain.then(function () { return GC.pdf.logo().then(null, function () { return null; }); }).then(function (lgo) {
       GC.busy('Making the lot summary…');
       var all = [[clean(id + ' lot summary.pdf'), 'This summary: the lot, its status and conformance, a plan, its inspections, actions and permits, dilapidation and history.']].concat(parts);
-      put(clean(id + ' lot summary.pdf'), summary(id, R, all));
+      put(clean(id + ' lot summary.pdf'), summary(id, R, all, lgo));
       var nl = '\r\n', txt = 'Lot pack for ' + id + (w.desc ? ' (' + w.desc + ')' : '') + (GC.project && GC.project.name ? ' — ' + GC.project.name : '') + nl +
         'Made ' + when(made) + ' by ' + me() + ' with GeoCanvas. Lot status: ' + GC.lots.lib.statusOf(w).n + '.' + nl + nl +
         all.map(function (p) { return p[0] + nl + '    ' + p[1]; }).join(nl) + nl + 'README.txt' + nl + '    This file.' + nl + nl +

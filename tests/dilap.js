@@ -382,7 +382,7 @@ const sq = (lon, lat, d) => ({ type: 'Polygon', coordinates: [[[lon, lat], [lon 
   if (process.env.SAVEPDF2) fs.writeFileSync(process.env.SAVEPDF2, Buffer.from(cmp.text, 'latin1'));
   const hc = s => cmp.text.indexOf('(' + s) >= 0;
   ok(/^Dilapidation TST-OC01 close-out comparison .*\.pdf$/.test(cmp.name) && !/DRAFT/.test(cmp.name) && cmp.size > 30000, 'Comparison PDF: one lot (' + cmp.name + ', ' + Math.round(cmp.size / 1024) + ' KB)');
-  ok(hc('CLOSE-OUT COMPARISON REPORT') && hc('CLOSE-OUT COMPLETE') && hc('Marked complete by PC') && hc('DAMAGED') && hc('NOT PRE-CON'), 'its cover: the close-out status and the count of each change');
+  ok(hc('Close-out Comparison Report') && hc('CLOSE-OUT COMPLETE') && hc('Marked complete by PC') && hc('DAMAGED') && hc('NOT PRE-CON'), 'its cover: the close-out status and the count of each change');
   ok(hc('Top wire cut by the excavator') && hc('Damaged') && hc('No change') && hc('Not recorded') && hc('Hidden under long grass'), 'each asset with the change recorded, and the one not recorded at pre-con');
   ok(hc('PRE-CON') && hc('CLOSE-OUT') && hc('Pre-con 1 ') && hc('Close-out 1 ') && hc('SHA-256 ' + pp.sha.slice(0, 32)) && hc('SHA-256 ' + F.pre.p['ph-end'][0].sha.slice(0, 32)), 'pre-con and close-out photos side by side, each with its fingerprint');
   ok(hc('CLOSE-OUT ADDENDUM') && hc('Why: Two more posts snapped'), 'and the close-out addenda');
@@ -427,7 +427,7 @@ const sq = (lon, lat, d) => ({ type: 'Polygon', coordinates: [[[lon, lat], [lon 
   ok(/1 Damaged/.test(ptxt) && /1 Not recorded pre-con/.test(ptxt) && /1 lot pre-con complete: TST-OC01/.test(ptxt) && /1 lot close-out complete: TST-OC01/.test(ptxt), 'the assets, and the last 7 days');
   const ppdf = await grab(A, '#modal [data-a=ppdf]', 'pdf');
   const hp = t => ppdf.text.indexOf('(' + t) >= 0;
-  ok(/^Dilapidation progress \d{4}-\d\d-\d\d\.pdf$/.test(ppdf.name) && hp('DILAPIDATION PROGRESS') && hp('67%') && hp('33%') && hp('NOT STARTED') && hp('1 lot close-out complete: TST-OC01') && hp('J & M Brown') && hp('Close-out complete'), 'Progress report (PDF) for the weekly report (' + ppdf.name + ', ' + Math.round(ppdf.text.length / 1024) + ' KB)');
+  ok(/^Dilapidation progress \d{4}-\d\d-\d\d\.pdf$/.test(ppdf.name) && hp('Dilapidation Progress Report') && hp('67%') && hp('33%') && hp('NOT STARTED') && hp('1 lot close-out complete: TST-OC01') && hp('J & M Brown') && hp('Close-out complete'), 'Progress report (PDF) for the weekly report (' + ppdf.name + ', ' + Math.round(ppdf.text.length / 1024) + ' KB)');
   if (process.env.SAVEPDF3) fs.writeFileSync(process.env.SAVEPDF3, Buffer.from(ppdf.text, 'latin1'));
   const lcsv = await grab(A, '#modal [data-a=lcsv]', 'text'), lrows = lcsv.text.replace(/^\ufeff/, '').trim().split('\r\n');
   ok(/^Dilapidation lots \d{4}-\d\d-\d\d\.csv$/.test(lcsv.name) && lrows.length === 4 && /^Lot,Description,Landholders,Contact,KP,Crew,Status/.test(lrows[0]) && /^TST-OC01,.*J & M Brown.*Close-out complete,3,2,/.test(lrows[1]), 'Lot register (CSV): a row per lot in chainage order (' + lrows[1].slice(0, 90) + ')');

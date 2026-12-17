@@ -1034,7 +1034,7 @@
     if (adds.length) sheets.push({ name: X.sheetName('Addenda', used), freeze: 1, pre: head('Addenda', 'Corrections made after a lot was locked. The record keeps what was captured; each addendum is beside it.'),
       cols: [{ h: 'Record', w: 20 }, { h: 'Lot', w: 13 }, { h: 'Stage', w: 11 }, { h: 'Date', w: 17 }, { h: 'By', w: 16 }, { h: 'Corrects', w: 28 }, { h: 'Recorded', w: 28 }, { h: 'Correction', w: 28 }, { h: 'Why', w: 44 }, { h: 'Photos', w: 8 }],
       rows: adds.map(function (r) { var e = r.e, isLot = r.w.k === 'lot'; return [t(isLot ? r.w.lp : code(r.w, l), ST.bold), t(isLot ? r.w.lp : r.w.lot), t(STAGE_N[e.stage || 'pre']), dt(e.t), t(e.by), t(e.qn), t(e.was), t(e.now), t(e.why), n((e.ph || []).length)]; }) });
-    return X.book(sheets).then(function (b) { var nm = (title + ' ' + new Date(made).toISOString().slice(0, 10)).replace(/[\\/:*?"<>|]+/g, ' ') + '.xlsx'; if (keep) return { blob: b, name: nm }; GC.saveBlob(b, nm); });
+    return X.book(sheets, { title: (one ? one + ' – ' : '') + 'Dilapidation Register', t: made }).then(function (b) { var nm = (title + ' ' + new Date(made).toISOString().slice(0, 10)).replace(/[\\/:*?"<>|]+/g, ' ') + '.xlsx'; if (keep) return { blob: b, name: nm }; GC.saveBlob(b, nm); });
   }
 
   // ---------- progress, and the registers as CSV ----------

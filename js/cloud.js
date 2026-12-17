@@ -233,7 +233,7 @@
   function fileB64(d) { return abToB64(d instanceof ArrayBuffer ? d : new ArrayBuffer(0)); }
 
   var EMPTY = { layers: {}, order: [], meta: {}, files: {} };
-  var META = ['name', 'notes', 'basemap', 'job']; // job: a private job's info (and the fingerprint Send to team compares with)
+  var META = ['name', 'notes', 'basemap', 'job', 'docstyle']; // job: a private job's info (and the fingerprint Send to team compares with)
   function sameV(a, b) { return a === b || (a != null && b != null && typeof a === 'object' && JSON.stringify(a) === JSON.stringify(b)); }
   var fileCache = {}; // "pid:lid" → [{n, h}] (imported source files never change for a layer)
   var photoHash = {}; // "pid:photoId" → blob hash (a photo never changes once taken)

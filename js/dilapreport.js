@@ -13,6 +13,7 @@
   'use strict';
   var GC = global.GC, Geo = global.Geo;
   function noop() {}
+  function titleCase(s) { s = String(s || ''); return s === s.toUpperCase() ? s.charAt(0) + s.slice(1).toLowerCase().replace(/\bkp\b/g, 'KP').replace(/\bdmg \/ nf\b/, 'Dmg / NF') : s; } // 'LANDHOLDERS' → 'Landholders'
 
   // ---------- pictures ----------
   function bounds(g) {
@@ -67,21 +68,16 @@
     [lot].concat(as).forEach(function (w) { photos(refsOf(w.pre)); if (cmp) photos(refsOf(w.post)); D.addsFor(w, null, sg).forEach(function (e) { photos(e.ph || []); }); });
     as.forEach(function (a) { jobs.push(function () { return spotMap(a).then(function (m) { A.spot[a.time] = m; }); }); });
     return jobs.reduce(function (ch, f) { return ch.then(f).catch(noop); }, Promise.resolve()).then(function () {
-      var doc = new P.Doc(), W = doc.W0, H = doc.H0, M = 36, cw = W - 2 * M, BOT = H - 46, y = 0, pages = [], label = '';
+      var TS = P.T.style(); C.band = TS.ink; C.stripe = TS.acc; // the document template's colours (js/docstyle.js)
+      var doc = new P.Doc(), W = doc.W0, H = doc.H0, M = 36, cw = W - 2 * M, BOT = H - P.T.FOOT, y = 0, pages = [], label = '';
       var nm = function (a) { if (!a._n) a._n = doc.jpeg(a.bytes, a.w, a.h); return a._n; };
       var wrap = function (t, size, bold, width) { return P.wrap(String(t == null ? '' : t), size, bold, width); };
       var page = function () { doc.page(); pages.push({ p: doc.p, label: label }); y = M; };
       var cont = function () { page(); doc.text(M, y + 6, fit(label + ' (continued)', 8, true, cw), 8, true, C.muted); doc.line(M, y + 12, W - M, y + 12, C.line, 0.6); y += 24; };
       var need = function (h) { if (y + h > BOT) { cont(); return true; } return false; };
-      var heading = function (t) { need(44); y += 6; doc.text(M, y + 12, t, 12.5, true, C.ink); doc.rect(M, y + 18, 28, 2.2, C.stripe); y += 30; };
-      var band = function (kicker, title, sub) {
-        doc.rect(0, 0, W, 92, C.band); doc.rect(0, 92, W, 3, C.stripe);
-        var lw = 0, lh = 0;
-        if (A.logo) { lh = 36; lw = lh * A.logo.w / A.logo.h; if (lw > 120) { lw = 120; lh = lw * A.logo.h / A.logo.w; } rr(doc, W - M - lw - 14, 46 - lh / 2 - 7, lw + 14, lh + 14, 6, '#ffffff'); doc.image(nm(A.logo), W - M - lw - 7, 46 - lh / 2, lw, lh); }
-        var tw = cw - (lw ? lw + 30 : 0);
-        doc.text(M, 30, kicker, 8, true, '#9fd6c2'); doc.text(M, 56, fit(title, 20, true, tw), 20, true, '#ffffff');
-        if (sub) doc.text(M, 76, fit(sub, 9, false, tw), 9, false, '#cfe9df');
-        y = 95 + 20;
+      var heading = function (t) { need(44); y += 6; doc.text(M, y + 12, t, 11.5, true, C.stripe); y += 24; };
+      var band = function (kicker, title, sub) { // the document template's report cover (js/docstyle.js)
+        y = P.T.top(doc, { cover: true, title: kicker, sub: title, line: sub, lg: A.logo ? { name: nm(A.logo), w: A.logo.w, h: A.logo.h } : null, M: M, t: made, by: who, remarks: done ? (cmp ? 'Close-out complete' : 'Pre-con complete') + (A.seal && A.seal.ok ? ', sealed' : '') : 'Draft' });
       };
       var tile = function (x, w, num, lab, col) {
         rr(doc, x, y, w, 46, 6, '#ffffff', C.line, 0.6);
@@ -139,7 +135,7 @@
         y += 16;
         var c2 = M + 8, qw = cw * 0.5, c3 = c2 + qw + 12, aw = M + cw - 8 - c3, zebra = 0;
         x.items.forEach(function (it) {
-          if (it.t === 'head') { need(30); y += 4; rr(doc, M, y, cw, 20, 4, '#e2ede6'); doc.text(c2, y + 14, fit(it.q, 10, true, cw - 20), 10, true, C.band); y += 24; zebra = 0; return; }
+          if (it.t === 'head') { need(30); y += 4; doc.rect(M, y, cw, 20, P.T.LIGHT); doc.text(c2, y + 14, fit(it.q, 10, true, cw - 20), 10, true, C.stripe); y += 24; zebra = 0; return; }
           if (it.t === 'sig' || it.t === 'map') return;
           var kd = K.kindOf(it, x), at = ilib.answerText(it, x), ql = wrap(it.q + (it.req ? ' *' : ''), 9.5, false, qw);
           var cm = x.c[it.id] ? wrap('Comment: ' + x.c[it.id], 8.5, false, cw - 16) : [], ans;
@@ -171,7 +167,7 @@
         add(z, 'b'); add(x, 'a');
         if (!ids.length) { doc.text(M, y + 10, 'No form filled in.', 9.5, false, C.faint); y += 20; return; }
         var c2 = M + 8, qw = cw * 0.32, aw = (cw - qw - 16 - 24) / 2, c3 = c2 + qw + 12, c4 = c3 + aw + 12, zebra = 0;
-        var th = function () { rr(doc, M, y, cw, 20, 4, C.band); doc.text(c2, y + 13.5, 'QUESTION', 7.2, true, '#ffffff'); doc.text(c3, y + 13.5, 'PRE-CON', 7.2, true, '#ffffff'); doc.text(c4, y + 13.5, 'CLOSE-OUT', 7.2, true, '#ffffff'); y += 22; };
+        var th = function () { y += P.T.thead(doc, M, y, [['', c2 - M], ['Question', c3 - c2], ['Pre-con', c4 - c3], ['Close-out', M + cw - c4]], 20, 7.8) + 2; };
         need(44); th();
         ids.forEach(function (id) {
           var a = by[id].a, b = by[id].b, q = (b || a).q;
@@ -229,7 +225,7 @@
       if (cmp) {
         label = lot.lp + ' · close-out comparison';
         page();
-        band('CLOSE-OUT COMPARISON REPORT', 'Lot ' + lot.lp, (GC.project && GC.project.name ? GC.project.name : '') + (lot.name && lot.name !== 'Lot on ' + lot.lp ? '  ·  ' + lot.name : ''));
+        band('Close-out Comparison Report', 'Lot ' + lot.lp, (GC.project && GC.project.name ? GC.project.name : '') + (lot.name && lot.name !== 'Lot on ' + lot.lp ? '  ·  ' + lot.name : ''));
         var ccol = done ? '#2e9e44' : C.amber, cbg = done ? '#e7f5ea' : C.amberBg;
         var cs1 = done ? 'CLOSE-OUT COMPLETE' : 'DRAFT: CLOSE-OUT NOT COMPLETE';
         var cs2 = done ? 'Marked complete by ' + dn.by + ' · ' + stamp(dn.t) + (dn.lat != null ? ' · at ' + dn.lat.toFixed(6) + ', ' + dn.lon.toFixed(6) : '') : 'Close-out started ' + stamp(lot.coStart.t) + ' by ' + lot.coStart.by + '. Its contents may change.';
@@ -250,7 +246,7 @@
         if (A.map) { var cmh = cw * A.map.h / A.map.w; need(cmh + 20); doc.image(nm(A.map), M, y, cw, cmh); doc.rect(M, y, cw, cmh, null, C.line, 0.8); doc.text(M, y + cmh + 10, 'Assets by number: red damaged or not found, green closed out, purple still to close out.', 7, false, C.muted); y += cmh + 20; }
         heading('Comparison');
         var ccols = [['#', 24], ['ASSET ID', 92], ['TYPE', 92], ['PRE-CON', 82], ['CLOSE-OUT', 82], ['CHANGE', cw - 24 - 92 - 92 - 82 - 82]];
-        var cth = function () { rr(doc, M, y, cw, 20, 4, C.band); var cx = M; ccols.forEach(function (c) { doc.text(cx + 6, y + 13.5, c[0], 7.2, true, '#ffffff'); cx += c[1]; }); y += 22; };
+        var cth = function () { y += P.T.thead(doc, M, y, ccols.map(function (c) { return [titleCase(c[0]), c[1]]; }), 20, 7.8) + 2; };
         if (!as.length) { doc.text(M, y + 10, 'No assets recorded on this lot.', 9.5, false, C.faint); y += 20; } else cth();
         as.forEach(function (a, i) {
           var c1 = D.condOf(a.pre), c2 = D.condOf(a.post), cells = [String(i + 1), D.code(a, l), D.typeOf(a.ty).n, a.late ? 'Not recorded' : c1 ? D.CONDS[c1 - 1] : 'Not captured', c2 ? D.CONDS[c2 - 1] : a.post ? '' : 'To close out', chg(a) + (a.post && a.post.st !== 'done' ? ' (draft)' : '')];
@@ -291,7 +287,7 @@
       // ---- the cover
       label = lot.lp + ' · pre-construction dilapidation';
       page();
-      band('PRE-CONSTRUCTION DILAPIDATION REPORT', 'Lot ' + lot.lp, (GC.project && GC.project.name ? GC.project.name : '') + (lot.name && lot.name !== 'Lot on ' + lot.lp ? '  ·  ' + lot.name : ''));
+      band('Pre-construction Dilapidation Report', 'Lot ' + lot.lp, (GC.project && GC.project.name ? GC.project.name : '') + (lot.name && lot.name !== 'Lot on ' + lot.lp ? '  ·  ' + lot.name : ''));
       var col = done ? '#1e63d6' : C.amber, bg = done ? '#e6eefb' : C.amberBg;
       var st1 = done ? 'PRE-CON COMPLETE' : 'DRAFT: PRE-CON NOT COMPLETE';
       var st2 = done ? 'Marked complete by ' + lot.preDone.by + ' · ' + stamp(lot.preDone.t) + (lot.preDone.lat != null ? ' · at ' + lot.preDone.lat.toFixed(6) + ', ' + lot.preDone.lon.toFixed(6) : '') : 'This lot’s pre-construction record is still being captured. Its contents may change.';
@@ -311,7 +307,7 @@
       // the asset list
       heading('Assets');
       var cols = [['#', 24], ['ASSET ID', 92], ['TYPE', 96], ['NAME', cw - 24 - 92 - 96 - 82 - 40 - 46], ['CONDITION', 82], ['PHOTOS', 40], ['ADDENDA', 46]];
-      var th = function () { rr(doc, M, y, cw, 20, 4, C.band); var cx = M; cols.forEach(function (c) { doc.text(cx + 6, y + 13.5, c[0], 7.2, true, '#ffffff'); cx += c[1]; }); y += 22; };
+      var th = function () { y += P.T.thead(doc, M, y, cols.map(function (c) { return [titleCase(c[0]), c[1]]; }), 20, 7.8) + 2; };
       if (!as.length) { doc.text(M, y + 10, 'No assets recorded on this lot.', 9.5, false, C.faint); y += 20; } else th();
       as.forEach(function (a, i) {
         var c = D.condOf(a.pre), cells = [String(i + 1), D.code(a, l), D.typeOf(a.ty).n, a.name || '', c ? D.CONDS[c - 1] : (a.pre ? '' : 'Not captured'), String(D.photoCount(a.pre)), String(D.addsFor(a, null, 'pre').length || '')];
@@ -347,13 +343,8 @@
       });
       }
 
-      // footers
-      pages.forEach(function (pg, k) {
-        doc.p = pg.p; doc.line(M, H - 32, W - M, H - 32, C.line, 0.6);
-        var right = 'Made ' + stamp(made) + ' by ' + who + '  ·  Page ' + (k + 1) + ' of ' + pages.length, rw = P.textWidth(right, 7.2);
-        doc.text(M, H - 20, fit((GC.project && GC.project.name ? GC.project.name + ' · ' : '') + pg.label, 7.2, false, cw - rw - 16), 7.2, false, C.muted);
-        doc.text(W - M - rw, H - 20, right, 7.2, false, C.muted);
-      });
+      // the document template's footer on every page (js/docstyle.js)
+      P.T.footers(doc, pages.map(function (pg) { return pg.p; }), (cmp ? 'Close-out Comparison Report – Lot ' : 'Pre-construction Dilapidation Report – Lot ') + lot.lp, made, M);
       GC.busy(null);
       var out = { blob: doc.blob((cmp ? 'Close-out comparison · ' : 'Pre-construction dilapidation · ') + lot.lp), name: ('Dilapidation ' + lot.lp + (cmp ? ' close-out comparison ' : ' pre-construction ') + ilib.day(done ? dn.t : made) + (done ? '' : ' DRAFT')).replace(/[\\/:*?"<>|]+/g, ' ') + '.pdf' };
       if (keep) return out;
@@ -433,11 +424,12 @@
     var b = null; S.lots.forEach(function (x) { var bb = bounds(x.geom); if (bb) b = b ? b.extend(bb) : bb; });
     return Promise.resolve(P.logo ? P.logo().then(function (lg) { A.logo = lg; }, noop) : null)
       .then(function () { return mapOf(b, [], 1046, 440).then(function (m) { A.map = m; }); }).then(function () {
-        var doc = new P.Doc(), W = doc.W0, H = doc.H0, M = 36, cw = W - 2 * M, BOT = H - 46, y = 0, pages = [];
+        var TS = P.T.style(); C.band = TS.ink; C.stripe = TS.acc;
+        var doc = new P.Doc(), W = doc.W0, H = doc.H0, M = 36, cw = W - 2 * M, BOT = H - P.T.FOOT, y = 0, pages = [];
         var nm = function (a) { if (!a._n) a._n = doc.jpeg(a.bytes, a.w, a.h); return a._n; };
         var page = function () { doc.page(); pages.push(doc.p); y = M; };
         var need = function (h) { if (y + h > BOT) { page(); return true; } return false; };
-        var heading = function (t) { need(44); y += 6; doc.text(M, y + 12, t, 12.5, true, C.ink); doc.rect(M, y + 18, 28, 2.2, C.stripe); y += 30; };
+        var heading = function (t) { need(44); y += 6; doc.text(M, y + 12, t, 11.5, true, C.stripe); y += 24; };
         var tiles = function (list) {
           var tw = (cw - (list.length - 1) * 8) / list.length;
           list.forEach(function (t, k) {
@@ -450,13 +442,8 @@
           y += 70;
         };
         page();
-        doc.rect(0, 0, W, 92, C.band); doc.rect(0, 92, W, 3, C.stripe);
-        var lw = 0, lh = 0;
-        if (A.logo) { lh = 36; lw = lh * A.logo.w / A.logo.h; if (lw > 120) { lw = 120; lh = lw * A.logo.h / A.logo.w; } rr(doc, W - M - lw - 14, 46 - lh / 2 - 7, lw + 14, lh + 14, 6, '#ffffff'); doc.image(nm(A.logo), W - M - lw - 7, 46 - lh / 2, lw, lh); }
-        var tw0 = cw - (lw ? lw + 30 : 0);
-        doc.text(M, 30, 'DILAPIDATION PROGRESS', 8, true, '#9fd6c2'); doc.text(M, 56, fit(GC.project && GC.project.name ? GC.project.name : 'Dilapidation', 20, true, tw0), 20, true, '#ffffff');
-        doc.text(M, 76, fit('As at ' + stamp(made) + ' · ' + S.n + ' lot' + (S.n === 1 ? '' : 's') + ', ' + S.assets + ' asset' + (S.assets === 1 ? '' : 's'), 9, false, tw0), 9, false, '#cfe9df');
-        y = 115;
+        y = P.T.top(doc, { cover: true, title: 'Dilapidation Progress Report', sub: P.T.style().title, line: 'As at ' + stamp(made) + ' · ' + S.n + ' lot' + (S.n === 1 ? '' : 's') + ', ' + S.assets + ' asset' + (S.assets === 1 ? '' : 's'),
+          lg: A.logo ? { name: nm(A.logo), w: A.logo.w, h: A.logo.h } : null, M: M, t: made, by: who, remarks: 'Weekly progress' });
         heading('Lots by status');
         tiles([[S.n, 'LOTS']].concat(keys.map(function (k) { return [S.by[k], D.LOT_ST[k].n.toUpperCase(), S.pct(k) + '%', D.LOT_ST[k].c]; })));
         if (S.n) { var bx = M; keys.forEach(function (k) { if (!S.by[k]) return; var w2 = cw * S.by[k] / S.n; doc.rect(bx, y, w2, 12, D.LOT_ST[k].c); bx += w2; }); y += 22; }
@@ -483,7 +470,7 @@
         // every lot
         heading('Lots');
         var cols = [['LOT', 54], ['LANDHOLDERS', 66], ['KP', 82], ['STATUS', 76], ['ASSETS', 30], ['CAPTURED', 46], ['CLOSED', 34], ['DMG / NF', 34], ['PRE-CON', 46], ['CLOSE-OUT', cw - 468]];
-        var th = function () { rr(doc, M, y, cw, 18, 4, C.band); var cx = M; cols.forEach(function (c) { doc.text(cx + 4, y + 12, fit(c[0], 6.4, true, c[1] - 6), 6.4, true, '#ffffff'); cx += c[1]; }); y += 20; };
+        var th = function () { y += P.T.thead(doc, M, y, cols.map(function (c) { return [titleCase(c[0]), c[1]]; }), 18, 6.6) + 2; };
         var dd = function (t) { if (!t) return ''; var d = new Date(t), p2 = function (n) { return (n < 10 ? '0' : '') + n; }; return p2(d.getDate()) + '/' + p2(d.getMonth() + 1) + '/' + String(d.getFullYear()).slice(2); };
         need(40); th();
         S.lots.forEach(function (x, i) {
@@ -494,12 +481,7 @@
           var cx = M; cells.forEach(function (t, j) { doc.text(cx + 4, y + 11, fit(t, 7.6, j === 0, cols[j][1] - 6), 7.6, j === 0, j === 3 ? D.LOT_ST[s2].c : j === 7 && dm ? RED : C.ink); cx += cols[j][1]; });
           y += 16;
         });
-        pages.forEach(function (pg, k) {
-          doc.p = pg; doc.line(M, H - 32, W - M, H - 32, C.line, 0.6);
-          var right = 'Made ' + stamp(made) + ' by ' + who + '  ·  Page ' + (k + 1) + ' of ' + pages.length, rw = P.textWidth(right, 7.2);
-          doc.text(M, H - 20, fit((GC.project && GC.project.name ? GC.project.name + ' · ' : '') + 'Dilapidation progress', 7.2, false, cw - rw - 16), 7.2, false, C.muted);
-          doc.text(W - M - rw, H - 20, right, 7.2, false, C.muted);
-        });
+        P.T.footers(doc, pages, 'Dilapidation Progress Report' + (GC.project && GC.project.name ? ' – ' + GC.project.name : ''), made, M);
         GC.busy(null);
         var out = { blob: doc.blob('Dilapidation progress'), name: ('Dilapidation progress ' + GC.insp.lib.day(made)) + '.pdf' };
         if (keep) return out;
