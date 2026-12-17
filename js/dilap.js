@@ -29,8 +29,11 @@
     none: { n: 'Not started', c: '#8a8f98' }, pre: { n: 'Pre-con in progress', c: '#f29900' }, prec: { n: 'Pre-con complete', c: '#1e63d6' },
     post: { n: 'Close-out in progress', c: '#8e24aa' }, postc: { n: 'Close-out complete', c: '#2e9e44' }
   };
-  var A_ST = { todo: 'To capture', draft: 'In progress', cap: 'Captured', lock: 'Pre-con complete', void: 'Void' };
+  var A_ST = { todo: 'To capture', draft: 'In progress', cap: 'Captured', lock: 'Pre-con complete', ptodo: 'To close out', pdraft: 'Close-out in progress', closed: 'Closed out', postl: 'Close-out complete', void: 'Void' };
   var CONDS = ['1 Very poor', '2 Poor', '3 Fair', '4 Good', '5 Very good'];
+  /** What changed since the pre-con, recorded at close-out. Damaged and Not found are failed items (red everywhere). */
+  var CHANGES = ['No change', '!Damaged', 'Repaired', 'Removed', 'Replaced', '!Not found'];
+  var STAGE_N = { pre: 'Pre-con', post: 'Close-out' };
 
   function on() { return !!GC.settings.dilap; }
   function apply() { document.body.classList.toggle('dilap', on()); }
@@ -69,13 +72,15 @@
   // ---------- status ----------
   function aStage(a, lot) {
     if (a.void) return 'void';
+    if (a.post) return a.post.st !== 'done' ? 'pdraft' : lot && lot.postDone ? 'postl' : 'closed';
+    if (a.late || (lot && lot.coStart)) return 'ptodo';
     if (lot && lot.preDone && a.pre && a.pre.st === 'done') return 'lock';
     if (a.pre) return a.pre.st === 'done' ? 'cap' : 'draft';
     return 'todo';
   }
   function lotStage(lot, l) {
     if (lot.postDone) return 'postc';
-    if (lot.post) return 'post';
+    if (lot.coStart || lot.post || assetsOf(lot, l).some(function (a) { return a.post; })) return 'post';
     if (lot.preDone) return 'prec';
     if (lot.pre || assetsOf(lot, l).some(function (a) { return a.pre; })) return 'pre';
     return 'none';
@@ -93,6 +98,10 @@
     var v = it && x.a[it.id]; if (v == null || v === '') return null;
     var m = /^\s*([1-5])/.exec(String(v)); return m ? +m[1] : null;
   }
+  /** The change recorded at close-out ('' before), and whether it is Damaged or Not found. */
+  function chgOf(a) { return (a && a.post && a.post.a && a.post.a.change) || ''; }
+  function isBad(a) { var c = chgOf(a); return c === 'Damaged' || c === 'Not found'; }
+  function gone(c) { return c === 'Not found' || c === 'Removed'; }
   function photoCount(x) { var n = 0; if (x) Object.keys(x.p || {}).forEach(function (k) { n += (x.p[k] || []).length; }); return n; }
 
   // ---------- geometry ----------
@@ -126,18 +135,19 @@
     return hit[0] || null;
   }
   var STORE = { forms: forms, save: saveForms };
-  function forLabel(f) { var t = f.dl && f.dl.type; return t === 'lot' ? 'The lot' : t === 'any' ? 'Any asset type' : t ? typeOf(t).n : 'Not set'; }
+  function forLabel(f) { var t = f.dl && f.dl.type; return (t === 'lot' ? 'The lot' : t === 'any' ? 'Any asset type' : t ? typeOf(t).n : 'Not set') + (t ? ' · ' + (f.dl.stage === 'post' ? 'close-out' : 'pre-construction') : ''); }
   var META = {
     html: function (f) {
-      var t = (f.dl && f.dl.type) || '';
-      return '<label class="field">Used for<select id="dl-ftype"><option value="">Choose…</option><option value="lot"' + (t === 'lot' ? ' selected' : '') + '>The lot (its pre-construction form)</option>' +
+      var t = (f.dl && f.dl.type) || '', sg = (f.dl && f.dl.stage) || 'pre';
+      return '<label class="field">Used for<select id="dl-ftype"><option value="">Choose…</option><option value="lot"' + (t === 'lot' ? ' selected' : '') + '>The lot</option>' +
         TYPES.map(function (x) { return '<option value="' + x.id + '"' + (t === x.id ? ' selected' : '') + '>' + esc(x.n) + '</option>'; }).join('') +
-        '<option value="any"' + (t === 'any' ? ' selected' : '') + '>Any asset type without its own form</option></select></label>';
+        '<option value="any"' + (t === 'any' ? ' selected' : '') + '>Any asset type without its own form</option></select></label>' +
+        '<label class="field">When<select id="dl-fstage"><option value="pre"' + (sg === 'pre' ? ' selected' : '') + '>Pre-construction</option><option value="post"' + (sg === 'post' ? ' selected' : '') + '>Close-out (photo questions with the same wording as the pre-con form are matched to its photos)</option></select></label>';
     },
     read: function (el, f) {
-      var v = el.querySelector('#dl-ftype').value;
+      var v = el.querySelector('#dl-ftype').value, sg = el.querySelector('#dl-fstage').value || 'pre';
       if (!v) return 'Choose what the form is used for.';
-      f.dl = { type: v, stage: 'pre' }; return '';
+      f.dl = { type: v, stage: sg }; return '';
     }
   };
   function q(id, t, text, extra) { return Object.assign({ id: id, t: t, q: text }, extra || {}); }
@@ -189,9 +199,26 @@
       mk('other', 'Other asset – pre-construction', '', [q('desc', 'para', 'Description', req)].concat(condQs(), [q('ph-over', 'photo', 'Overview', req), q('ph-close', 'photo', 'Close-up')]))
     ];
   }
+  /** Close-out starters: from each pre-con starter, the change since pre-con, the condition now, and the same photos
+      (same ids, so each close-out photo is matched with the pre-con photo of the same view). */
+  function postStarters() {
+    var by = me(), t = Date.now();
+    var change = q('change', 'choice', 'Change since pre-con', { req: true, opts: CHANGES.slice(), phq: 'fail', help: 'Compared with the pre-con record shown under each question. Damaged or Not found: say what, and photograph it.' });
+    return starters().map(function (f) {
+      var photos = f.items.filter(function (it) { return it.t === 'photo'; }).map(function (it) { return Object.assign({}, it, { req: f.dl.type === 'lot' && !!it.req, help: 'The same view as at pre-con: the camera shows the pre-con photo over the view.' }); });
+      var list = f.dl.type === 'lot' ? [q('date', 'date', 'Date', { req: true }), q('weather', 'choice', 'Weather', { opts: ['Fine', 'Overcast', 'Rain', 'Ground wet'] }), q('att', 'text', 'Attendees'),
+        q('lhp', 'yn', 'Landholder present', { fail: 'none' }), q('lhn', 'text', 'Landholder name'),
+        q('reinst', 'yn', 'Reinstatement complete', { req: true }), q('gates', 'yn', 'Gates and fences returned as they were', { req: true }), q('rubbish', 'yn', 'Rubbish and materials removed', { req: true }),
+        q('topsoil', 'yn', 'Topsoil and grass re-established', { req: true }), q('outst', 'para', 'Outstanding items', { help: 'Anything left to do on the lot. Write None if there is none.' }), q('gen', 'para', 'General condition of the lot')]
+        .concat(photos)
+        : [change, q('cond', 'choice', 'Condition now', { opts: CONDS.slice(), help: '1 Very poor, 2 Poor, 3 Fair, 4 Good, 5 Very good. Not needed if it is not found or removed.' }), q('note', 'para', 'Other observations')].concat(photos);
+      return { id: 'dl-post-' + f.dl.type, name: f.name.replace('pre-construction', 'close-out'), desc: f.dl.type === 'lot' ? 'The lot as a whole at close-out: reinstatement, and the same photos as at pre-con.' : 'The change since pre-con, the condition now, and the same photos.', v: 1, ed: { t: t, by: by }, dl: { type: f.dl.type, stage: 'post' }, items: JSON.parse(JSON.stringify(list)) };
+    });
+  }
   function addStarters() {
-    var have = {}; forms().forEach(function (f) { have[f.id] = 1; if (f.dl) have['t:' + f.dl.type] = 1; });
-    var add = starters().filter(function (f) { return !have[f.id] && !have['t:' + f.dl.type]; });
+    var key = function (f) { return 't:' + (f.dl.stage || 'pre') + ':' + f.dl.type; };
+    var have = {}; forms().forEach(function (f) { have[f.id] = 1; if (f.dl) have[key(f)] = 1; });
+    var add = starters().concat(postStarters()).filter(function (f) { return !have[f.id] && !have[key(f)]; });
     if (add.length) saveForms(forms().concat(add));
     return add.length;
   }
@@ -249,16 +276,19 @@
   }
 
   // ---------- assets ----------
-  function newAsset(lot, type, back) {
+  /** late: why it was not recorded at pre-con (an asset first recorded at close-out). */
+  function newAsset(lot, type, back, late) {
     var l = layer(true), p = where(), pt = [p.lon, p.lat], here = lotsAt(pt, l), into = lot;
     var go = function (target) {
       var nos = assets(l).filter(function (a) { return a.lot === target.lp; }).map(function (a) { return a.no || 0; });
       var a = { k: 'asset', time: newTime(l), taken: Date.now(), ty: type.id, no: (nos.length ? Math.max.apply(null, nos) : 0) + 1, lot: target.lp, name: '', lat: p.lat, lon: p.lon, acc: p.acc, by: me() };
       if (!inside(pt, target.geom)) a.out = true;
+      if (late) a.late = { why: late, t: Date.now(), by: me() };
       logE(a, 'Captured: ' + typeOf(type.id).n + ' at ' + p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + (p.src === 'gps' ? ' (GPS ±' + Math.round(p.acc || 0) + ' m)' : ' (map centre: no GPS fix)'));
+      if (late) logE(a, 'Not recorded pre-construction: ' + late);
       l.waypoints = items(l).concat([a]); save(l);
       if (p.src === 'centre') GC.toast('No GPS fix yet, so the asset is at the map centre. Open it › Move to my GPS position once you have a fix.', 'warn', 8000);
-      fillPre(a, function () { assetScreen(a, back); });
+      (late ? fillPost : fillPre)(a, function () { assetScreen(a, back); });
     };
     if (!here.length || here.some(function (x) { return x.lp === lot.lp; })) { go(into); return; }
     // standing in another lot: which one does it belong to?
@@ -268,13 +298,17 @@
       el.querySelector('[data-a=b]').onclick = function () { close(); go(other); };
     });
   }
-  function pickType(lot, back) {
-    GC.modal('<div class="dl"><h2>New asset on ' + esc(lot.lp) + '</h2><p class="sub">Stand at the asset: it is pinned at your GPS position.</p><div class="dl-types">' +
+  function pickType(lot, back, late) {
+    if (late === true) {
+      GC.prompt('Why was it not recorded at pre-con?', '', 'e.g. hidden by long grass; new since the pre-con; missed', 'Next').then(function (why) { if (why) pickType(lot, back, why); else if (back) back(); });
+      return;
+    }
+    GC.modal('<div class="dl"><h2>New asset on ' + esc(lot.lp) + '</h2><p class="sub">' + (late ? 'Not recorded pre-construction: ' + esc(late) + '. ' : '') + 'Stand at the asset: it is pinned at your GPS position.</p><div class="dl-types">' +
       TYPES.map(function (t) { return '<button class="btn" data-t="' + t.id + '"><i class="dl-sym">' + esc(t.s) + '</i>' + esc(t.n) + '</button>'; }).join('') +
       '</div><div class="actions"><button class="btn" data-a="no">Cancel</button></div></div>', function (el, close) {
       if (GC.gps) GC.gps.start();
       el.querySelector('[data-a=no]').onclick = function () { close(); if (back) back(); };
-      [].forEach.call(el.querySelectorAll('[data-t]'), function (b) { b.onclick = function () { close(); newAsset(lot, typeOf(b.getAttribute('data-t')), back); }; });
+      [].forEach.call(el.querySelectorAll('[data-t]'), function (b) { b.onclick = function () { close(); newAsset(lot, typeOf(b.getAttribute('data-t')), back, late); }; });
     });
   }
   /** Opens an asset's (or a lot's) pre-construction form. */
@@ -285,11 +319,61 @@
       GC.toast('There is no pre-construction form for ' + (w.k === 'lot' ? 'the lot' : typeOf(w.ty).n.toLowerCase()) + ' yet: Dilapidation › Forms › Add starter forms, or build one.', 'warn', 8000);
       if (back) back(); return;
     }
-    GC.insp.fill({ extra: function (it) { return addsHtml(live(w, l), it.id); },
+    GC.insp.fill({ extra: function (it) { return addsHtml(live(w, l), it.id, 'pre'); },
       onSave: function (w2, x2, done) { logE(w2, (w2.k === 'lot' ? 'Lot form' : 'Pre-con form') + (done ? ' completed' : ' saved as a draft') + ' (' + x2.fn + ')'); save(l); },
       l: l, w: w, form: f, slot: 'pre', label: w.k === 'lot' ? w.lp : code(w, l) + (w.name ? ' · ' + w.name : ''), formById: formById, ro: locked, camera: true, mkLayer: function () { return layer(true); }, back: back });
   }
-  function canEdit(a) { var lot = lotOf(a); return !(lot && lot.preDone) && !a.void; }
+  /** Opens an asset's (or a lot's) close-out form: each question shows what was recorded at pre-con beside it, and a photo
+      question whose pre-con view has photos opens the matched camera (the pre-con photo faded over the view). */
+  function fillPost(w, back) {
+    var l = layer(true); w = live(w, l);
+    var isLot = w.k === 'lot', lot = isLot ? w : lotOf(w, l), locked = !!(lot && lot.postDone), f = w.post ? null : formFor(isLot ? 'lot' : w.ty, 'post'), pre = w.pre;
+    if (!w.post && !f) {
+      GC.toast('There is no close-out form for ' + (isLot ? 'the lot' : typeOf(w.ty).n.toLowerCase()) + ' yet: Dilapidation › Forms › Add starter forms, or build one (When: Close-out).', 'warn', 8000);
+      if (back) back(); return;
+    }
+    var preIt = function (id) { return pre ? pre.items.filter(function (y) { return y.id === id; })[0] : null; };
+    var prePh = function (id) { return (pre && pre.p[id]) || []; };
+    GC.insp.fill({
+      extra: function (it) {
+        var h = '';
+        if (it.id === 'change') {
+          var c = condOf(pre), dmg = pre && pre.a.damage;
+          h = pre ? 'Condition ' + (c ? CONDS[c - 1] : 'not rated') + (dmg ? ' · damage: ' + dmg : '') + ' · ' + GC.fmtTime(pre.t1 || pre.t0) + ' by ' + (pre.by || '') : w.late ? 'Not recorded pre-construction: ' + w.late.why : 'No pre-con record';
+          h = '<div class="dl-was"><small>At pre-con</small> ' + esc(h) + '</div>';
+        } else {
+          var pi = preIt(it.id) || (it.id === 'cond' ? (pre ? pre.items.filter(function (y) { return y.id === 'cond'; })[0] : null) : null);
+          if (pi) {
+            var ans = GC.insp.lib.answered(pi, pre), n = prePh(it.id).length;
+            h = '<div class="dl-was"><small>At pre-con</small> ' + (pi.t === 'photo' ? (n ? n + ' photo' + (n === 1 ? '' : 's') + ' (tap + Photo to take the same view)' : 'no photo') : ans ? esc(GC.insp.lib.answerText(pi, pre)) : 'not answered') +
+              (pre.c[it.id] ? ' — ' + esc(pre.c[it.id]) : '') + (n ? '<div class="dl-wph" data-wq="' + esc(it.id) + '"></div>' : '') + '</div>';
+          }
+        }
+        return h + addsHtml(live(w, l), it.id, 'post');
+      },
+      after: function (el) {
+        [].forEach.call(el.querySelectorAll('.dl-wph[data-wq]'), function (box) { GC.photos.strip(box, prePh(box.getAttribute('data-wq')), {}); });
+        paintAdds(el, live(w, l));
+      },
+      pickFor: function (it) {
+        var g = prePh(it.id); if (!g.length || !GC.photos.matched) return null;
+        return GC.photos.matched({ ghosts: g, title: (isLot ? w.lp : code(w, l)) + ' · ' + it.q });
+      },
+      check: function (x) {
+        if (isLot) return '';
+        var ch = x.a.change, out = [];
+        if ((ch === 'Damaged' || ch === 'Not found') && !(x.c.change || '').trim()) out.push('say what changed: ' + ch + ' needs a comment on “Change since pre-con”');
+        if (!gone(ch) && !x.a.cond && x.items.some(function (y) { return y.id === 'cond'; })) out.push('rate its condition now');
+        var miss = x.items.filter(function (y) { return y.t === 'photo' && prePh(y.id).length && !(x.p[y.id] || []).length; });
+        if (!gone(ch) && miss.length) out.push('retake the pre-con photo' + (miss.length === 1 ? '' : 's') + ' of ' + miss.map(function (y) { return y.q; }).join('; '));
+        if (w.late && !x.items.some(function (y) { return y.t === 'photo' && (x.p[y.id] || []).length; }) && !(x.p.change || []).length) out.push('photograph it (it has no pre-con photos)');
+        return out.length ? 'Not yet: ' + out.join('; and ') + '.' : '';
+      },
+      onSave: function (w2, x2, done) { logE(w2, (isLot ? 'Lot close-out form' : 'Close-out form') + (done ? ' completed' : ' saved as a draft') + (x2.a.change ? ': ' + x2.a.change : '') + ' (' + x2.fn + ')'); save(l); },
+      l: l, w: w, form: f, slot: 'post', label: (isLot ? w.lp : code(w, l) + (w.name ? ' · ' + w.name : '')) + ' · close-out', formById: formById, ro: locked, camera: true, mkLayer: function () { return layer(true); }, back: back });
+  }
+  /** Position, type and shape can change until the record is locked: the pre-con, or the close-out for an asset first recorded then. */
+  function canEdit(a) { var lot = lotOf(a); return !a.void && !(lot && (a.late ? lot.postDone : lot.preDone)); }
   function drawShape(a, back) {
     var t = typeOf(a.ty), cur = a.geom;
     GC.closeModal();
@@ -340,7 +424,8 @@
       var s = st.lq.toLowerCase(), rows = all.filter(function (x) { return !s || (x.lp + ' ' + (x.name || '') + ' ' + (x.lh || '')).toLowerCase().indexOf(s) >= 0; });
       body.querySelector('.dl-lots').innerHTML = rows.length ? rows.map(function (x) {
         var as = assetsOf(x, l).filter(function (a) { return !a.void; }), done = as.filter(function (a) { return a.pre && a.pre.st === 'done'; }).length;
-        return '<button class="item" data-lp="' + esc(x.lp) + '"><div class="grow"><b>' + esc(x.lp) + '</b> ' + chip(lotStage(x, l)) + '<small>' + esc([x.lh || 'Landholder not entered', x.ch, as.length ? done + ' of ' + as.length + ' assets captured' : 'No assets yet'].filter(Boolean).join(' · ')) + '</small></div></button>';
+        var cd = as.filter(function (a) { return a.post && a.post.st === 'done'; }).length, bad = as.filter(isBad).length;
+        return '<button class="item" data-lp="' + esc(x.lp) + '"><div class="grow"><b>' + esc(x.lp) + '</b> ' + chip(lotStage(x, l)) + '<small>' + esc([x.lh || 'Landholder not entered', x.ch, !as.length ? 'No assets yet' : x.coStart ? cd + ' of ' + as.length + ' assets closed out' + (bad ? ', ' + bad + ' damaged or not found' : '') : done + ' of ' + as.length + ' assets captured'].filter(Boolean).join(' · ')) + '</small></div></button>';
       }).join('') : '<p class="hint">' + (all.length ? 'No lot matches.' : 'No lots yet: + Add lots brings in the lots the alignment crosses.') + '</p>';
       [].forEach.call(body.querySelectorAll('[data-lp]'), function (b) { b.onclick = function () { var x = lots(l).filter(function (y) { return y.lp === b.getAttribute('data-lp'); })[0]; if (x) lotScreen(x); }; });
     };
@@ -348,25 +433,44 @@
     body.querySelector('[data-a=add]').onclick = function () { addLotsDialog(function () { open('lots'); }); };
     paint();
   }
+  function distTo(p, w) { return Geo.haversine([p.lon, p.lat], [w.lon, w.lat]); }
   function lotScreen(lot) {
     var l = layer(true); lot = live(lot, l);
     var as = assetsOf(lot, l).sort(function (a, b) { return (a.no || 0) - (b.no || 0) || a.time - b.time; }), stg = lotStage(lot, l), locked = !!lot.preDone;
-    var back = function () { lotScreen(lot); };
+    var co = !!lot.coStart, coDone = !!lot.postDone, back = function () { lotScreen(lot); };
     var lf = lot.pre ? (lot.pre.st === 'done' ? 'Lot form ✓' : 'Lot form (continue)') : 'Lot form';
+    var cf = lot.post ? (lot.post.st === 'done' ? 'Close-out form ✓' : 'Close-out form (continue)') : 'Lot close-out form';
+    // close-out: what is left to close out, nearest first, each with Go
+    var p = where(), todo = co && !coDone ? as.filter(function (a) { return !a.void && !(a.post && a.post.st === 'done'); }).map(function (a) { return { a: a, d: distTo(p, a) }; }).sort(function (x, y) { return x.d - y.d; }) : [];
+    var nBad = as.filter(function (a) { return !a.void && isBad(a); }).length;
+    var lock = coDone ? '<div class="hint dl-lock">🔒 Close-out complete: marked by ' + esc(lot.postDone.by) + ' · ' + GC.fmtTime(lot.postDone.t) + '. The close-out answers and photos can no longer be changed; correct a mistake with <b>+ Addendum</b>.<div class="dl-seal" data-sg="post">Checking the record’s fingerprints…</div></div>'
+      : locked ? '<div class="hint dl-lock">🔒 Pre-con complete: marked by ' + esc(lot.preDone.by) + ' · ' + GC.fmtTime(lot.preDone.t) + '. Its answers and photos can no longer be changed; correct a mistake with <b>+ Addendum</b> on the lot or the asset.<div class="dl-seal" data-sg="pre">Checking the record’s fingerprints…</div></div>' : '';
     GC.modal('<div class="dl"><div class="dl-head"><h2>' + esc(lot.lp) + '</h2>' + chip(stg) + '<span class="spacer"></span><button class="ib" data-a="x" aria-label="Close">✕</button></div>' +
-      '<p class="sub">' + esc([lot.name, lot.tenure, lot.ch, lot.area ? GC.fmtArea ? GC.fmtArea(lot.area) : lot.area + ' m²' : ''].filter(Boolean).join(' · ')) + '</p>' + upLine() +
-      (locked ? '<div class="hint dl-lock">🔒 Pre-con complete: marked by ' + esc(lot.preDone.by) + ' · ' + GC.fmtTime(lot.preDone.t) + '. Its answers and photos can no longer be changed; correct a mistake with <b>+ Addendum</b> on the lot or the asset.<div class="dl-seal">Checking the record’s fingerprints…</div></div>' : '') +
+      '<p class="sub">' + esc([lot.name, lot.tenure, lot.ch, lot.area ? GC.fmtArea ? GC.fmtArea(lot.area) : lot.area + ' m²' : ''].filter(Boolean).join(' · ')) + '</p>' + upLine() + lock +
+      (coDone && locked ? '<div class="dl-seal small" data-sg="pre">Checking the pre-con fingerprints…</div>' : '') +
       '<div class="dl-fields"><label>Landholder<input type="text" data-k="lh" value="' + esc(lot.lh || '') + '"></label><label>Contact<input type="text" data-k="ct" value="' + esc(lot.ct || '') + '" placeholder="Phone, email"></label>' +
       '<label class="wide">Access notes<textarea data-k="notes" rows="2" placeholder="Gates, codes, dogs, where to park">' + esc(lot.notes || '') + '</textarea></label></div>' +
-      '<div class="row-btns"><button class="btn' + (lot.pre ? '' : ' primary') + '" data-a="lotform">' + lf + '</button>' + (locked ? '<button class="btn" data-a="add">+ Addendum</button>' : '<button class="btn primary" data-a="asset">+ Asset</button>') +
-      '<button class="btn" data-a="map">Show on map</button><button class="btn" data-a="pdf">PDF report</button></div>' +
+      '<div class="row-btns"><button class="btn' + (lot.pre || co ? '' : ' primary') + '" data-a="lotform">' + lf + '</button>' +
+      (co ? '<button class="btn' + (lot.post ? '' : ' primary') + '" data-a="coform">' + cf + '</button>' : '') +
+      (locked && !co ? '<button class="btn primary" data-a="costart">Start close-out</button>' : '') +
+      (!locked ? '<button class="btn primary" data-a="asset">+ Asset</button>' : co && !coDone ? '<button class="btn" data-a="late">+ Asset not recorded pre-con</button>' : '') +
+      (locked ? '<button class="btn" data-a="add">+ Addendum</button>' : '') +
+      '<button class="btn" data-a="map">Show on map</button><button class="btn" data-a="pdf">Pre-con PDF</button>' + (co ? '<button class="btn" data-a="cmp">Comparison PDF</button>' : '') + '</div>' +
+      (co && !coDone ? '<div class="pop-title small">To close out (' + todo.length + ')' + (todo.length ? ' · nearest first' : '') + '</div><div class="list dl-todo">' + (todo.length ? todo.map(function (r, i) {
+        var a = r.a;
+        return '<div class="in-row"><i class="dl-sym">' + esc(typeOf(a.ty).s) + '</i><div class="grow"><b>' + esc(code(a, l)) + '</b> ' + aChip(aStage(a, lot)) + '<small>' + esc([typeOf(a.ty).n, a.name, GC.fmtDist(r.d) + ' away'].filter(Boolean).join(' · ')) + '</small></div>' +
+          '<button class="btn" data-go="' + i + '">Go</button><button class="btn primary" data-co="' + i + '">Close out</button></div>';
+      }).join('') : '<p class="hint">Every asset is closed out.' + (lot.post && lot.post.st === 'done' ? ' Mark close-out complete when you are done.' : ' Complete the lot close-out form, then mark close-out complete.') + '</p>') + '</div>' : '') +
+      (nBad ? '<p class="hint warn">' + nBad + ' asset' + (nBad === 1 ? '' : 's') + ' damaged or not found at close-out.</p>' : '') +
       '<div class="pop-title small">Assets (' + as.length + ')</div><div class="list dl-alist">' + (as.length ? as.map(function (a, i) {
-        var s = aStage(a, lot);
-        return '<button class="item" data-i="' + i + '"><i class="dl-sym">' + esc(typeOf(a.ty).s) + '</i><div class="grow"><b>' + esc(code(a, l)) + '</b> ' + aChip(s) + '<small>' + esc([typeOf(a.ty).n, a.name, a.out ? 'outside the lot boundary: check its position' : ''].filter(Boolean).join(' · ')) + '</small></div></button>';
+        var s = aStage(a, lot), c = chgOf(a);
+        return '<button class="item' + (isBad(a) ? ' bad' : '') + '" data-i="' + i + '"><i class="dl-sym">' + esc(typeOf(a.ty).s) + '</i><div class="grow"><b>' + esc(code(a, l)) + '</b> ' + aChip(s) + (c ? ' <span class="dl-chg' + (isBad(a) ? ' bad' : '') + '">' + esc(c) + '</span>' : '') + '<small>' + esc([typeOf(a.ty).n, a.name, a.late ? 'not recorded pre-con' : '', a.out ? 'outside the lot boundary: check its position' : ''].filter(Boolean).join(' · ')) + '</small></div></button>';
       }).join('') : '<p class="hint">No assets yet. Stand at each one and tap + Asset.</p>') + '</div>' + addsHtml(lot) + histHtml(lot) +
       '<div class="actions"><button class="btn" data-a="back">All lots</button><span class="spacer"></span>' +
-      (locked ? (isAdmin() ? '<button class="btn" data-a="reopen">Reopen pre-con…</button>' : '') : '<button class="btn primary" data-a="done">Mark pre-con complete</button>') + '</div></div>', function (el, close) {
-      var qq = function (s) { return el.querySelector(s); };
+      (coDone ? (isAdmin() ? '<button class="btn" data-a="reopenc">Reopen close-out…</button>' : '')
+        : co ? '<button class="btn primary" data-a="codone">Mark close-out complete</button>'
+        : locked ? (isAdmin() ? '<button class="btn" data-a="reopen">Reopen pre-con…</button>' : '') : '<button class="btn primary" data-a="done">Mark pre-con complete</button>') + '</div></div>', function (el, close) {
+      var qq = function (s) { return el.querySelector(s); }, on_ = function (s, fn) { var b = qq(s); if (b) b.onclick = fn; };
       qq('[data-a=x]').onclick = close;
       qq('[data-a=back]').onclick = function () { open('lots'); };
       [].forEach.call(el.querySelectorAll('.dl-fields [data-k]'), function (inp) {
@@ -376,56 +480,87 @@
           logE(w, { lh: 'Landholder', ct: 'Contact', notes: 'Access notes' }[k] + (was ? ' changed from ' + q3(was) : ' set') + (v ? ' to ' + q3(v) : ' to nothing')); save(l); lot = w;
         };
       });
-      qq('[data-a=lotform]').onclick = function () { fillPre(lot, back); };
-      if (qq('[data-a=asset]')) qq('[data-a=asset]').onclick = function () { pickType(lot, back); };
-      qq('[data-a=map]').onclick = function () { close(); showOnMap(lot.geom); };
-      qq('[data-a=pdf]').onclick = function () { if (GC.dilapReport) GC.dilapReport.pdf(lot.lp); };
-      if (qq('[data-a=add]')) qq('[data-a=add]').onclick = function () { addendum(lot, back); };
+      on_('[data-a=lotform]', function () { fillPre(lot, back); });
+      on_('[data-a=coform]', function () { fillPost(lot, back); });
+      on_('[data-a=costart]', function () { startCloseout(lot); });
+      on_('[data-a=asset]', function () { pickType(lot, back); });
+      on_('[data-a=late]', function () { pickType(lot, back, true); });
+      on_('[data-a=map]', function () { close(); showOnMap(lot.geom); });
+      on_('[data-a=pdf]', function () { if (GC.dilapReport) GC.dilapReport.pdf(lot.lp); });
+      on_('[data-a=cmp]', function () { if (GC.dilapReport) GC.dilapReport.compare(lot.lp); });
+      on_('[data-a=add]', function () { addendum(lot, back, coDone ? 'post' : 'pre'); });
       paintAdds(el, lot);
-      if (locked) sealCheck(lot, l).then(function (r) { var d = qq('.dl-seal'); if (d) { d.className = 'dl-seal' + (r.ok ? ' ok' : ' bad'); d.textContent = r.text; } });
+      [].forEach.call(el.querySelectorAll('.dl-seal[data-sg]'), function (d) {
+        var sg = d.getAttribute('data-sg');
+        sealCheck(lot, l, sg).then(function (r) { d.className = 'dl-seal' + (d.classList.contains('small') ? ' small' : '') + (r.ok ? ' ok' : ' bad'); d.textContent = (coDone ? STAGE_N[sg] + ': ' : '') + r.text; });
+      });
       [].forEach.call(el.querySelectorAll('.dl-alist [data-i]'), function (b) { b.onclick = function () { assetScreen(as[+b.getAttribute('data-i')], back); }; });
-      if (qq('[data-a=done]')) qq('[data-a=done]').onclick = function () { markDone(lot, back); };
-      if (qq('[data-a=reopen]')) qq('[data-a=reopen]').onclick = function () {
-        GC.prompt('Why reopen the pre-con of ' + lot.lp + '?', '', 'The reason is kept with the lot', 'Reopen').then(function (why) {
+      [].forEach.call(el.querySelectorAll('[data-go]'), function (b) {
+        b.onclick = function () { var a = todo[+b.getAttribute('data-go')].a; close(); if (GC.nav) GC.nav.go({ name: code(a, l) + (a.name ? ' ' + a.name : ''), geometry: { type: 'Point', coordinates: [a.lon, a.lat] } }); };
+      });
+      [].forEach.call(el.querySelectorAll('[data-co]'), function (b) { b.onclick = function () { var a = todo[+b.getAttribute('data-co')].a; fillPost(a, back); }; });
+      on_('[data-a=done]', function () { markDone(lot, back); });
+      on_('[data-a=codone]', function () { markPostDone(lot, back); });
+      var reopen = function (sg) {
+        var nm = sg === 'post' ? 'close-out' : 'pre-con';
+        GC.prompt('Why reopen the ' + nm + ' of ' + lot.lp + '?', '', 'The reason is kept with the lot', 'Reopen').then(function (why) {
           if (!why) { back(); return; }
-          var w = live(lot, l); w.reopened = (w.reopened || []).concat([{ t: Date.now(), by: me(), why: why, was: w.preDone }]); delete w.preDone; touch(w, ['preDone', 'reopened']);
-          logE(w, 'Pre-con reopened: ' + why); save(l);
-          GC.toast('Pre-con of ' + lot.lp + ' reopened.'); lotScreen(w);
+          var w = live(lot, l), k = sg + 'Done'; w.reopened = (w.reopened || []).concat([{ t: Date.now(), by: me(), why: why, stage: sg, was: w[k] }]); delete w[k]; touch(w, [k, 'reopened']);
+          logE(w, (sg === 'post' ? 'Close-out' : 'Pre-con') + ' reopened: ' + why); save(l);
+          GC.toast((sg === 'post' ? 'Close-out' : 'Pre-con') + ' of ' + lot.lp + ' reopened.'); lotScreen(w);
         });
       };
+      on_('[data-a=reopen]', function () { reopen('pre'); });
+      on_('[data-a=reopenc]', function () { reopen('post'); });
+    });
+  }
+  /** Starts a lot's close-out: its assets become a to-do list (nearest first). Only once its pre-con is complete. */
+  function startCloseout(lot) {
+    var l = layer(true), w = live(lot, l);
+    if (!w.preDone) { GC.toast('Mark the pre-con complete first.', 'warn'); return; }
+    GC.confirm('Start the close-out of ' + w.lp + '?', 'Each asset is then inspected again: the change since pre-con, its condition now, and the same photos, matched to the pre-con ones.', 'Start close-out').then(function (ok) {
+      if (!ok) { lotScreen(w); return; }
+      w = live(lot, l); w.coStart = { t: Date.now(), by: me() }; touch(w, ['coStart']); logE(w, 'Close-out started'); save(l);
+      if (GC.gps) GC.gps.start();
+      lotScreen(w);
     });
   }
   // ---------- the seal: each record's fingerprint when the lot was marked complete ----------
   function recHash(x) { return x ? GC.photos.sha256(new TextEncoder().encode(GC.camera.canon(x))) : Promise.resolve(null); }
-  /** { lot: fingerprint of the lot form, a: { asset time: fingerprint of its pre-con form } } */
-  function seal(lot, l) {
-    var as = assetsOf(lot, l).filter(function (a) { return !a.void; }), out = { lot: null, a: {} };
-    return recHash(lot.pre).then(function (h) { out.lot = h; return Promise.all(as.map(function (a) { return recHash(a.pre).then(function (h2) { out.a[a.time] = h2; }); })); }).then(function () { return out; });
+  /** The assets a stage's seal covers: not void; for the pre-con, not those first recorded at close-out (they have no pre-con). */
+  function sealed(lot, l, sg) { return assetsOf(lot, l).filter(function (a) { return !a.void && (sg === 'post' || !a.late); }); }
+  /** { lot: fingerprint of the lot form, a: { asset time: fingerprint of its form } }, of the pre-con (sg 'pre') or the close-out ('post'). */
+  function seal(lot, l, sg) {
+    sg = sg || 'pre';
+    var as = sealed(lot, l, sg), out = { lot: null, a: {} };
+    return recHash(lot[sg]).then(function (h) { out.lot = h; return Promise.all(as.map(function (a) { return recHash(a[sg]).then(function (h2) { out.a[a.time] = h2; }); })); }).then(function () { return out; });
   }
   /** Checks a locked lot's records against its seal: { ok, text, bad: { 'lot' | asset time: why } }. A device that was offline
       when the lot was locked may still have changed a form; that change is kept, and shown here, in the PDF and the Excel. */
-  function sealCheck(lot, l) {
-    var sl = lot.preDone && lot.preDone.seal, bad = {};
+  function sealCheck(lot, l, sg) {
+    sg = sg || 'pre';
+    var dn = lot[sg + 'Done'], sl = dn && dn.seal, bad = {}, lf = sg === 'post' ? 'the lot close-out form' : 'the lot form';
     if (!sl) return Promise.resolve({ ok: true, none: true, bad: bad, text: 'Locked before records were sealed (no fingerprints to check).' });
-    var as = assetsOf(lot, l).filter(function (a) { return !a.void; });
-    return recHash(lot.pre).then(function (h) { if (h !== sl.lot) bad.lot = 'changed'; return Promise.all(as.map(function (a) {
+    var as = sealed(lot, l, sg);
+    return recHash(lot[sg]).then(function (h) { if (h !== sl.lot) bad.lot = 'changed'; return Promise.all(as.map(function (a) {
       if (!(a.time in sl.a)) { bad[a.time] = 'added'; return null; }
-      return recHash(a.pre).then(function (h2) { if (h2 !== sl.a[a.time]) bad[a.time] = 'changed'; });
+      return recHash(a[sg]).then(function (h2) { if (h2 !== sl.a[a.time]) bad[a.time] = 'changed'; });
     })); }).then(function () {
-      var n = Object.keys(bad).length, names = Object.keys(bad).map(function (k) { if (k === 'lot') return 'the lot form'; var a = as.filter(function (y) { return String(y.time) === k; })[0]; return a ? code(a, l) + (bad[k] === 'added' ? ' (added after)' : '') : k; });
+      var n = Object.keys(bad).length, names = Object.keys(bad).map(function (k) { if (k === 'lot') return lf; var a = as.filter(function (y) { return String(y.time) === k; })[0]; return a ? code(a, l) + (bad[k] === 'added' ? ' (added after)' : '') : k; });
       return { ok: !n, bad: bad, text: n ? '⚠ Changed after it was locked: ' + names.join(', ') + '. Probably by a device that was offline when it was marked complete; the change is kept. Check it, and add an addendum if it needs one.'
-        : '✓ Sealed: the lot form and ' + Object.keys(sl.a).length + ' asset record' + (Object.keys(sl.a).length === 1 ? '' : 's') + ' match their fingerprints from when it was marked complete.' };
+        : '✓ Sealed: ' + lf + ' and ' + Object.keys(sl.a).length + ' asset record' + (Object.keys(sl.a).length === 1 ? '' : 's') + ' match their fingerprints from when it was marked complete.' };
     });
   }
 
   // ---------- addenda: corrections to a locked record, beside the original ----------
-  function addsFor(w, qid) { return (w.adds || []).filter(function (e) { return qid == null || e.q === qid; }); }
-  function addLine(e) { return GC.fmtTime(e.t) + ' · ' + e.by + ' — ' + e.qn + (e.was != null && e.was !== '' ? ': ' + e.was + ' » ' : ': ') + (e.now || (e.ph && e.ph.length ? e.ph.length + ' photo' + (e.ph.length === 1 ? '' : 's') : '')) + '. Why: ' + e.why; }
+  /** sg: 'pre' or 'post' for one stage's addenda (an addendum without a stage is to the pre-con); none for all. */
+  function addsFor(w, qid, sg) { return (w.adds || []).filter(function (e) { return (qid == null || e.q === qid) && (!sg || (e.stage || 'pre') === sg); }); }
+  function addLine(e) { return GC.fmtTime(e.t) + ' · ' + e.by + ' — ' + (e.stage === 'post' ? 'close-out ' : '') + e.qn + (e.was != null && e.was !== '' ? ': ' + e.was + ' » ' : ': ') + (e.now || (e.ph && e.ph.length ? e.ph.length + ' photo' + (e.ph.length === 1 ? '' : 's') : '')) + '. Why: ' + e.why; }
   /** The addenda of a record (or of one question, for the form), as HTML. */
-  function addsHtml(w, qid) {
-    var list = addsFor(w, qid); if (!list.length) return '';
+  function addsHtml(w, qid, sg) {
+    var list = addsFor(w, qid, sg); if (!list.length) return '';
     return '<div class="dl-adds">' + (qid == null ? '<div class="pop-title small">Addenda (' + list.length + ')</div>' : '') + list.map(function (e) {
-      return '<div class="dl-add" data-ad="' + esc(e.id) + '"><b>Addendum</b> ' + esc(addLine(e)) + (e.ph && e.ph.length ? '<div class="dl-adph"></div>' : '') + '</div>';
+      return '<div class="dl-add" data-ad="' + esc(e.id) + '"><b>' + (e.stage === 'post' ? 'Close-out addendum' : 'Addendum') + '</b> ' + esc(addLine(e)) + (e.ph && e.ph.length ? '<div class="dl-adph"></div>' : '') + '</div>';
     }).join('') + '</div>';
   }
   function paintAdds(el, w) { [].forEach.call(el.querySelectorAll('.dl-add[data-ad]'), function (d) { var e = (w.adds || []).filter(function (y) { return y.id === d.getAttribute('data-ad'); })[0], box = d.querySelector('.dl-adph'); if (e && box) GC.photos.strip(box, e.ph, {}); }); }
@@ -433,13 +568,15 @@
     var h = (w.log || []).slice().reverse(); if (!h.length) return '';
     return '<details class="dl-hist"><summary>History (' + h.length + ')</summary><ol>' + h.map(function (e) { return '<li><span>' + esc(GC.fmtTime(e.t)) + ' · ' + esc(e.by) + '</span> ' + esc(e.e) + '</li>'; }).join('') + '</ol></details>';
   }
-  /** Adds an addendum to a lot or an asset whose pre-con is locked: what it corrects, the correction, why, photos. */
-  function addendum(w0, back) {
-    var l = layer(true), w = live(w0, l), x = w.pre, isLot = w.k === 'lot', lib = GC.insp.lib, ph = [];
+  /** Adds an addendum to a lot or an asset whose pre-con (sg 'pre') or close-out ('post') is locked: what it corrects,
+      the correction, why, photos. */
+  function addendum(w0, back, sg) {
+    sg = sg || 'pre';
+    var l = layer(true), w = live(w0, l), x = w[sg], isLot = w.k === 'lot', lib = GC.insp.lib, ph = [];
     var qs = x ? x.items.filter(function (it) { return it.t !== 'head' && it.t !== 'sig' && it.t !== 'map'; }) : [];
     var opts = qs.map(function (it) { return [it.id, it.q]; }).concat(isLot ? [] : [['_pos', 'Position (to my GPS position)'], ['_type', 'Type']]).concat([['_note', 'Something else (a note)']]);
     var name = isLot ? w.lp : code(w, l);
-    GC.modal('<div class="dl"><h2>Addendum to ' + esc(name) + '</h2><p class="sub">The record stays as it was captured. The addendum is added beside it, with your name, the time and why, and shows in the reports.</p>' +
+    GC.modal('<div class="dl"><h2>' + (sg === 'post' ? 'Close-out addendum' : 'Addendum') + ' to ' + esc(name) + '</h2><p class="sub">The record stays as it was captured. The addendum is added beside it, with your name, the time and why, and shows in the reports.</p>' +
       '<label class="field">What it corrects<select id="ad-q">' + opts.map(function (o) { return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>'; }).join('') + '</select></label>' +
       '<p class="hint" id="ad-was"></p><div id="ad-now"></div>' +
       '<label class="field">Why<textarea id="ad-why" rows="2" placeholder="e.g. Wrong option tapped on site; checked against the photos"></textarea></label>' +
@@ -482,13 +619,14 @@
         if (it && it.unit && v) now = v + ' ' + it.unit;
         var cur = live(w, l), e = { id: global.Ink.uid(), t: Date.now(), by: me(), q: k, qn: it ? it.q : { _pos: 'Position', _type: 'Type', _note: 'Note' }[k], was: qq('#ad-was').getAttribute('data-was') || '', now: now, why: why };
         if (it) e.v = v;
+        if (sg === 'post') e.stage = 'post';
         if (p.src === 'gps') { e.lat = p.lat; e.lon = p.lon; }
         if (ph.length) e.ph = ph;
         if (k === '_pos') { e.now = p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + ' ±' + Math.round(p.acc || 0) + ' m'; cur.lat = p.lat; cur.lon = p.lon; cur.acc = p.acc; var lt = lotOf(cur, l); if (lt && inside([p.lon, p.lat], lt.geom)) delete cur.out; else cur.out = true; touch(cur, ['lat', 'lon', 'acc', 'out']); }
         if (k === '_type') { e.now = typeOf(v).n; if (v === cur.ty) { qq('#ad-err').textContent = 'That is the type it has.'; return; } cur.ty = v; touch(cur, ['ty']); }
         if (k === '_note') e.was = '';
         cur.adds = (cur.adds || []).concat([e]);
-        logE(cur, 'Addendum: ' + e.qn); save(l);
+        logE(cur, (sg === 'post' ? 'Close-out addendum: ' : 'Addendum: ') + e.qn); save(l);
         close(); GC.toast('Addendum added to ' + name + '.', 'ok'); if (back) back();
       };
     });
@@ -513,6 +651,26 @@
       });
     });
   }
+  /** Marks a lot's close-out complete: every asset closed out (its close-out form completed, or void) and the lot close-out
+      form done; then the close-out locks and is sealed, like the pre-con. */
+  function markPostDone(lot, back) {
+    var l = layer(true); lot = live(lot, l);
+    var as = assetsOf(lot, l).filter(function (a) { return !a.void; }), open_ = as.filter(function (a) { return !(a.post && a.post.st === 'done'); }), why = [];
+    if (!(lot.post && lot.post.st === 'done')) why.push('complete the lot close-out form');
+    if (open_.length) why.push('close out ' + open_.length + ' asset' + (open_.length === 1 ? '' : 's') + ' (' + open_.slice(0, 3).map(function (a) { return code(a, l); }).join(', ') + (open_.length > 3 ? ', …' : '') + ')');
+    if (why.length) { GC.toast('Not yet: first ' + why.join('; and ') + '.', 'warn', 9000); back(); return; }
+    var bad = as.filter(isBad), u = GC.cloud && GC.cloud.uploaded ? GC.cloud.uploaded(GC.project) : null;
+    GC.confirm('Mark the close-out of ' + lot.lp + ' complete?', as.length + ' asset' + (as.length === 1 ? '' : 's') + ' closed out' + (bad.length ? ', ' + bad.length + ' damaged or not found' : '') + '. The close-out answers and photos then lock.' + (u && !u.all && !u.off ? ' ' + u.text : ''), 'Mark complete').then(function (ok) {
+      if (!ok) { back(); return; }
+      var p = where();
+      seal(live(lot, l), l, 'post').then(function (sl) {
+        var w = live(lot, l);
+        w.postDone = { t: Date.now(), by: me(), lat: p.src === 'gps' ? p.lat : null, lon: p.src === 'gps' ? p.lon : null, seal: sl }; touch(w, ['postDone']);
+        logE(w, 'Close-out marked complete and locked (' + Object.keys(sl.a).length + ' asset record' + (Object.keys(sl.a).length === 1 ? '' : 's') + ' sealed' + (bad.length ? '; ' + bad.length + ' damaged or not found' : '') + ')'); save(l);
+        GC.toast('Close-out of ' + lot.lp + ' is complete and locked.', 'ok'); lotScreen(w);
+      });
+    });
+  }
   function assetScreen(a, back) {
     var l = layer(true); a = live(a, l);
     var lot = lotOf(a, l), s = aStage(a, lot), t = typeOf(a.ty), ed = canEdit(a), x = a.pre, again = function () { assetScreen(a, back); };
@@ -520,6 +678,10 @@
       ['Added', (a.by || '') + ' · ' + GC.fmtTime(a.taken || a.time)]];
     if (a.geom) rows.push([a.geom.type === 'Polygon' ? 'Area' : 'Length', a.geom.type === 'Polygon' ? (GC.fmtArea ? GC.fmtArea(areaOf(a.geom)) : Math.round(areaOf(a.geom)) + ' m²') : GC.fmtDist(Geo.pathLength(a.geom.coordinates))]);
     if (x) rows.push(['Pre-con', (x.st === 'done' ? 'Completed by ' + (x.by || '') + ' · ' + GC.fmtTime(x.t1) : 'Started ' + GC.fmtTime(x.t0) + ' (draft)') + (condOf(x) ? ' · condition ' + CONDS[condOf(x) - 1] : '') + ' · ' + photoCount(x) + ' photos']);
+    if (a.late) rows.push(['Not recorded pre-con', a.late.why + ' (' + a.late.by + ', ' + GC.fmtTime(a.late.t) + ')']);
+    var y = a.post, co = !!(lot && lot.coStart);
+    if (y) rows.push(['Close-out', (y.st === 'done' ? 'Completed by ' + (y.by || '') + ' · ' + GC.fmtTime(y.t1) : 'Started ' + GC.fmtTime(y.t0) + ' (draft)') + (chgOf(a) ? ' · ' + chgOf(a) : '') + (condOf(y) ? ' · condition now ' + CONDS[condOf(y) - 1] : '') + ' · ' + photoCount(y) + ' photos']);
+    if (y && y.c && y.c.change) rows.push(['What changed', y.c.change]);
     if (a.src) rows.push(['Imported from', a.src]);
     if (a.void) rows.push(['Void', a.void.why + ' (' + a.void.by + ', ' + GC.fmtTime(a.void.t) + ')']);
     GC.modal('<div class="dl"><div class="dl-head"><h2>' + esc(code(a, l)) + '</h2>' + aChip(s) + '<span class="spacer"></span><button class="ib" data-a="x" aria-label="Close">✕</button></div>' +
@@ -527,11 +689,13 @@
       (a.out ? '<p class="hint warn">Outside the boundary of ' + esc(a.lot) + ': check its position.</p>' : '') +
       '<table class="gb-data">' + rows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>' +
       '<label class="field">Notes<textarea id="dl-notes" rows="2"' + (a.void ? ' disabled' : '') + '>' + esc(a.notes || '') + '</textarea></label>' +
-      '<div class="row-btns"><button class="btn primary" data-a="form">' + (x ? (x.st === 'done' ? (ed ? 'Pre-con form ✓ (change)' : 'Pre-con form ✓') : 'Pre-con form (continue)') : 'Fill in the pre-con form') + '</button>' +
+      (isBad(a) ? '<p class="hint warn dl-badline">' + esc(chgOf(a)) + ' at close-out' + (y.c && y.c.change ? ': ' + esc(y.c.change) : '') + '</p>' : '') +
+      '<div class="row-btns">' + (co && !a.void ? '<button class="btn primary" data-a="post">' + (y ? (y.st === 'done' ? 'Close-out form ✓' : 'Close-out form (continue)') : 'Close out') + '</button>' : '') +
+      (a.late && !x ? '' : '<button class="btn' + (co ? '' : ' primary') + '" data-a="form">' + (x ? (x.st === 'done' ? (ed ? 'Pre-con form ✓ (change)' : 'Pre-con form ✓') : 'Pre-con form (continue)') : 'Fill in the pre-con form') + '</button>') +
       '<button class="btn" data-a="map">Show on map</button>' +
       (ed ? (t.g !== 'point' ? '<button class="btn" data-a="shape">' + (a.geom ? 'Redraw its ' : 'Draw its ') + (t.g === 'line' ? 'line' : 'area') + '</button>' : '') + '<button class="btn" data-a="move">Move to my GPS position</button><button class="btn" data-a="type">Change type</button>' : '') +
-      (lot && lot.preDone && !a.void ? '<button class="btn" data-a="add">+ Addendum</button>' : '') +
-      (x && photoCount(x) ? '<button class="btn" data-a="verify">Check photo fingerprints</button>' : '') + '</div>' + addsHtml(a) + histHtml(a) +
+      (lot && !a.void && (lot.postDone || (lot.preDone && !a.late)) ? '<button class="btn" data-a="add">+ Addendum</button>' : '') +
+      (photoCount(x) + photoCount(y) ? '<button class="btn" data-a="verify">Check photo fingerprints</button>' : '') + '</div>' + addsHtml(a) + histHtml(a) +
       '<div class="actions"><button class="btn" data-a="back">Back</button><span class="spacer"></span>' + (!a.void && isAdmin() && ed ? '<button class="btn danger" data-a="void">Void…</button>' : '') + '</div></div>', function (el, close) {
       var qq = function (sel) { return el.querySelector(sel); };
       qq('[data-a=x]').onclick = close;
@@ -539,8 +703,9 @@
       qq('#dl-an').onchange = function () { var w = live(a, l), v = qq('#dl-an').value.trim(), was = w.name || ''; if (was === v) return; w.name = v; touch(w, ['name']); logE(w, 'Name' + (was ? ' changed from ' + q3(was) : ' set') + ' to ' + (v ? q3(v) : 'nothing')); save(l); };
       qq('#dl-notes').onchange = function () { var w = live(a, l), v = qq('#dl-notes').value.trim(), was = w.notes || ''; if (was === v) return; if (v) w.notes = v; else delete w.notes; touch(w, ['notes']); logE(w, 'Notes' + (was ? ' changed from ' + q3(was) : ' set') + ' to ' + (v ? q3(v) : 'nothing')); save(l); };
       paintAdds(el, a);
-      if (qq('[data-a=add]')) qq('[data-a=add]').onclick = function () { addendum(a, again); };
-      qq('[data-a=form]').onclick = function () { fillPre(a, again); };
+      if (qq('[data-a=add]')) qq('[data-a=add]').onclick = function () { addendum(a, again, lot.postDone ? 'post' : 'pre'); };
+      if (qq('[data-a=form]')) qq('[data-a=form]').onclick = function () { fillPre(a, again); };
+      if (qq('[data-a=post]')) qq('[data-a=post]').onclick = function () { fillPost(a, again); };
       qq('[data-a=map]').onclick = function () { close(); showOnMap(a.geom || { type: 'Point', coordinates: [a.lon, a.lat] }); };
       if (qq('[data-a=shape]')) qq('[data-a=shape]').onclick = function () { drawShape(a, back); };
       if (qq('[data-a=move]')) qq('[data-a=move]').onclick = function () {
@@ -556,7 +721,7 @@
         });
       };
       if (qq('[data-a=verify]')) qq('[data-a=verify]').onclick = function () {
-        var refs = []; Object.keys(x.p || {}).forEach(function (k) { refs = refs.concat(x.p[k] || []); });
+        var refs = []; [x, y].forEach(function (z) { if (z) Object.keys(z.p || {}).forEach(function (k) { refs = refs.concat(z.p[k] || []); }); });
         Promise.all(refs.map(GC.photos.verify)).then(function (r) {
           var okN = r.filter(function (v) { return v === true; }).length, bad = r.filter(function (v) { return v === false; }).length, none = r.length - okN - bad;
           GC.toast(bad ? bad + ' photo' + (bad === 1 ? ' does' : 's do') + ' not match its fingerprint: altered since it was taken.' : okN + ' of ' + r.length + ' photos match their fingerprints' + (none ? ' (' + none + ' without one, or not on this device yet)' : '') + '.', bad ? 'err' : 'ok', 8000);
@@ -578,12 +743,15 @@
   }
 
   // ---------- the active asset database ----------
-  var VIEWS = [['', 'All assets'], ['todo', 'To capture'], ['open', 'Captured, lot not complete'], ['out', 'Outside their lot'], ['void', 'Void']];
-  var COLS = [['code', 'Asset ID'], ['type', 'Type'], ['name', 'Name'], ['lot', 'Lot'], ['lh', 'Landholder'], ['ch', 'Chainage'], ['stage', 'Stage'], ['cond', 'Pre-con condition'], ['date', 'Pre-con date'], ['by', 'By'], ['ph', 'Photos']];
+  var VIEWS = [['', 'All assets'], ['todo', 'To capture'], ['open', 'Captured, lot not complete'], ['ptodo', 'To close out'], ['damaged', 'Damaged at close-out'], ['notfound', 'Not found at close-out'],
+    ['late', 'Not recorded pre-con'], ['out', 'Outside their lot'], ['void', 'Void']];
+  var COLS = [['code', 'Asset ID'], ['type', 'Type'], ['name', 'Name'], ['lot', 'Lot'], ['lh', 'Landholder'], ['ch', 'Chainage'], ['stage', 'Stage'], ['cond', 'Pre-con condition'],
+    ['now', 'Current condition'], ['chg', 'Change'], ['date', 'Last inspected'], ['by', 'By'], ['ph', 'Photos']];
   function rowsOf(l) {
     return assets(l).map(function (a) {
-      var lot = lotOf(a, l), x = a.pre, s = aStage(a, lot);
-      return { a: a, code: code(a, l), type: typeOf(a.ty).n, name: a.name || '', lot: a.lot || '', lh: lot ? lot.lh || '' : '', ch: lot ? lot.ch || '' : '', stage: s, stageN: A_ST[s], cond: condOf(x), date: x ? x.t1 || x.t0 : null, by: x ? x.by || '' : '', ph: photoCount(x) };
+      var lot = lotOf(a, l), x = a.pre, y = a.post, s = aStage(a, lot), last = y || x, cy = condOf(y);
+      return { a: a, code: code(a, l), type: typeOf(a.ty).n, name: a.name || '', lot: a.lot || '', lh: lot ? lot.lh || '' : '', ch: lot ? lot.ch || '' : '', stage: s, stageN: A_ST[s], cond: condOf(x),
+        now: cy || (y && gone(chgOf(a)) ? null : condOf(x)), chg: chgOf(a), date: last ? last.t1 || last.t0 : null, by: last ? last.by || '' : '', ph: photoCount(x) + photoCount(y) };
     });
   }
   function filtered(l) {
@@ -595,9 +763,13 @@
       if (st.view === 'todo' && r.stage !== 'todo' && r.stage !== 'draft') return false;
       if (st.view === 'open' && r.stage !== 'cap') return false;
       if (st.view === 'out' && !r.a.out) return false;
+      if (st.view === 'ptodo' && r.stage !== 'ptodo' && r.stage !== 'pdraft') return false;
+      if (st.view === 'damaged' && r.chg !== 'Damaged') return false;
+      if (st.view === 'notfound' && r.chg !== 'Not found') return false;
+      if (st.view === 'late' && !r.a.late) return false;
       if (st.view === 'void' && r.stage !== 'void') return false;
       if (st.view !== 'void' && !st.stage && r.stage === 'void' && st.view) return false;
-      if (s && [r.code, r.type, r.name, r.lot, r.lh, r.ch, r.stageN, r.by, r.a.notes || ''].join(' ').toLowerCase().indexOf(s) < 0) return false;
+      if (s && [r.code, r.type, r.name, r.lot, r.lh, r.ch, r.stageN, r.chg, r.by, r.a.notes || ''].join(' ').toLowerCase().indexOf(s) < 0) return false;
       return true;
     });
     var k = st.sort, d = st.dir;
@@ -618,7 +790,8 @@
       rows = filtered(l);
       body.querySelector('.dl-count').textContent = rows.length + ' of ' + assets(l).length + ' assets';
       body.querySelector('tbody').innerHTML = rows.slice(0, st.shown).map(function (r, i) {
-        return '<tr data-i="' + i + '" class="' + (r.stage === 'void' ? 'void' : '') + '"><td><b>' + esc(r.code) + '</b></td><td>' + esc(r.type) + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.lot) + '</td><td>' + esc(r.lh) + '</td><td>' + esc(r.ch) + '</td><td>' + aChip(r.stage) + (r.a.out ? ' ⚠' : '') + '</td><td>' + (r.cond ? esc(CONDS[r.cond - 1]) : '') + '</td><td>' + (r.date ? esc(GC.fmtTime(r.date)) : '') + '</td><td>' + esc(r.by) + '</td><td>' + (r.ph || '') + '</td></tr>';
+        var bad = r.chg === 'Damaged' || r.chg === 'Not found';
+        return '<tr data-i="' + i + '" class="' + (r.stage === 'void' ? 'void' : bad ? 'bad' : '') + '"><td><b>' + esc(r.code) + '</b></td><td>' + esc(r.type) + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.lot) + '</td><td>' + esc(r.lh) + '</td><td>' + esc(r.ch) + '</td><td>' + aChip(r.stage) + (r.a.out ? ' ⚠' : '') + (r.a.late ? ' <span class="dl-late" title="Not recorded pre-construction">new</span>' : '') + '</td><td>' + (r.cond ? esc(CONDS[r.cond - 1]) : '') + '</td><td>' + (r.now ? esc(CONDS[r.now - 1]) : '') + '</td><td>' + (r.chg ? '<span class="dl-chg' + (bad ? ' bad' : '') + '">' + esc(r.chg) + '</span>' : '') + '</td><td>' + (r.date ? esc(GC.fmtTime(r.date)) : '') + '</td><td>' + esc(r.by) + '</td><td>' + (r.ph || '') + '</td></tr>';
       }).join('') || '<tr><td colspan="' + COLS.length + '" class="hint">' + (assets(l).length ? 'No asset matches.' : 'No assets yet: open a lot and tap + Asset, or Import assets….') + '</td></tr>';
       var more = body.querySelector('.dl-more'); more.innerHTML = rows.length > st.shown ? '<button class="btn">Show ' + Math.min(300, rows.length - st.shown) + ' more</button>' : '';
       if (more.firstChild) more.firstChild.onclick = function () { st.shown += 300; paint(); };
@@ -674,16 +847,17 @@
   // ---------- forms tab ----------
   function formsTab(body) {
     var fs = forms(), used = {};
-    items(layer(false)).forEach(function (w) { if (w.pre) used[w.pre.f] = (used[w.pre.f] || 0) + 1; });
-    var miss = TYPES.filter(function (t) { return !formFor(t.id, 'pre') || formFor(t.id, 'pre').dl.type !== t.id; }).length + (formFor('lot', 'pre') ? 0 : 1);
+    items(layer(false)).forEach(function (w) { ['pre', 'post'].forEach(function (k) { if (w[k]) used[w[k].f] = (used[w[k].f] || 0) + 1; }); });
+    var miss = 0; ['pre', 'post'].forEach(function (sg) { miss += TYPES.filter(function (t) { return !formFor(t.id, sg) || formFor(t.id, sg).dl.type !== t.id; }).length + (formFor('lot', sg) ? 0 : 1); });
     body.innerHTML = '<div class="in-bar"><button class="btn primary" data-a="new">+ New form</button>' + (miss ? '<button class="btn" data-a="ex">Add starter forms</button>' : '') + '</div>' +
-      '<p class="hint">Built like inspection forms; each says what it is used for: the lot, or an asset type. Changing a form makes a new version: assets already captured keep the version they were filled in on.</p>' +
+      '<p class="hint">Built like inspection forms; each says what it is used for (the lot, or an asset type) and when (pre-construction or close-out). Changing a form makes a new version: assets already captured keep the version they were filled in on.</p>' +
       (fs.length ? '<div class="list">' + fs.map(function (f, k) {
         return '<div class="in-row"><div class="grow"><b>' + esc(f.name) + '</b><small>' + esc(forLabel(f)) + ' · v' + (f.v || 1) + (used[f.id] ? ' · ' + used[f.id] + ' filled in' : '') + '</small></div>' +
           '<button class="btn" data-e="' + k + '">Edit</button><button class="btn" data-d="' + k + '">Copy</button><button class="btn danger" data-r="' + k + '">Delete</button></div>';
       }).join('') + '</div>' : '<p class="hint">No forms yet: Add starter forms gives one for the lot and one for every asset type, to change to suit.</p>');
     var back = function () { open('forms'); }, qq = function (s) { return body.querySelector(s); };
     qq('[data-a=new]').onclick = function () { GC.insp.edit(null, back, { store: STORE, meta: META, blank: { dl: { type: '', stage: 'pre' } } }); };
+    // (a close-out form with a question with id "change" gets the Damaged / Not found rules: comment and photos)
     if (qq('[data-a=ex]')) qq('[data-a=ex]').onclick = function () { var n = addStarters(); GC.toast('Added ' + n + ' starter form' + (n === 1 ? '' : 's') + ': change them to suit.', 'ok'); back(); };
     [].forEach.call(body.querySelectorAll('[data-e]'), function (b) { b.onclick = function () { GC.insp.edit(fs[+b.getAttribute('data-e')], back, { store: STORE, meta: META }); }; });
     [].forEach.call(body.querySelectorAll('[data-d]'), function (b) {
@@ -703,11 +877,14 @@
   // ---------- reports ----------
   function reportsTab(body) {
     var l = layer(false), ls = lots(l);
-    body.innerHTML = '<div class="dl-rep"><h3>Excel workbook</h3><p class="hint">Summary (a row per lot), Lots (the lot forms), Assets (the database), and a sheet per form: a row per asset, a column per question.</p>' +
+    body.innerHTML = '<div class="dl-rep"><h3>Excel workbook</h3><p class="hint">Summary (a row per lot), Assets (the database), Comparison (pre-con against close-out; damaged and not found in red), a sheet per form (a row per asset, a column per question), Not recorded pre-con, Failed items, and Addenda.</p>' +
       '<div class="row-btns"><button class="btn primary" data-a="all">Every lot</button><select id="dl-rlot"><option value="">One lot…</option>' + ls.map(function (x) { return '<option>' + esc(x.lp) + '</option>'; }).join('') + '</select></div>' +
       '<h3>Pre-construction report (PDF)</h3><p class="hint">One lot: a cover with the lot map, landholder and who marked it complete; the lot form; then every asset with its location map, answers, addenda, and photos with their time, GPS position, bearing and fingerprint.</p>' +
-      '<div class="row-btns"><select id="dl-plot"><option value="">Choose a lot…</option>' + ls.map(function (x) { return '<option>' + esc(x.lp) + '</option>'; }).join('') + '</select></div></div>';
+      '<div class="row-btns"><select id="dl-plot"><option value="">Choose a lot…</option>' + ls.map(function (x) { return '<option>' + esc(x.lp) + '</option>'; }).join('') + '</select></div>' +
+      '<h3>Close-out comparison report (PDF)</h3><p class="hint">One lot whose close-out has started: a cover with the counts of each change, the lot map and the comparison table; then every asset with its pre-con and close-out answers side by side, and each pre-con photo beside the close-out photo of the same view.</p>' +
+      '<div class="row-btns"><select id="dl-clot"><option value="">Choose a lot…</option>' + ls.filter(function (x) { return x.coStart; }).map(function (x) { return '<option>' + esc(x.lp) + '</option>'; }).join('') + '</select></div></div>';
     body.querySelector('#dl-plot').onchange = function (e) { var lp = e.target.value; if (lp && GC.dilapReport) GC.dilapReport.pdf(lp); e.target.value = ''; };
+    body.querySelector('#dl-clot').onchange = function (e) { var lp = e.target.value; if (lp && GC.dilapReport) GC.dilapReport.compare(lp); e.target.value = ''; };
     body.querySelector('[data-a=all]').onclick = function () { xlsx(assets(l), ls); };
     body.querySelector('#dl-rlot').onchange = function (e) { var lp = e.target.value; if (!lp) return; xlsx(assets(l).filter(function (a) { return a.lot === lp; }), ls.filter(function (x) { return x.lp === lp; }), lp); e.target.value = ''; };
   }
@@ -720,61 +897,100 @@
     var t = function (v, s) { return { v: v == null ? '' : v, s: s || ST.text }; }, n = function (v, s) { return v == null || v === '' ? { v: '', s: s || ST.num } : { v: v, t: 'n', s: s || ST.num }; };
     var dt = function (v) { return v ? n(X.serial(v), ST.dt) : t(''); };
     var mga = function (w) { var z = Geo.utmZone(w.lon), m = Geo.fromWGS84(7800 + z, [w.lon, w.lat]); return [n(z), n(+m[0].toFixed(2)), n(+m[1].toFixed(2))]; };
+    var cnd = function (x) { var c = condOf(x); return t(c ? CONDS[c - 1] : ''); };
     var title = (one ? one + ' — ' : '') + 'Dilapidation';
     var head = function (name, note) { return [{ ht: 24, cells: [{ v: name, s: ST.title }] }, { cells: [{ v: note, s: ST.note }] }, { cells: [] }]; };
-    var stageCf = function (col) { return { col: col, rules: [{ f: '{c}="Pre-con complete"', dx: DX.green }, { f: '{c}="Pre-con in progress"', dx: DX.amber }, { f: '{c}="In progress"', dx: DX.amber }, { f: '{c}="To capture"', dx: DX.grey }, { f: '{c}="Void"', dx: DX.grey }] }; };
+    var stageCf = function (c) { return { col: c, rules: [{ f: 'OR({c}="Pre-con complete",{c}="Closed out",{c}="Close-out complete")', dx: DX.green }, { f: 'OR({c}="In progress",{c}="Close-out in progress")', dx: DX.amber }, { f: 'OR({c}="To capture",{c}="To close out",{c}="Void")', dx: DX.grey }] }; };
+    var chgCf = function (c) { return { col: c, rules: [{ f: 'OR({c}="Damaged",{c}="Not found")', dx: DX.red }, { f: '{c}="No change"', dx: DX.green }] }; };
+    var condCf = function (c) { return { col: c, rules: [{ f: 'LEFT({c},1)="1"', dx: DX.red }, { f: 'LEFT({c},1)="2"', dx: DX.amber }, { f: 'OR(LEFT({c},1)="4",LEFT({c},1)="5")', dx: DX.green }] }; };
+    var live_ = list.filter(function (a) { return !a.void; });
     // Summary: a row per lot
     sheets.push({ name: X.sheetName('Summary', used), first: true, freeze: 1, pre: head(title + ' — summary', lotList.length + ' lot' + (lotList.length === 1 ? '' : 's') + ', ' + list.length + ' asset' + (list.length === 1 ? '' : 's') + ' · made ' + GC.fmtTime(made) + ' by ' + me()),
-      cols: [{ h: 'Lot on plan', w: 16 }, { h: 'Name', w: 26 }, { h: 'Landholder', w: 22 }, { h: 'Contact', w: 20 }, { h: 'Chainage', w: 20 }, { h: 'Tenure', w: 16 }, { h: 'Status', w: 20 }, { h: 'Assets', w: 8 }, { h: 'Captured', w: 9 }, { h: 'Pre-con complete', w: 17 }, { h: 'By', w: 16 }, { h: 'Access notes', w: 36 }],
+      cols: [{ h: 'Lot on plan', w: 16 }, { h: 'Name', w: 26 }, { h: 'Landholder', w: 22 }, { h: 'Contact', w: 20 }, { h: 'Chainage', w: 20 }, { h: 'Tenure', w: 16 }, { h: 'Status', w: 20 }, { h: 'Assets', w: 8 }, { h: 'Captured', w: 9 }, { h: 'Pre-con complete', w: 17 }, { h: 'By', w: 16 },
+        { h: 'Close-out started', w: 17 }, { h: 'Closed out', w: 9 }, { h: 'Damaged', w: 9 }, { h: 'Not found', w: 9 }, { h: 'Not recorded pre-con', w: 11 }, { h: 'Close-out complete', w: 17 }, { h: 'By', w: 16 }, { h: 'Access notes', w: 36 }],
       rows: lotList.map(function (x) {
-        var as = assetsOf(x, l).filter(function (a) { return !a.void; });
-        return [t(x.lp, ST.bold), t(x.name), t(x.lh), t(x.ct), t(x.ch), t(x.tenure), t(LOT_ST[lotStage(x, l)].n), n(as.length), n(as.filter(function (a) { return a.pre && a.pre.st === 'done'; }).length), dt(x.preDone && x.preDone.t), t(x.preDone ? x.preDone.by : ''), t(x.notes)];
-      }), cf: [{ col: 6, rules: [{ f: '{c}="Pre-con complete"', dx: DX.green }, { f: '{c}="Pre-con in progress"', dx: DX.amber }, { f: '{c}="Not started"', dx: DX.grey }] }] });
+        var as = assetsOf(x, l).filter(function (a) { return !a.void; }), ch = function (v) { return as.filter(function (a) { return chgOf(a) === v; }).length; };
+        return [t(x.lp, ST.bold), t(x.name), t(x.lh), t(x.ct), t(x.ch), t(x.tenure), t(LOT_ST[lotStage(x, l)].n), n(as.length), n(as.filter(function (a) { return a.pre && a.pre.st === 'done'; }).length), dt(x.preDone && x.preDone.t), t(x.preDone ? x.preDone.by : ''),
+          dt(x.coStart && x.coStart.t), x.coStart ? n(as.filter(function (a) { return a.post && a.post.st === 'done'; }).length) : t(''), x.coStart ? n(ch('Damaged')) : t(''), x.coStart ? n(ch('Not found')) : t(''),
+          n(as.filter(function (a) { return a.late; }).length || null), dt(x.postDone && x.postDone.t), t(x.postDone ? x.postDone.by : ''), t(x.notes)];
+      }), cf: [{ col: 6, rules: [{ f: 'OR({c}="Pre-con complete",{c}="Close-out complete")', dx: DX.green }, { f: 'OR({c}="Pre-con in progress",{c}="Close-out in progress")', dx: DX.amber }, { f: '{c}="Not started"', dx: DX.grey }] },
+        { col: 13, rules: [{ f: 'AND(ISNUMBER({c}),{c}>0)', dx: DX.red }] }, { col: 14, rules: [{ f: 'AND(ISNUMBER({c}),{c}>0)', dx: DX.red }] }] });
     // Assets: the database
     sheets.push({ name: X.sheetName('Assets', used), freeze: 1, pre: head('Assets', 'Every asset, as in Dilapidation › Assets. Condition: 1 Very poor … 5 Very good.'),
       cols: [{ h: 'Asset ID', w: 20 }, { h: 'Type', w: 20 }, { h: 'Name', w: 26 }, { h: 'Lot on plan', w: 16 }, { h: 'Landholder', w: 20 }, { h: 'Stage', w: 17 }, { h: 'Condition', w: 14 }, { h: 'Existing damage', w: 36 }, { h: 'Pre-con date', w: 17 }, { h: 'By', w: 16 }, { h: 'Photos', w: 8 },
+        { h: 'Condition now', w: 14 }, { h: 'Change', w: 12 }, { h: 'Close-out date', w: 17 }, { h: 'Close-out by', w: 16 },
         { h: 'Latitude', w: 12 }, { h: 'Longitude', w: 12 }, { h: 'GPS ± (m)', w: 9 }, { h: 'MGA zone', w: 9 }, { h: 'Easting', w: 12 }, { h: 'Northing', w: 12 }, { h: 'Notes', w: 36 }],
       rows: list.map(function (a) {
-        var lot = lotOf(a, l), x = a.pre, c = condOf(x), dmg = x && x.a ? x.a.damage || '' : '';
-        return [t(code(a, l), ST.bold), t(typeOf(a.ty).n), t(a.name), t(a.lot), t(lot ? lot.lh : ''), t(A_ST[aStage(a, lot)]), t(c ? CONDS[c - 1] : ''), t(dmg), dt(x && (x.t1 || x.t0)), t(x ? x.by : ''), n(photoCount(x)), n(a.lat), n(a.lon), n(a.acc)].concat(mga(a), [t((a.out ? 'Outside the lot boundary. ' : '') + (a.void ? 'Void: ' + a.void.why + '. ' : '') + (a.notes || ''))]);
-      }), cf: [stageCf(5), { col: 6, rules: [{ f: 'LEFT({c},1)="1"', dx: DX.red }, { f: 'LEFT({c},1)="2"', dx: DX.amber }, { f: 'OR(LEFT({c},1)="4",LEFT({c},1)="5")', dx: DX.green }] }] });
-    // a sheet per form: lots' forms, then assets' forms
+        var lot = lotOf(a, l), x = a.pre, y = a.post, dmg = x && x.a ? x.a.damage || '' : '';
+        return [t(code(a, l), ST.bold), t(typeOf(a.ty).n), t(a.name), t(a.lot), t(lot ? lot.lh : ''), t(A_ST[aStage(a, lot)]), cnd(x), t(dmg), dt(x && (x.t1 || x.t0)), t(x ? x.by : ''), n(photoCount(x) + photoCount(y) || (x || y ? 0 : null)),
+          cnd(y), t(chgOf(a)), dt(y && (y.t1 || y.t0)), t(y ? y.by : ''), n(a.lat), n(a.lon), n(a.acc)].concat(mga(a), [t((a.late ? 'Not recorded pre-construction: ' + a.late.why + '. ' : '') + (a.out ? 'Outside the lot boundary. ' : '') + (a.void ? 'Void: ' + a.void.why + '. ' : '') + (a.notes || ''))]);
+      }), cf: [stageCf(5), condCf(6), condCf(11), chgCf(12)] });
+    // Comparison: pre-con against close-out, an asset a row (lots whose close-out has started, and assets closed out)
+    var cmp = live_.filter(function (a) { var lot = lotOf(a, l); return a.post || (lot && lot.coStart); });
+    if (cmp.length) sheets.push({ name: X.sheetName('Comparison', used), freeze: 1, pre: head('Comparison', 'Each asset at pre-con and at close-out. Damaged and Not found are in red.'),
+      cols: [{ h: 'Asset ID', w: 20 }, { h: 'Type', w: 20 }, { h: 'Name', w: 24 }, { h: 'Lot on plan', w: 16 }, { h: 'Pre-con condition', w: 14 }, { h: 'Existing damage', w: 32 }, { h: 'Pre-con date', w: 17 }, { h: 'Pre-con photos', w: 9 },
+        { h: 'Close-out condition', w: 14 }, { h: 'Change', w: 12 }, { h: 'What changed', w: 40 }, { h: 'Close-out date', w: 17 }, { h: 'By', w: 16 }, { h: 'Close-out photos', w: 9 }, { h: 'Close-out', w: 14 }],
+      rows: cmp.map(function (a) {
+        var x = a.pre, y = a.post;
+        return [t(code(a, l), ST.bold), t(typeOf(a.ty).n), t(a.name), t(a.lot), a.late ? t('Not recorded pre-con') : cnd(x), t(x && x.a ? x.a.damage || '' : ''), dt(x && (x.t1 || x.t0)), n(x ? photoCount(x) : null),
+          cnd(y), t(chgOf(a)), t(y ? [y.c.change, y.a.note].filter(Boolean).join('\n') : ''), dt(y && (y.t1 || y.t0)), t(y ? y.by : ''), n(y ? photoCount(y) : null), t(!y ? 'To close out' : y.st === 'done' ? 'Complete' : 'Draft')];
+      }), cf: [{ col: 0, rules: [{ f: 'OR($J{r}="Damaged",$J{r}="Not found")', dx: DX.red }] }, condCf(4), condCf(8), chgCf(9), { col: 10, rules: [{ f: 'OR($J{r}="Damaged",$J{r}="Not found")', dx: DX.red }] },
+        { col: 14, rules: [{ f: '{c}="Complete"', dx: DX.green }, { f: '{c}="Draft"', dx: DX.amber }, { f: '{c}="To close out"', dx: DX.grey }] }] });
+    // a sheet per form: lots' forms, then assets' forms; pre-con, then close-out
     var byForm = {}, order = [];
-    lotList.map(function (x) { return { w: x, x: x.pre }; }).concat(list.map(function (a) { return { w: a, x: a.pre }; })).forEach(function (r) {
-      if (!r.x) return; if (!byForm[r.x.f]) { byForm[r.x.f] = []; order.push(r.x.f); } byForm[r.x.f].push(r);
+    ['pre', 'post'].forEach(function (sg) {
+      lotList.map(function (x) { return { w: x, x: x[sg], sg: sg }; }).concat(list.map(function (a) { return { w: a, x: a[sg], sg: sg }; })).forEach(function (r) {
+        if (!r.x) return; if (!byForm[r.x.f]) { byForm[r.x.f] = []; order.push(r.x.f); } byForm[r.x.f].push(r);
+      });
     });
+    var fails = [];
     order.forEach(function (fid) {
       var rs = byForm[fid], cur = formById(fid), qs = [], seen = {};
       var addQ = function (it) { if (it.t !== 'head' && it.t !== 'sig' && !seen[it.id]) { seen[it.id] = 1; qs.push(it); } };
       (cur ? cur.items : []).forEach(addQ); rs.forEach(function (r) { r.x.items.forEach(addQ); });
-      var isLot = rs[0].w.k === 'lot';
+      var isLot = rs[0].w.k === 'lot', sg = rs[0].sg;
       var base = isLot ? [{ h: 'Lot on plan', w: 16 }, { h: 'Landholder', w: 20 }] : [{ h: 'Asset ID', w: 20 }, { h: 'Name', w: 24 }, { h: 'Lot on plan', w: 16 }];
       base = base.concat([{ h: 'Status', w: 11 }, { h: 'Date', w: 17 }, { h: 'Inspector', w: 16 }]);
       var qcols = qs.map(function (it) { var h = it.q + (it.unit ? ' (' + it.unit + ')' : '') + (it.t === 'photo' ? ' (photos)' : ''); return { h: h, w: Math.min(34, Math.max(12, Math.round(h.length * 0.6) + 4)) }; });
-      var sh = { name: X.sheetName(rs[0].x.fn, used), freeze: isLot ? 1 : 2, headHt: 48, pre: head(rs[0].x.fn, 'One row per ' + (isLot ? 'lot' : 'asset') + ', one column per question. Photos: the number taken.'),
+      var sh = { name: X.sheetName(rs[0].x.fn, used), freeze: isLot ? 1 : 2, headHt: 48, pre: head(rs[0].x.fn, (sg === 'post' ? 'Close-out. ' : 'Pre-construction. ') + 'One row per ' + (isLot ? 'lot' : 'asset') + ', one column per question. Photos: the number taken.'),
         cols: base.concat(qcols, [{ h: 'Comments', w: 44 }, { h: 'Addenda', w: 50 }, { h: 'Photos', w: 8 }, { h: 'Latitude', w: 12 }, { h: 'Longitude', w: 12 }]),
         rows: rs.map(function (r) {
           var x = r.x, w = r.w, mine = {}; x.items.forEach(function (it) { mine[it.id] = it; });
           var cm = x.items.filter(function (it) { return x.c[it.id]; }).map(function (it) { return it.q + ': ' + x.c[it.id]; }).join('\n');
-          var lot = isLot ? w : lotOf(w, l);
           var lead = isLot ? [t(w.lp, ST.bold), t(w.lh)] : [t(code(w, l), ST.bold), t(w.name), t(w.lot)];
+          lib.tally(x).failed.forEach(function (it) { fails.push({ w: w, x: x, it: it, sg: sg }); });
           return lead.concat([t(x.st === 'done' ? 'Complete' : 'Draft'), dt(x.t1 || x.t0), t(x.by)], qs.map(function (it) {
             if (!mine[it.id] || !lib.answered(it, x)) return t('');
             var v = x.a[it.id];
             if (it.t === 'num') { var f = parseFloat(v); return isFinite(f) ? n(f) : t(String(v)); }
             if (it.t === 'photo') return n((x.p[it.id] || []).length);
             return t(lib.answerText(it, x));
-          }), [t(cm), t(addsFor(w).map(addLine).join('\n')), n(photoCount(x)), n(w.lat), n(w.lon)]);
+          }), [t(cm), t(addsFor(w, null, sg).map(addLine).join('\n')), n(photoCount(x)), n(w.lat), n(w.lon)]);
         }) };
       sh.cf = [{ col: base.length - 3, rules: [{ f: '{c}="Draft"', dx: DX.amber }, { f: '{c}="Complete"', dx: DX.green }] }];
+      qs.forEach(function (it, k) { if (it.id === 'change' || (it.t === 'choice' && (it.opts || []).some(function (o) { return /^!/.test(o); }))) {
+        var bad = (it.opts || []).filter(function (o) { return /^!/.test(o); }).map(function (o) { return '{c}="' + lib.optLabel(o).replace(/"/g, '""') + '"'; });
+        if (bad.length) sh.cf.push({ col: base.length + k, rules: [{ f: bad.length > 1 ? 'OR(' + bad.join(',') + ')' : bad[0], dx: DX.red }] });
+      } });
       sheets.push(sh);
     });
+    // assets first recorded at close-out
+    var late = list.filter(function (a) { return a.late; });
+    if (late.length) sheets.push({ name: X.sheetName('Not recorded pre-con', used), freeze: 1, pre: head('Not recorded pre-construction', 'Assets first recorded at close-out, with why they were not recorded at pre-con.'),
+      cols: [{ h: 'Asset ID', w: 20 }, { h: 'Type', w: 20 }, { h: 'Name', w: 24 }, { h: 'Lot on plan', w: 16 }, { h: 'Why not recorded at pre-con', w: 44 }, { h: 'Recorded', w: 17 }, { h: 'By', w: 16 }, { h: 'Condition now', w: 14 }, { h: 'Change', w: 12 }, { h: 'Comments', w: 40 }, { h: 'Photos', w: 8 }, { h: 'Latitude', w: 12 }, { h: 'Longitude', w: 12 }],
+      rows: late.map(function (a) { var y = a.post; return [t(code(a, l), ST.bold), t(typeOf(a.ty).n), t(a.name), t(a.lot), t(a.late.why), dt(a.late.t), t(a.late.by), cnd(y), t(chgOf(a)), t(y ? [y.c.change, y.a.note].filter(Boolean).join('\n') : ''), n(photoCount(y)), n(a.lat), n(a.lon)]; }),
+      cf: [chgCf(8)] });
+    // every failed item, pre-con and close-out
+    if (fails.length) sheets.push({ name: X.sheetName('Failed items', used), freeze: 1, pre: head('Failed items', 'Every answer that fails its question’s rule, at pre-con and at close-out.'),
+      cols: [{ h: 'Record', w: 20 }, { h: 'Lot on plan', w: 16 }, { h: 'Stage', w: 11 }, { h: 'Form', w: 28 }, { h: 'Question', w: 32 }, { h: 'Answer', w: 18 }, { h: 'Comment', w: 44 }, { h: 'Photos', w: 8 }, { h: 'Date', w: 17 }, { h: 'By', w: 16 }],
+      rows: fails.map(function (r) { var isLot = r.w.k === 'lot', x = r.x; return [t(isLot ? r.w.lp : code(r.w, l), ST.bold), t(isLot ? r.w.lp : r.w.lot), t(STAGE_N[r.sg]), t(x.fn), t(r.it.q), t(lib.answerText(r.it, x)), t(x.c[r.it.id] || ''), n((x.p[r.it.id] || []).length), dt(x.t1 || x.t0), t(x.by)]; }),
+      cf: [{ col: 5, rules: [{ f: 'LEN({c})>0', dx: DX.red }] }] });
     // every addendum
     var adds = [];
     lotList.concat(list).forEach(function (w) { addsFor(w).forEach(function (e) { adds.push({ w: w, e: e }); }); });
     if (adds.length) sheets.push({ name: X.sheetName('Addenda', used), freeze: 1, pre: head('Addenda', 'Corrections made after a lot was locked. The record keeps what was captured; each addendum is beside it.'),
-      cols: [{ h: 'Record', w: 20 }, { h: 'Lot on plan', w: 16 }, { h: 'Date', w: 17 }, { h: 'By', w: 16 }, { h: 'Corrects', w: 28 }, { h: 'Recorded', w: 28 }, { h: 'Correction', w: 28 }, { h: 'Why', w: 44 }, { h: 'Photos', w: 8 }],
-      rows: adds.map(function (r) { var e = r.e, isLot = r.w.k === 'lot'; return [t(isLot ? r.w.lp : code(r.w, l), ST.bold), t(isLot ? r.w.lp : r.w.lot), dt(e.t), t(e.by), t(e.qn), t(e.was), t(e.now), t(e.why), n((e.ph || []).length)]; }) });
+      cols: [{ h: 'Record', w: 20 }, { h: 'Lot on plan', w: 16 }, { h: 'Stage', w: 11 }, { h: 'Date', w: 17 }, { h: 'By', w: 16 }, { h: 'Corrects', w: 28 }, { h: 'Recorded', w: 28 }, { h: 'Correction', w: 28 }, { h: 'Why', w: 44 }, { h: 'Photos', w: 8 }],
+      rows: adds.map(function (r) { var e = r.e, isLot = r.w.k === 'lot'; return [t(isLot ? r.w.lp : code(r.w, l), ST.bold), t(isLot ? r.w.lp : r.w.lot), t(STAGE_N[e.stage || 'pre']), dt(e.t), t(e.by), t(e.qn), t(e.was), t(e.now), t(e.why), n((e.ph || []).length)]; }) });
     return X.book(sheets).then(function (b) { GC.saveBlob(b, (title + ' ' + new Date(made).toISOString().slice(0, 10)).replace(/[\\/:*?"<>|]+/g, ' ') + '.xlsx'); });
   }
 
@@ -795,14 +1011,14 @@
       badge._gcWp = lot; v.group.addLayer(badge);
     });
     as.forEach(function (a) {
-      var s = aStage(a, lotOf(a, l)), t = typeOf(a.ty), col = s === 'void' ? '#9aa0a6' : s === 'todo' ? '#ffffff' : s === 'lock' ? '#1e63d6' : s === 'cap' ? '#2e9e44' : '#f29900';
+      var s = aStage(a, lotOf(a, l)), t = typeOf(a.ty), col = { void: '#9aa0a6', todo: '#ffffff', lock: '#1e63d6', cap: '#2e9e44', ptodo: '#1e63d6', pdraft: '#8e24aa', closed: '#2e9e44', postl: '#2e9e44' }[s] || '#f29900', bad = isBad(a) && !a.void;
       if (a.geom) {
         var flip = function (q2) { return [q2[1], q2[0]]; };
         var shp = a.geom.type === 'Polygon' ? L.polygon(a.geom.coordinates[0].map(flip), { pane: v.pn, renderer: v.renderer, gcl: l.id, color: '#6d4c41', weight: 3, fillColor: '#6d4c41', fillOpacity: 0.15, interactive: false })
           : L.polyline(a.geom.coordinates.map(flip), { pane: v.pn, renderer: v.renderer, gcl: l.id, color: '#6d4c41', weight: 4, interactive: false });
         shp._gcWp = a; v.group.addLayer(shp);
       }
-      var ic = L.divIcon({ className: 'dl-pin', iconSize: [24, 24], iconAnchor: [12, 12], html: '<span style="--c:' + col + '"' + (s === 'todo' ? ' class="todo"' : '') + '>' + esc(t.s) + '</span>' });
+      var ic = L.divIcon({ className: 'dl-pin', iconSize: [24, 24], iconAnchor: [12, 12], html: '<span style="--c:' + col + '"' + (s === 'todo' || bad ? ' class="' + (s === 'todo' ? 'todo' : 'bad') + '"' : '') + '>' + esc(t.s) + '</span>' });
       var m = L.marker([a.lat, a.lon], { pane: v.pn, icon: ic, interactive: false, keyboard: false, gcV: true, gcDot: col, gcR: v.renderer, gcl: l.id });
       m._gcWp = a; v.group.addLayer(m);
       if (map.getZoom() >= 17) v.labels.push({ ll: L.latLng(a.lat, a.lon), text: code(a, l).replace(/^.*-A/, 'A') + (a.name ? ' ' + a.name : ''), kind: 'right', box: true, dx: 14, dy: 0 });
@@ -822,7 +1038,9 @@
       if (a.void) return;
       x.save();
       if (a.geom) { x.beginPath(); if (a.geom.type === 'Polygon') { path(a.geom.coordinates[0]); x.closePath(); x.globalAlpha = 0.18; x.fillStyle = '#6d4c41'; x.fill(); x.globalAlpha = 1; } else path(a.geom.coordinates); x.lineWidth = 3.5 * k; x.strokeStyle = '#6d4c41'; x.stroke(); }
-      var p = px(a.lat, a.lon), r = 8 * k; x.fillStyle = '#6d4c41'; x.strokeStyle = '#fff'; x.lineWidth = 2 * k; x.beginPath(); x.rect(p[0] - r, p[1] - r, 2 * r, 2 * r); x.fill(); x.stroke();
+      var p = px(a.lat, a.lon), r = 8 * k;
+      if (isBad(a)) { x.beginPath(); x.arc(p[0], p[1], r * 1.75, 0, Math.PI * 2); x.lineWidth = 3 * k; x.strokeStyle = '#d93025'; x.stroke(); }
+      x.fillStyle = '#6d4c41'; x.strokeStyle = '#fff'; x.lineWidth = 2 * k; x.beginPath(); x.rect(p[0] - r, p[1] - r, 2 * r, 2 * r); x.fill(); x.stroke();
       x.fillStyle = '#fff'; x.font = '700 ' + Math.round(9 * k) + 'px Helvetica, Arial, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(typeOf(a.ty).s, p[0], p[1] + 0.5 * k);
       x.restore();
     });
@@ -838,7 +1056,8 @@
     }
     var e = document.createElement('div'), lot = lotOf(w, l), st2 = aStage(w, lot);
     e.innerHTML = '<p>' + aChip(st2) + '</p><table class="gb-data"><tr><td>Type</td><td>' + esc(typeOf(w.ty).n) + '</td></tr>' + (w.name ? '<tr><td>Name</td><td>' + esc(w.name) + '</td></tr>' : '') + '<tr><td>Lot</td><td>' + esc(w.lot) + (lot && lot.lh ? ' · ' + esc(lot.lh) : '') + '</td></tr>' +
-      (condOf(w.pre) ? '<tr><td>Condition</td><td>' + esc(CONDS[condOf(w.pre) - 1]) + '</td></tr>' : '') + '</table><div class="row-btns"><button class="btn primary">Open the asset</button></div>';
+      (condOf(w.pre) ? '<tr><td>' + (w.post ? 'Pre-con condition' : 'Condition') + '</td><td>' + esc(CONDS[condOf(w.pre) - 1]) + '</td></tr>' : '') +
+      (chgOf(w) ? '<tr><td>Close-out</td><td' + (isBad(w) ? ' class="bad"' : '') + '>' + esc(chgOf(w)) + (condOf(w.post) ? ' · ' + esc(CONDS[condOf(w.post) - 1]) : '') + '</td></tr>' : '') + (w.late ? '<tr><td>Pre-con</td><td>Not recorded pre-construction</td></tr>' : '') + '</table><div class="row-btns"><button class="btn primary">Open the asset</button></div>';
     e.querySelector('button').onclick = function () { GC.closeInspector(); assetScreen(w, lot ? function () { lotScreen(lot); } : null); };
     GC.card.open({ ll: L.latLng(w.lat, w.lon), title: code(w, l), sub: 'Dilapidation · ' + typeOf(w.ty).n, body: e, target: w.geom || { type: 'Point', coordinates: [w.lon, w.lat] }, at: [w.lon, w.lat] });
   }
@@ -847,7 +1066,7 @@
   // ---------- wiring ----------
   var btn = $('btn-dilap'); if (btn) btn.onclick = function () { if (GC.ui) GC.ui.close(); open(); };
   apply();
-  GC.dilap = { lib: { TYPES: TYPES, LOT_ST: LOT_ST, A_ST: A_ST, CONDS: CONDS, typeOf: typeOf, code: code, condOf: condOf, photoCount: photoCount, lotStage: lotStage, aStage: aStage, lots: lots, assets: assets, assetsOf: assetsOf, lotOf: lotOf, rings: rings, sealCheck: sealCheck, addsFor: addsFor, addLine: addLine, me: me, forms: forms },
+  GC.dilap = { lib: { TYPES: TYPES, LOT_ST: LOT_ST, A_ST: A_ST, CONDS: CONDS, typeOf: typeOf, code: code, condOf: condOf, photoCount: photoCount, lotStage: lotStage, aStage: aStage, lots: lots, assets: assets, assetsOf: assetsOf, lotOf: lotOf, rings: rings, sealCheck: sealCheck, addsFor: addsFor, addLine: addLine, me: me, forms: forms, chgOf: chgOf, isBad: isBad, CHANGES: CHANGES, STAGE_N: STAGE_N },
     paint: paint, on: on, apply: apply, open: open, layer: layer, render: render, inspect: inspect, describe: describe, addParcel: addParcel, lotScreen: lotScreen, assetScreen: assetScreen,
-    _test: { addLots: addLots, crossed: crossed, starters: starters, addStarters: addStarters, newAsset: newAsset, markDone: markDone, code: code, condOf: condOf, lotStage: lotStage, aStage: aStage, lots: lots, assets: assets, inside: inside, xlsx: xlsx, rowsOf: rowsOf, fillPre: fillPre, addendum: addendum, seal: seal, sealCheck: sealCheck } };
+    _test: { fillPost: fillPost, markPostDone: markPostDone, startCloseout: startCloseout, postStarters: postStarters, chgOf: chgOf, isBad: isBad, addLots: addLots, crossed: crossed, starters: starters, addStarters: addStarters, newAsset: newAsset, markDone: markDone, code: code, condOf: condOf, lotStage: lotStage, aStage: aStage, lots: lots, assets: assets, inside: inside, xlsx: xlsx, rowsOf: rowsOf, fillPre: fillPre, addendum: addendum, seal: seal, sealCheck: sealCheck } };
 })(window);

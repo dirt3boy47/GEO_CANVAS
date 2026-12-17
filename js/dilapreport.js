@@ -4,7 +4,11 @@
    every asset on its own page: its details and location map, each question with its answer, any addenda beside it, and
    its photos, each captioned with when and where it was taken, which way the camera faced, who took it and its SHA-256
    fingerprint, so anyone can re-check a photo against the report. Drawn with GC.pdf (js/report.js) and the inspection
-   report's helpers (js/inspreport.js). */
+   report's helpers (js/inspreport.js).
+   The close-out comparison report (compare) has the same build: a cover with the close-out status and seal, the counts of
+   each change, the lot map (damaged and not found in red) and the comparison table; then the lot, then every asset with
+   its answers at pre-con and at close-out side by side, each pre-con photo beside the close-out photo of the same view,
+   and the close-out addenda. */
 (function (global) {
   'use strict';
   var GC = global.GC, Geo = global.Geo;
@@ -34,21 +38,27 @@
 
   // ---------- the report ----------
   /** Makes and saves the pre-construction report of the lot lp. Resolves when saved. */
-  function pdf(lp) {
+  function pdf(lp) { return make(lp, false); }
+  /** Makes and saves the close-out comparison report of the lot lp. Resolves when saved. */
+  function compare(lp) { return make(lp, true); }
+  function make(lp, cmp) {
     var D = GC.dilap.lib, l = GC.dilap.layer(false), lot = l && D.lots(l).filter(function (x) { return x.lp === lp; })[0];
     var P = GC.pdf, K = GC.inspReport && GC.inspReport._;
     if (!lot || !P || !K) { GC.toast('Nothing to report for that lot yet.', 'warn'); return Promise.resolve(); }
+    if (cmp && !lot.coStart) { GC.toast('The close-out of ' + lp + ' has not started yet.', 'warn'); return Promise.resolve(); }
     var C = K.C, rr = K.rr, fit = K.fit, pill = K.pill, stamp = K.stamp, ilib = GC.insp.lib;
     var all = D.assetsOf(lot, l).sort(function (a, b) { return (a.no || 0) - (b.no || 0) || a.time - b.time; });
-    var as = all.filter(function (a) { return !a.void; }), voids = all.filter(function (a) { return a.void; });
-    var who = D.me(), made = Date.now(), done = !!lot.preDone;
+    // the pre-con report leaves out assets first recorded at close-out: they were not there to record
+    var as = all.filter(function (a) { return !a.void && (cmp || !a.late); }), voids = all.filter(function (a) { return a.void; });
+    var who = D.me(), made = Date.now(), sg = cmp ? 'post' : 'pre', dn = lot[sg + 'Done'], done = !!dn;
+    var chg = D.chgOf, bad = D.isBad, RED = '#d93025';
     var A = { pics: {}, spot: {}, map: null, logo: null, seal: null };
     GC.busy('Making the report…');
     var jobs = [function () { return P.logo ? P.logo().then(function (lg) { A.logo = lg; }, noop) : null; },
-      function () { return D.sealCheck(lot, l).then(function (r) { A.seal = r; }, noop); },
-      function () { return lotMap(lot, as.map(function (a, i) { return { lat: a.lat, lon: a.lon, n: i + 1, c: '#6d4c41' }; })).then(function (m) { A.map = m; }); }];
+      function () { return D.sealCheck(lot, l, sg).then(function (r) { A.seal = r; }, noop); },
+      function () { return lotMap(lot, as.map(function (a, i) { return { lat: a.lat, lon: a.lon, n: i + 1, c: !cmp ? '#6d4c41' : bad(a) ? RED : a.post && a.post.st === 'done' ? '#2e9e44' : '#8e24aa' }; })).then(function (m) { A.map = m; }); }];
     var photos = function (refs) { refs.forEach(function (r) { if (r && r.id && !(r.id in A.pics)) { A.pics[r.id] = null; jobs.push(function () { return K.photoJpeg(r, 1000).then(function (j) { A.pics[r.id] = j; }); }); } }); };
-    [lot].concat(as).forEach(function (w) { photos(refsOf(w.pre)); (w.adds || []).forEach(function (e) { photos(e.ph || []); }); });
+    [lot].concat(as).forEach(function (w) { photos(refsOf(w.pre)); if (cmp) photos(refsOf(w.post)); D.addsFor(w, null, sg).forEach(function (e) { photos(e.ph || []); }); });
     as.forEach(function (a) { jobs.push(function () { return spotMap(a).then(function (m) { A.spot[a.time] = m; }); }); });
     return jobs.reduce(function (ch, f) { return ch.then(f).catch(noop); }, Promise.resolve()).then(function () {
       var doc = new P.Doc(), W = doc.W0, H = doc.H0, M = 36, cw = W - 2 * M, BOT = H - 46, y = 0, pages = [], label = '';
@@ -83,19 +93,21 @@
         return y - y0;
       };
       var ll = function (w) { var z = Geo.utmZone(w.lon), m = Geo.fromWGS84(7800 + z, [w.lon, w.lat]); return [w.lat.toFixed(6) + ', ' + w.lon.toFixed(6), 'MGA2020 zone ' + z + ' · E ' + m[0].toFixed(1) + '  N ' + m[1].toFixed(1)]; };
+      /** A photo's evidence: when, where, which way, how, who, its fingerprint. */
+      var capsOf = function (r, first) {
+        var c = [first + (r.t ? ' · ' + stamp(r.t) : '')];
+        if (r.at) c.push(r.at.lat.toFixed(6) + ', ' + r.at.lon.toFixed(6) + (r.at.acc != null ? ' ±' + Math.round(r.at.acc) + ' m' : '') + (r.brg != null ? ' · facing ' + Math.round(r.brg) + '°' : ''));
+        else if (r.brg != null) c.push('Facing ' + Math.round(r.brg) + '°');
+        c.push((r.src === 'lib' ? 'Imported from the library' : r.src === 'cam' ? 'Camera' : 'Added') + (r.by ? ' · ' + r.by : ''));
+        if (r.sha) { c.push('SHA-256 ' + r.sha.slice(0, 32)); c.push(r.sha.slice(32)); } else c.push('No fingerprint');
+        return c;
+      };
       // photos: three to a row, each captioned with its evidence
       var photoRows = function (refs, x0, gw) {
         refs = refs.filter(function (r) { return A.pics[r.id]; }); if (!refs.length) return;
         var pw = (gw - 2 * 10) / 3;
         for (var i = 0; i < refs.length; i += 3) {
-          var row = refs.slice(i, i + 3), caps = row.map(function (r) {
-            var c = ['Photo ' + (i + row.indexOf(r) + 1) + (r.t ? ' · ' + stamp(r.t) : '')];
-            if (r.at) c.push(r.at.lat.toFixed(6) + ', ' + r.at.lon.toFixed(6) + (r.at.acc != null ? ' ±' + Math.round(r.at.acc) + ' m' : '') + (r.brg != null ? ' · facing ' + Math.round(r.brg) + '°' : ''));
-            else if (r.brg != null) c.push('Facing ' + Math.round(r.brg) + '°');
-            c.push((r.src === 'lib' ? 'Imported from the library' : r.src === 'cam' ? 'Camera' : 'Added') + (r.by ? ' · ' + r.by : ''));
-            if (r.sha) { c.push('SHA-256 ' + r.sha.slice(0, 32)); c.push(r.sha.slice(32)); } else c.push('No fingerprint');
-            return c;
-          });
+          var row = refs.slice(i, i + 3), caps = row.map(function (r) { return capsOf(r, 'Photo ' + (i + row.indexOf(r) + 1)); });
           var ph = Math.max.apply(null, row.map(function (r) { var im = A.pics[r.id]; return Math.min(pw * im.h / im.w, 150); })), capH = Math.max.apply(null, caps.map(function (c) { return c.length; })) * 8.2;
           need(ph + capH + 16);
           row.forEach(function (r, j) {
@@ -107,7 +119,7 @@
         }
       };
       var addBox = function (e, x0, wd) {
-        var lines = wrap('ADDENDUM · ' + stamp(e.t) + ' · ' + e.by, 7.5, true, wd - 20).concat(wrap(e.qn + (e.was ? ': recorded ' + e.was : '') + ' » ' + (e.now || ((e.ph || []).length + ' photo' + ((e.ph || []).length === 1 ? '' : 's'))), 9, true, wd - 20)).concat(wrap('Why: ' + e.why, 8.5, false, wd - 20));
+        var lines = wrap((e.stage === 'post' ? 'CLOSE-OUT ADDENDUM · ' : 'ADDENDUM · ') + stamp(e.t) + ' · ' + e.by, 7.5, true, wd - 20).concat(wrap(e.qn + (e.was ? ': recorded ' + e.was : '') + ' » ' + (e.now || ((e.ph || []).length + ' photo' + ((e.ph || []).length === 1 ? '' : 's'))), 9, true, wd - 20)).concat(wrap('Why: ' + e.why, 8.5, false, wd - 20));
         var h = lines.length * 11 + 12; need(h + 4);
         rr(doc, x0, y, wd, h, 5, C.amberBg); doc.rect(x0, y, 3, h, C.amber);
         lines.forEach(function (t, n) { doc.text(x0 + 10, y + 13 + n * 11, t, n === 0 ? 7.5 : 9, n < 2, n === 0 ? C.amber : C.ink); });
@@ -137,12 +149,139 @@
           cm.forEach(function (t, n) { doc.text(c2, yy + 8 + n * 11, t, 8.5, false, C.muted); });
           y += h; doc.line(M, y, M + cw, y, C.line, 0.5);
           if ((x.p[it.id] || []).length) { y += 4; photoRows(x.p[it.id], c2, cw - 16); }
-          D.addsFor(w, it.id).forEach(function (e) { y += 2; addBox(e, c2, cw - 16); });
+          D.addsFor(w, it.id, 'pre').forEach(function (e) { y += 2; addBox(e, c2, cw - 16); });
         });
-        var other = (w.adds || []).filter(function (e) { return !x.items.some(function (it) { return it.id === e.q; }); });
+        var other = D.addsFor(w, null, 'pre').filter(function (e) { return !x.items.some(function (it) { return it.id === e.q; }); });
         if (other.length) { heading('Other addenda'); other.forEach(function (e) { addBox(e, M, cw); }); }
       };
 
+      // ---- the close-out comparison
+      /** An answer as text (photos: how many), '' when not answered. */
+      var txt = function (it, x) { if (!x || !it) return ''; if (it.t === 'photo') { var n = (x.p[it.id] || []).length; return n ? n + ' photo' + (n === 1 ? '' : 's') : ''; } return ilib.answered(it, x) ? ilib.answerText(it, x) : ''; };
+      /** Each question with its answer at pre-con and at close-out: the close-out form's questions first, then the pre-con's others. */
+      var answers = function (w) {
+        var x = w.pre, z = w.post, ids = [], by = {};
+        var add = function (f, k) { if (f) f.items.forEach(function (it) { if (it.t === 'head' || it.t === 'sig' || it.t === 'map' || it.t === 'photo') return; if (!by[it.id]) { by[it.id] = {}; ids.push(it.id); } by[it.id][k] = it; }); };
+        add(z, 'b'); add(x, 'a');
+        if (!ids.length) { doc.text(M, y + 10, 'No form filled in.', 9.5, false, C.faint); y += 20; return; }
+        var c2 = M + 8, qw = cw * 0.32, aw = (cw - qw - 16 - 24) / 2, c3 = c2 + qw + 12, c4 = c3 + aw + 12, zebra = 0;
+        var th = function () { rr(doc, M, y, cw, 20, 4, C.band); doc.text(c2, y + 13.5, 'QUESTION', 7.2, true, '#ffffff'); doc.text(c3, y + 13.5, 'PRE-CON', 7.2, true, '#ffffff'); doc.text(c4, y + 13.5, 'CLOSE-OUT', 7.2, true, '#ffffff'); y += 22; };
+        need(44); th();
+        ids.forEach(function (id) {
+          var a = by[id].a, b = by[id].b, q = (b || a).q;
+          var pa = a ? txt(a, x) || 'Not answered' : x ? '—' : w.late ? 'Not recorded pre-con' : '—';
+          if (a && x.c[id]) pa += ' — ' + x.c[id];
+          var fix = D.addsFor(w, id, 'pre'); if (fix.length) pa += ' (addendum ' + stamp(fix[fix.length - 1].t) + ': ' + fix[fix.length - 1].now + ')';
+          var pb = b ? txt(b, z) || 'Not answered' : z ? '—' : 'Not closed out yet';
+          if (b && z.c[id]) pb += ' — ' + z.c[id];
+          var fb = b && ilib.failed(b, z.a[id], z), fa = a && ilib.failed(a, x.a[id], x);
+          var ql = wrap(q, 9.2, false, qw), al = wrap(pa, 9.2, fa, aw), bl = wrap(pb, 9.2, fb, aw), h = Math.max(ql.length, al.length, bl.length) * 11.5 + 10;
+          if (need(h)) th();
+          if (zebra++ % 2) doc.rect(M, y, cw, h, C.zebra);
+          ql.forEach(function (t, n) { doc.text(c2, y + 13 + n * 11.5, t, 9.2, false, C.ink); });
+          al.forEach(function (t, n) { doc.text(c3, y + 13 + n * 11.5, t, 9.2, fa, fa ? C.red : a ? C.ink : C.faint); });
+          bl.forEach(function (t, n) { doc.text(c4, y + 13 + n * 11.5, t, 9.2, fb, fb ? C.red : b ? C.ink : C.faint); });
+          y += h; doc.line(M, y, M + cw, y, C.line, 0.5);
+        });
+        y += 6;
+      };
+      /** Each view's pre-con photo beside its close-out photo (same question id), with their evidence. */
+      var pairs = function (w, title) {
+        var x = w.pre, z = w.post, ids = [], name = {}, headed = false;
+        [z, x].forEach(function (f) { if (f) f.items.forEach(function (it) { if (ids.indexOf(it.id) < 0 && ((x && (x.p[it.id] || []).length) || (z && (z.p[it.id] || []).length))) { ids.push(it.id); name[it.id] = it.q; } }); });
+        if (!ids.length) { heading(title); doc.text(M, y + 10, 'No photos.', 9.5, false, C.faint); y += 20; return; }
+        var gw = (cw - 14) / 2;
+        ids.forEach(function (id) {
+          var pa = ((x && x.p[id]) || []).filter(function (r) { return A.pics[r.id]; }), pb = ((z && z.p[id]) || []).filter(function (r) { return A.pics[r.id]; });
+          if (!pa.length && !pb.length) return; // not on this device yet
+          var rowOf = function (i) {
+            var row = [pa[i], pb[i]], caps = row.map(function (r, j) { return r ? capsOf(r, (j ? 'Close-out' : 'Pre-con') + ' ' + (i + 1)) : []; });
+            var hs = row.map(function (r) { if (!r) return 40; var im = A.pics[r.id]; return Math.min(gw * im.h / im.w, 230); });
+            return { row: row, caps: caps, hs: hs, ph: Math.max(hs[0], hs[1]), capH: Math.max(caps[0].length, caps[1].length) * 8.2 };
+          };
+          var first = rowOf(0);
+          need((headed ? 0 : 40) + 30 + first.ph + first.capH + 16); // the heading and the view's name stay with its first pair of photos
+          if (!headed) { heading(title); headed = true; }
+          y += 2; doc.text(M, y + 10, fit(name[id], 10, true, cw), 10, true, C.ink);
+          doc.text(M, y + 23, 'PRE-CON', 7, true, C.faint); doc.text(M + gw + 14, y + 23, 'CLOSE-OUT', 7, true, C.faint); y += 28;
+          for (var i = 0; i < Math.max(pa.length, pb.length); i++) {
+            var rw = i ? rowOf(i) : first, row = rw.row, caps = rw.caps, hs = rw.hs, ph = rw.ph, capH = rw.capH;
+            need(ph + capH + 16);
+            row.forEach(function (r, j) {
+              var px = M + j * (gw + 14);
+              if (!r) { rr(doc, px, y + 4, gw, 40, 5, C.zebra, C.line, 0.6); doc.text(px + 12, y + 28, j ? 'No close-out photo of this view' : 'No pre-con photo of this view', 8.5, false, C.faint); return; }
+              var im = A.pics[r.id], h2 = hs[j], w2 = h2 * im.w / im.h;
+              doc.image(nm(im), px, y + 4, w2, h2); doc.rect(px, y + 4, w2, h2, null, C.line, 0.6);
+              caps[j].forEach(function (t, n) { doc.text(px, y + 4 + ph + 9 + n * 8.2, fit(t, 6.3, n === 0, gw), 6.3, n === 0, n >= caps[j].length - 2 && r.sha ? C.faint : C.muted); });
+            });
+            y += ph + capH + 14;
+          }
+        });
+      };
+      var chgKind = function (a) { var c = chg(a); return !c ? 'plain' : bad(a) ? 'fail' : c === 'No change' ? 'pass' : 'plain'; };
+      var postAdds = function (w) { var ad = D.addsFor(w, null, 'post'); if (ad.length) { heading('Close-out addenda'); ad.forEach(function (e) { addBox(e, M, cw); }); } };
+      if (cmp) {
+        label = lot.lp + ' · close-out comparison';
+        page();
+        band('CLOSE-OUT COMPARISON REPORT', 'Lot ' + lot.lp, (GC.project && GC.project.name ? GC.project.name : '') + (lot.name && lot.name !== 'Lot on ' + lot.lp ? '  ·  ' + lot.name : ''));
+        var ccol = done ? '#2e9e44' : C.amber, cbg = done ? '#e7f5ea' : C.amberBg;
+        var cs1 = done ? 'CLOSE-OUT COMPLETE' : 'DRAFT: CLOSE-OUT NOT COMPLETE';
+        var cs2 = done ? 'Marked complete by ' + dn.by + ' · ' + stamp(dn.t) + (dn.lat != null ? ' · at ' + dn.lat.toFixed(6) + ', ' + dn.lon.toFixed(6) : '') : 'Close-out started ' + stamp(lot.coStart.t) + ' by ' + lot.coStart.by + '. Its contents may change.';
+        var csl = done && A.seal ? wrap(A.seal.text.replace(/^[✓⚠]\s*/, ''), 8.5, !A.seal.ok, cw - 40) : [];
+        var cbh = 50 + csl.length * 11;
+        rr(doc, M, y, cw, cbh, 8, cbg); rr(doc, M + 12, y + 12, 4, cbh - 24, 2, ccol);
+        doc.text(M + 28, y + 24, cs1, 15, true, ccol); doc.text(M + 28, y + 39, fit(cs2, 9, false, cw - 40), 9, false, C.ink);
+        csl.forEach(function (t, n) { doc.text(M + 28, y + 52 + n * 11, t, 8.5, !A.seal.ok, A.seal.ok ? C.green : C.red); });
+        y += cbh + 12;
+        grid([['Lot on plan', lot.lp], ['Tenure', lot.tenure], ['Landholder', lot.lh || 'Not entered'], ['Contact', lot.ct], ['Chainage', lot.ch],
+          ['Pre-con complete', lot.preDone ? stamp(lot.preDone.t) + ' by ' + lot.preDone.by : 'Not marked complete'], ['Close-out started', stamp(lot.coStart.t) + ' by ' + lot.coStart.by],
+          ['Reopened', (lot.reopened || []).map(function (r) { return stamp(r.t) + ' by ' + r.by + (r.stage === 'post' ? ' (close-out)' : '') + ': ' + r.why; }).join('; ')]], M, cw);
+        y += 4;
+        var cnt = function (v) { return as.filter(function (a) { return chg(a) === v; }).length; };
+        var ct = [[as.length, 'ASSETS'], [as.filter(function (a) { return a.post && a.post.st === 'done'; }).length, 'CLOSED OUT'], [cnt('No change'), 'NO CHANGE', C.green], [cnt('Damaged'), 'DAMAGED', RED], [cnt('Not found'), 'NOT FOUND', RED],
+          [cnt('Repaired') + cnt('Removed') + cnt('Replaced'), 'OTHER CHANGE'], [as.filter(function (a) { return a.late; }).length, 'NOT PRE-CON']];
+        var ctw = (cw - 6 * 8) / 7; ct.forEach(function (t, k) { tile(M + k * (ctw + 8), ctw, t[0], t[1], t[0] ? t[2] : null); }); y += 58;
+        if (A.map) { var cmh = cw * A.map.h / A.map.w; need(cmh + 20); doc.image(nm(A.map), M, y, cw, cmh); doc.rect(M, y, cw, cmh, null, C.line, 0.8); doc.text(M, y + cmh + 10, 'Assets by number: red damaged or not found, green closed out, purple still to close out.', 7, false, C.muted); y += cmh + 20; }
+        heading('Comparison');
+        var ccols = [['#', 24], ['ASSET ID', 92], ['TYPE', 92], ['PRE-CON', 82], ['CLOSE-OUT', 82], ['CHANGE', cw - 24 - 92 - 92 - 82 - 82]];
+        var cth = function () { rr(doc, M, y, cw, 20, 4, C.band); var cx = M; ccols.forEach(function (c) { doc.text(cx + 6, y + 13.5, c[0], 7.2, true, '#ffffff'); cx += c[1]; }); y += 22; };
+        if (!as.length) { doc.text(M, y + 10, 'No assets recorded on this lot.', 9.5, false, C.faint); y += 20; } else cth();
+        as.forEach(function (a, i) {
+          var c1 = D.condOf(a.pre), c2 = D.condOf(a.post), cells = [String(i + 1), D.code(a, l), D.typeOf(a.ty).n, a.late ? 'Not recorded' : c1 ? D.CONDS[c1 - 1] : 'Not captured', c2 ? D.CONDS[c2 - 1] : a.post ? '' : 'To close out', chg(a) + (a.post && a.post.st !== 'done' ? ' (draft)' : '')];
+          if (need(20)) cth();
+          if (bad(a)) doc.rect(M, y, cw, 18, '#fde8e6'); else if (i % 2) doc.rect(M, y, cw, 18, C.zebra);
+          var cx = M; cells.forEach(function (t, j) { doc.text(cx + 6, y + 12.5, fit(t, 8.5, j === 1 || (j === 5 && bad(a)), ccols[j][1] - 10), 8.5, j === 1 || (j === 5 && bad(a)), j === 5 && bad(a) ? C.red : C.ink); cx += ccols[j][1]; });
+          y += 18;
+        });
+        if (voids.length) { y += 6; need(14); doc.text(M, y + 8, 'Void (kept in the register, not reported below):', 8, true, C.muted); y += 12; voids.forEach(function (a) { wrap(D.code(a, l) + ' · ' + D.typeOf(a.ty).n + (a.name ? ' · ' + a.name : '') + ': ' + a.void.why + ' (' + a.void.by + ', ' + stamp(a.void.t) + ')', 8, false, cw).forEach(function (t) { need(11); doc.text(M, y + 8, t, 8, false, C.muted); y += 11; }); }); }
+        // the lot
+        label = lot.lp + ' · the lot';
+        page(); heading('The lot: ' + lot.lp);
+        doc.text(M, y + 4, fit(lot.post ? lot.post.fn + ' · ' + (lot.post.st === 'done' ? 'completed ' + stamp(lot.post.t1) + ' by ' + lot.post.by : 'draft, not completed') : 'The lot close-out form is not filled in yet.', 8.5, false, cw), 8.5, false, C.muted); y += 14;
+        answers(lot); pairs(lot, 'Photos: pre-con beside close-out'); postAdds(lot);
+        // each asset
+        as.forEach(function (a, i) {
+          var t = D.typeOf(a.ty), z = a.post, sb = A.seal && A.seal.bad && A.seal.bad[a.time], pv = chg(a) || (z ? 'Close-out draft' : 'Not closed out');
+          label = (i + 1) + '. ' + D.code(a, l) + ' · ' + t.n;
+          page();
+          doc.text(M, y + 10, fit((i + 1) + '.  ' + D.code(a, l), 17, true, cw), 17, true, C.ink);
+          doc.text(M, y + 27, fit(t.n + (a.name ? ' · ' + a.name : ''), 10.5, false, cw), 10.5, false, C.muted);
+          pill(doc, M + cw - pill(doc, 0, 0, pv, chgKind(a), 9, true), y + 2, pv, chgKind(a), 9);
+          y += 40;
+          var mp = A.spot[a.time], mw = 196, mh2 = mp ? mw * mp.h / mp.w : 0, y0 = y, pos = ll(a), c1 = D.condOf(a.pre), c2 = D.condOf(z);
+          grid([['Position', pos[0]], ['GPS accuracy', a.acc != null ? '±' + Math.round(a.acc) + ' m' : 'Not recorded'], ['Grid', pos[1]], ['Lot', a.lot + (lot.lh ? ' · ' + lot.lh : '')],
+            ['Pre-con', a.pre ? stamp(a.pre.t1 || a.pre.t0) + ' · ' + (a.pre.by || '') + (c1 ? ' · ' + D.CONDS[c1 - 1] : '') : a.late ? 'Not recorded pre-construction' : 'Not captured'],
+            ['Close-out', z ? stamp(z.t1 || z.t0) + ' · ' + (z.by || '') + (c2 ? ' · ' + D.CONDS[c2 - 1] : '') + (z.st === 'done' ? '' : ' (draft)') : 'Not closed out yet'],
+            ['What changed', z && z.c.change ? z.c.change : ''], ['Why not recorded at pre-con', a.late ? a.late.why : ''], ['Other observations', z && z.a.note ? z.a.note : ''],
+            ['Record', sb ? (sb === 'added' ? 'Added after the close-out was locked' : 'Changed after the close-out was locked') : done && A.seal && !A.seal.none ? 'Matches its fingerprint from when the close-out was locked' : ''],
+            ['Outside the lot', a.out ? 'Its position is outside the lot boundary' : ''], ['Notes', a.notes]], M, cw - (mp ? mw + 14 : 0));
+          if (mp) { doc.image(nm(mp), M + cw - mw, y0, mw, mh2); doc.rect(M + cw - mw, y0, mw, mh2, null, C.line, 0.8); doc.text(M + cw - mw, y0 + mh2 + 9, 'The red dot is the asset.', 6.8, false, C.muted); }
+          y = Math.max(y, y0 + mh2 + 16) + 4;
+          heading('Pre-con and close-out'); answers(a);
+          pairs(a, 'Photos: pre-con beside close-out');
+          postAdds(a);
+        });
+      } else {
       // ---- the cover
       label = lot.lp + ' · pre-construction dilapidation';
       page();
@@ -160,7 +299,7 @@
         ['Reopened', (lot.reopened || []).map(function (r) { return stamp(r.t) + ' by ' + r.by + ': ' + r.why; }).join('; ')]], M, cw);
       y += 4;
       var tc = [[as.length, 'ASSETS'], [as.filter(function (a) { return a.pre && a.pre.st === 'done'; }).length, 'CAPTURED'], [voids.length, 'VOID'],
-        [[lot].concat(as).reduce(function (n, w) { return n + D.photoCount(w.pre); }, 0), 'PHOTOS'], [[lot].concat(as).reduce(function (n, w) { return n + (w.adds || []).length; }, 0), 'ADDENDA']];
+        [[lot].concat(as).reduce(function (n, w) { return n + D.photoCount(w.pre); }, 0), 'PHOTOS'], [[lot].concat(as).reduce(function (n, w) { return n + D.addsFor(w, null, 'pre').length; }, 0), 'ADDENDA']];
       var tw = (cw - 4 * 8) / 5; tc.forEach(function (t, k) { tile(M + k * (tw + 8), tw, t[0], t[1]); }); y += 58;
       if (A.map) { var mh = cw * A.map.h / A.map.w; need(mh + 20); doc.image(nm(A.map), M, y, cw, mh); doc.rect(M, y, cw, mh, null, C.line, 0.8); doc.text(M, y + mh + 10, 'The lot, coloured by its status, and its assets by number (as listed below).', 7, false, C.muted); y += mh + 20; }
       // the asset list
@@ -169,7 +308,7 @@
       var th = function () { rr(doc, M, y, cw, 20, 4, C.band); var cx = M; cols.forEach(function (c) { doc.text(cx + 6, y + 13.5, c[0], 7.2, true, '#ffffff'); cx += c[1]; }); y += 22; };
       if (!as.length) { doc.text(M, y + 10, 'No assets recorded on this lot.', 9.5, false, C.faint); y += 20; } else th();
       as.forEach(function (a, i) {
-        var c = D.condOf(a.pre), cells = [String(i + 1), D.code(a, l), D.typeOf(a.ty).n, a.name || '', c ? D.CONDS[c - 1] : (a.pre ? '' : 'Not captured'), String(D.photoCount(a.pre)), String((a.adds || []).length || '')];
+        var c = D.condOf(a.pre), cells = [String(i + 1), D.code(a, l), D.typeOf(a.ty).n, a.name || '', c ? D.CONDS[c - 1] : (a.pre ? '' : 'Not captured'), String(D.photoCount(a.pre)), String(D.addsFor(a, null, 'pre').length || '')];
         if (need(20)) th();
         if (i % 2) doc.rect(M, y, cw, 18, C.zebra);
         var cx = M; cells.forEach(function (t, j) { doc.text(cx + 6, y + 12.5, fit(t, 8.5, j === 1, cols[j][1] - 10), 8.5, j === 1, j === 4 && c && c <= 2 ? C.red : C.ink); cx += cols[j][1]; });
@@ -200,6 +339,7 @@
         y = Math.max(y, y0 + mh2 + 16) + 4;
         heading('Pre-construction form'); form(a);
       });
+      }
 
       // footers
       pages.forEach(function (pg, k) {
@@ -209,9 +349,9 @@
         doc.text(W - M - rw, H - 20, right, 7.2, false, C.muted);
       });
       GC.busy(null);
-      GC.saveBlob(doc.blob('Pre-construction dilapidation · ' + lot.lp), ('Dilapidation ' + lot.lp + ' pre-construction ' + ilib.day(done ? lot.preDone.t : made) + (done ? '' : ' DRAFT')).replace(/[\\/:*?"<>|]+/g, ' ') + '.pdf');
+      GC.saveBlob(doc.blob((cmp ? 'Close-out comparison · ' : 'Pre-construction dilapidation · ') + lot.lp), ('Dilapidation ' + lot.lp + (cmp ? ' close-out comparison ' : ' pre-construction ') + ilib.day(done ? dn.t : made) + (done ? '' : ' DRAFT')).replace(/[\\/:*?"<>|]+/g, ' ') + '.pdf');
     }).catch(function (e) { GC.busy(null); GC.toast('Could not make the report: ' + e.message, 'err'); });
   }
 
-  GC.dilapReport = { pdf: pdf };
+  GC.dilapReport = { pdf: pdf, compare: compare };
 })(window);

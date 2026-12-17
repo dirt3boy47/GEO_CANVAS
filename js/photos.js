@@ -296,5 +296,70 @@
     return ids;
   }
 
-  GC.photos = { pick: pick, ingest: ingest, sha256: sha256, verify: verify, strip: strip, view: view, url: url, thumb: thumb, blob: blob, file: file, refsIn: refsIn, exif: exif, fileName: fileName, exportBlob: exportBlob };
+  /** Takes photos with the in-app camera, an earlier photo faded over the live view so the same shot can be lined up
+      (a dilapidation close-out: the pre-con photo of the same slot), with the compass bearing now against the earlier
+      photo's. opt: { ghosts: [photo refs], title }. Falls back to the device camera when the in-app one is not available.
+      Resolves the new photo refs (stamped like any camera photo: fingerprint, position, bearing, who). */
+  function matched(opt) {
+    opt = opt || {};
+    var md = navigator.mediaDevices;
+    if (!md || !md.getUserMedia) return pick({ camera: true });
+    if (GC.gps) { GC.gps.start(); if (GC.gps.compass) GC.gps.compass(); }
+    return md.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false }).then(function (stream) {
+      return new Promise(function (res) {
+        var ghosts = (opt.ghosts || []).filter(Boolean), gi = 0, took = [], timer = null, busy = false;
+        var ov = document.createElement('div'); ov.className = 'mcam';
+        ov.innerHTML = '<div class="mcam-view"><video playsinline muted autoplay></video><img class="mcam-ghost" alt="" hidden></div>' +
+          '<div class="mcam-top"><b>' + GC.esc(opt.title || 'Photo') + '</b><span class="mcam-brg"></span></div>' +
+          '<div class="mcam-bar">' + (ghosts.length ? '<label class="mcam-fade">Pre-con photo<input type="range" min="0" max="90" value="45"></label>' + (ghosts.length > 1 ? '<button class="btn" data-a="next"></button>' : '') : '') +
+          '<span class="spacer"></span><span class="mcam-n"></span><button class="mcam-shot" data-a="shot" aria-label="Take the photo"></button><button class="btn primary" data-a="done">Done</button></div>';
+        document.body.appendChild(ov);
+        var q = function (s2) { return ov.querySelector(s2); }, video = q('video'), ghost = q('.mcam-ghost');
+        video.srcObject = stream; var pl = video.play(); if (pl && pl.catch) pl.catch(function () {});
+        var showGhost = function () {
+          if (!ghosts.length) return;
+          var g = ghosts[gi]; url(g.id).then(function (u) { if (u) { ghost.src = u; ghost.hidden = false; } });
+          if (q('[data-a=next]')) q('[data-a=next]').textContent = 'Pre-con photo ' + (gi + 1) + ' of ' + ghosts.length + ' ›';
+        };
+        if (q('.mcam-fade input')) { var fade = function () { ghost.style.opacity = q('.mcam-fade input').value / 100; }; q('.mcam-fade input').oninput = fade; fade(); }
+        if (q('[data-a=next]')) q('[data-a=next]').onclick = function () { gi = (gi + 1) % ghosts.length; showGhost(); };
+        showGhost();
+        var brg = function () {
+          var h = GC.gps && GC.gps.heading ? GC.gps.heading() : null, g = ghosts[gi], el = q('.mcam-brg'), t = '';
+          if (h != null && isFinite(h)) t = 'Facing ' + Math.round(h) + '°';
+          if (g && g.brg != null) {
+            t += (t ? ' · ' : '') + 'pre-con ' + g.brg + '°';
+            if (h != null && isFinite(h)) { var d = Math.round(((h - g.brg) % 360 + 540) % 360 - 180); t += Math.abs(d) <= 8 ? ' ✓' : ' (turn ' + (d > 0 ? 'left ' : 'right ') + Math.abs(d) + '°)'; el.classList.toggle('ok', Math.abs(d) <= 8); }
+          }
+          el.textContent = t;
+        };
+        brg(); timer = setInterval(brg, 300);
+        var finish = function () { if (busy) { setTimeout(finish, 150); return; } /* the last photo is still being saved */ clearInterval(timer); stream.getTracks().forEach(function (t) { t.stop(); }); if (ov.parentNode) ov.parentNode.removeChild(ov); res(took); };
+        q('[data-a=done]').onclick = finish;
+        q('[data-a=shot]').onclick = function () {
+          if (busy || !video.videoWidth) return; busy = true;
+          var cv = document.createElement('canvas'); cv.width = video.videoWidth; cv.height = video.videoHeight; cv.getContext('2d').drawImage(video, 0, 0);
+          ov.classList.add('flash'); setTimeout(function () { ov.classList.remove('flash'); }, 180);
+          cv.toBlob(function (b) {
+            if (!b) { busy = false; return; }
+            var f = new File([b], 'IMG_' + Date.now() + '.jpg', { type: 'image/jpeg', lastModified: Date.now() });
+            ingest([f], { src: 'cam' }).then(function (refs) { took = took.concat(refs); q('.mcam-n').textContent = took.length + ' taken'; busy = false; }, function (e) { busy = false; GC.toast(e.message, 'err'); });
+          }, 'image/jpeg', 0.95);
+        };
+      });
+    }, function () {
+      // no camera access (refused, or in use): the device camera instead, opened from a tap (iOS opens it only from one)
+      return new Promise(function (res) {
+        var ov = document.createElement('div'); ov.className = 'mcam mcam-off';
+        ov.innerHTML = '<div class="mcam-msg"><p>The camera with the pre-con photo over the view is not available (camera access refused, or in use by another app).</p>' +
+          '<div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn primary" data-a="cam">Use the device camera</button></div></div>';
+        document.body.appendChild(ov);
+        var done = function (refs) { if (ov.parentNode) ov.parentNode.removeChild(ov); res(refs || []); };
+        ov.querySelector('[data-a=no]').onclick = function () { done([]); };
+        ov.querySelector('[data-a=cam]').onclick = function () { pick({ camera: true }).then(done, function () { done([]); }); };
+      });
+    });
+  }
+
+  GC.photos = { matched: matched, pick: pick, ingest: ingest, sha256: sha256, verify: verify, strip: strip, view: view, url: url, thumb: thumb, blob: blob, file: file, refsIn: refsIn, exif: exif, fileName: fileName, exportBlob: exportBlob };
 })(window);

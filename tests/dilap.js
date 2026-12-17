@@ -12,7 +12,8 @@ let fails = 0;
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
 const sq = (lon, lat, d) => ({ type: 'Polygon', coordinates: [[[lon, lat], [lon + d, lat], [lon + d, lat + d], [lon, lat + d], [lon, lat]]] });
 (async () => {
-  const b = await chromium.launch(), errs = [];
+  // a fake camera, allowed without asking: the close-out's matched camera (getUserMedia)
+  const b = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] }), errs = [];
   const team = await (await fetch(BASE + '/api/teams', { method: 'POST', headers: { 'X-GC-Key': '-', 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'T2W' }) })).json();
   async function device(name, role) {
     const ctx = await b.newContext({ viewport: { width: 1180, height: 820 } });
@@ -65,8 +66,11 @@ const sq = (lon, lat, d) => ({ type: 'Polygon', coordinates: [[[lon, lat], [lon 
   // ----- starter forms -----
   await A.click('#modal [data-tab=forms]'); await A.click('#modal [data-a=ex]');
   const nf = await A.evaluate(() => GC.dilap.layer(false).forms.length);
-  ok(nf === 12, 'Forms › Add starter forms: the lot and every asset type (' + nf + ')');
-  ok(await A.evaluate(() => GC.dilap.layer(false).forms.every(f => f.dl && f.dl.stage === 'pre') && GC.dilap.layer(false).forms.filter(f => f.dl.type !== 'lot').every(f => f.items.some(q => q.id === 'cond' && q.opts.length === 5))), 'each asset form asks the condition, 1 to 5');
+  ok(nf === 24, 'Forms › Add starter forms: the lot and every asset type, pre-construction and close-out (' + nf + ')');
+  ok(await A.evaluate(() => GC.dilap.layer(false).forms.filter(f => f.dl.stage === 'pre').length === 12 && GC.dilap.layer(false).forms.filter(f => f.dl.stage === 'pre' && f.dl.type !== 'lot').every(f => f.items.some(q => q.id === 'cond' && q.opts.length === 5))), 'each asset form asks the condition, 1 to 5');
+  ok(await A.evaluate(() => { const fs = GC.dilap.layer(false).forms, pre = fs.find(f => f.id === 'dl-pre-fence'), post = fs.find(f => f.id === 'dl-post-fence'), ch = post && post.items.find(q => q.id === 'change');
+    return post && post.dl.stage === 'post' && ch && ch.req && ch.phq === 'fail' && ch.opts.join() === 'No change,!Damaged,Repaired,Removed,Replaced,!Not found' && pre.items.filter(q => q.t === 'photo').every(q => post.items.some(y => y.id === q.id && y.t === 'photo')); }),
+    'each close-out form asks the change since pre-con (Damaged and Not found fail, with photos) and has the same photo views as its pre-con form');
 
   // ----- a lot: landholder, and an asset captured on site -----
   await A.click('#modal [data-tab=lots]'); await A.click('#modal .dl-lots [data-lp="1RP111"]');
@@ -251,6 +255,137 @@ const sq = (lon, lat, d) => ({ type: 'Polygon', coordinates: [[[lon, lat], [lon 
   await B.evaluate(() => { const l = GC.dilap.layer(false), w = l.waypoints.find(x => x.ty === 'water'); w.notes = 'Float valve stuck'; GC.camera.touch(w, ['notes']); GC.markDirty(l.id); });
   const upB2 = await B.evaluate(() => GC.cloud.uploaded(GC.project));
   ok(!upB2.all && /still to upload/.test(upB2.text), 'a change not yet sent: says so (' + upB2.text + ')');
+
+
+  // ===== phase 3: close-out =====
+  const mphoto = async (p, q, n) => { // the matched camera: the pre-con photo over the fake camera's view
+    await p.click('#modal .in-q[data-id="' + q + '"] [data-ph]');
+    await p.waitForSelector('.mcam video'); await p.waitForFunction(() => document.querySelector('.mcam video').videoWidth > 0, null, { timeout: 10000 });
+    const seen = await p.evaluate(() => ({ ghost: !document.querySelector('.mcam-ghost').hidden && /^blob:|^data:/.test(document.querySelector('.mcam-ghost').src), op: document.querySelector('.mcam-ghost').style.opacity, brg: document.querySelector('.mcam-brg').textContent, title: document.querySelector('.mcam-top b').textContent }));
+    for (let i = 0; i < (n || 1); i++) { await p.click('.mcam [data-a=shot]'); await p.waitForFunction(k => /(\d+) taken/.test(document.querySelector('.mcam-n').textContent) && +/(\d+) taken/.exec(document.querySelector('.mcam-n').textContent)[1] === k, i + 1, { timeout: 10000 }); }
+    await p.click('.mcam [data-a=done]');
+    await p.waitForSelector('#modal .in-q[data-id="' + q + '"] .in-ans img, #modal .in-q[data-id="' + q + '"] .in-ans [data-id]', { timeout: 10000 });
+    return seen;
+  };
+  const lotOpen = (p, lp) => p.evaluate(lp => { GC.closeModal(); GC.dilap.lotScreen(GC.dilap._test.lots().find(x => x.lp === lp)); }, lp);
+  for (const p of [A, B]) await p.evaluate(() => { GC.gps.heading = () => 92; GC.closeModal(); });
+  await both(A, B);
+  await lotOpen(A, '1RP111');
+  ok(await A.$('#modal [data-a=costart]') && !(await A.$('#modal [data-a=codone]')), 'a lot whose pre-con is complete: Start close-out');
+  await A.evaluate(() => { window.__at = [151.95118, -27.55918]; window.__went = null; GC.nav.go = t => { window.__went = t; }; }); // standing by the gate
+  await A.click('#modal [data-a=costart]'); await A.click('#modal [data-a=yes]'); await A.waitForSelector('#modal .dl-todo');
+  let L = (await items(A)).find(w => w.lp === '1RP111');
+  ok(L.coStart && L.coStart.by === 'PC' && /Close-out in progress/.test(await A.textContent('#modal .dl-head')), 'Start close-out: the lot is Close-out in progress');
+  const todo = await A.$$eval('#modal .dl-todo .in-row', r => r.map(x => x.querySelector('b').textContent + ' ' + x.querySelector('small').textContent));
+  ok(todo.length === 2 && /^1RP111-A02b? .*Gate/.test(todo[0]) && /^1RP111-A01 .*Fence/.test(todo[1]) && /m away/.test(todo[1]), 'its assets are a to-do list, nearest first, with the distance (' + todo.join(' | ') + ')');
+  await A.click('#modal .dl-todo [data-go="1"]');
+  ok(await A.evaluate(() => window.__went && /^1RP111-A01/.test(window.__went.name) && window.__went.geometry.coordinates[0] === 151.95055), 'Go starts directions to the asset');
+  await both(A, B);
+  // the fence on the PC: Damaged; the gate on the iPad at the same time: No change
+  await lotOpen(A, '1RP111'); await A.click('#modal .dl-todo [data-co="1"]'); await A.waitForSelector('#modal .in-fill');
+  ok(/1RP111-A01.*close-out/.test(await A.textContent('#modal .in-fill .sub')) && /At pre-con.*2 Poor.*Two posts leaning/.test(await A.textContent('#modal .in-q[data-id=change] .dl-was')), 'the close-out form shows the pre-con record beside the change question');
+  ok(/At pre-con.*1 photo/.test(await A.textContent('#modal .in-q[data-id=ph-end] .dl-was')) && await A.$('#modal .in-q[data-id=ph-end] .dl-wph img, #modal .in-q[data-id=ph-end] .dl-wph .ph-th'), 'each photo question shows the pre-con photo of that view');
+  const cam = await mphoto(A, 'ph-end');
+  ok(cam.ghost && cam.op === '0.45' && /Facing 92°/.test(cam.brg) && /1RP111-A01 · Each end/.test(cam.title), 'the matched camera: the pre-con photo faded over the view, with the bearing (' + JSON.stringify(cam) + ')');
+  await A.click('#modal .in-q[data-id=change] [data-v="Damaged"]');
+  await A.click('#modal [data-a=done]');
+  ok(/Add photos to: Change since pre-con/.test(await A.textContent('#if-err')), 'Damaged needs photos');
+  await photo(A, 'change');
+  await A.click('#modal [data-a=done]');
+  ok(/say what changed: Damaged needs a comment/.test(await A.textContent('#if-err')) && /rate its condition now/.test(await A.textContent('#if-err')), 'and a comment, and the condition now (' + await A.textContent('#if-err') + ')');
+  await A.fill('#modal .in-q[data-id=change] .in-cmt', 'Top wire cut by the excavator near the creek');
+  await A.click('#modal .in-q[data-id=cond] [data-v="2 Poor"]');
+  await B.evaluate(() => { window.__at = [151.9512, -27.5592]; });
+  await lotOpen(B, '1RP111');
+  await B.click('#modal .dl-todo [data-co="0"]'); await B.waitForSelector('#modal .in-fill');
+  await B.click('#modal .in-q[data-id=change] [data-v="No change"]'); await B.click('#modal .in-q[data-id=cond] [data-v="4 Good"]');
+  await B.click('#modal [data-a=done]');
+  ok(/retake the pre-con photo of Front/.test(await B.textContent('#if-err')), 'iPad: the gate needs its pre-con view retaken');
+  await mphoto(B, 'ph-front');
+  await B.click('#modal [data-a=done]'); await B.waitForSelector('#modal .dl .dl-alist');
+  await A.click('#modal [data-a=done]'); await A.waitForSelector('#modal .dl .dl-todo');
+  await both(A, B);
+  F = await rec(A, fenceT); const GB = await rec(B, gateT), GA = await rec(A, gateT);
+  const pp = F.post.p['ph-end'][0];
+  ok(F.post.st === 'done' && F.post.a.change === 'Damaged' && /Top wire cut/.test(F.post.c.change) && F.post.p.change.length === 1 && GA.post && GA.post.a.change === 'No change' && GB.post.a.change === 'No change', 'both close-outs kept, on both devices (fence Damaged on the PC, gate No change on the iPad)');
+  ok(pp && /^[0-9a-f]{64}$/.test(pp.sha) && pp.src === 'cam' && pp.brg === 92 && pp.at.lat === -27.55918, 'the matched photo is fingerprinted, with where it was taken and the bearing');
+  ok(F.pre.a.cond === '2 Poor' && F.pre.p['ph-end'].length === 1 && F.log.some(e => /Close-out form completed: Damaged/.test(e.e)), 'the pre-con record is untouched; the history has the close-out');
+  ok(await A.evaluate(t => GC.dilap._test.aStage(GC.dilap._test.assets().find(x => x.time === t), GC.dilap._test.lots().find(x => x.lp === '1RP111')), fenceT) === 'closed' && await layerHash(A) === await layerHash(B), 'the fence reads Closed out; both devices the same');
+  // an asset not recorded at pre-con
+  await lotOpen(A, '1RP111'); await A.evaluate(() => { window.__at = [151.9508, -27.5597]; });
+  await A.click('#modal [data-a=late]'); await A.fill('#pr-in', 'Hidden under long grass at pre-con'); await A.click('#modal [data-a=yes]');
+  await A.click('#modal [data-t=water]'); await A.waitForSelector('#modal .in-fill');
+  ok(/Water infrastructure – close-out/.test(await A.textContent('#modal .in-fill h2')) && /Not recorded pre-construction: Hidden under long grass/.test(await A.textContent('#modal .in-q[data-id=change] .dl-was')), 'an asset not recorded at pre-con goes straight to its close-out form, flagged with why');
+  await A.click('#modal .in-q[data-id=change] [data-v="No change"]'); await A.click('#modal .in-q[data-id=cond] [data-v="3 Fair"]');
+  await A.click('#modal [data-a=done]');
+  ok(/photograph it/.test(await A.textContent('#if-err')), 'it needs a photo (there is no pre-con one)');
+  await photo(A, 'ph-over'); await A.click('#modal [data-a=done]'); await A.waitForSelector('#modal .dl #dl-an');
+  const W3 = (await items(A)).find(w => w.ty === 'water' && w.lot === '1RP111');
+  ok(W3 && W3.late && /long grass/.test(W3.late.why) && !W3.pre && W3.post.st === 'done' && /Not recorded pre-con/.test(await A.textContent('#modal .gb-data')), 'it is kept as Not recorded pre-construction, with no pre-con record');
+  // Mark close-out complete: the lot close-out form first
+  await lotOpen(A, '1RP111'); await A.click('#modal [data-a=codone]');
+  ok(/complete the lot close-out form/.test(await toast(A)) && !(await items(A)).find(w => w.lp === '1RP111').postDone, 'Mark close-out complete: not without the lot close-out form');
+  await lotOpen(A, '1RP111'); await A.click('#modal [data-a=coform]'); await A.waitForSelector('#modal .in-fill');
+  await A.fill('#modal .in-q[data-id=date] [data-in]', '2027-03-02');
+  for (const k of ['reinst', 'gates', 'rubbish']) await A.click('#modal .in-q[data-id=' + k + '] [data-v=yes]');
+  await A.click('#modal .in-q[data-id=topsoil] [data-v=no]');
+  await mphoto(A, 'ph-gate'); await mphoto(A, 'ph-pan', 2);
+  await A.click('#modal [data-a=done]'); await A.waitForSelector('#modal [data-a=coform]');
+  await A.click('#modal [data-a=codone]'); await A.waitForSelector('#modal [data-a=yes]'); await A.click('#modal [data-a=yes]');
+  await A.waitForSelector('#modal [data-a=reopenc]');
+  L = (await items(A)).find(w => w.lp === '1RP111');
+  ok(L.postDone && L.postDone.by === 'PC' && /^[0-9a-f]{64}$/.test(L.postDone.seal.lot) && Object.keys(L.postDone.seal.a).length === 3 && L.post.p['ph-pan'].length === 2, 'Mark close-out complete: done, and the close-out sealed (the lot and 3 assets)');
+  await A.waitForSelector('#modal .dl-seal[data-sg=post].ok');
+  const scPre = await A.evaluate(() => { const l = GC.dilap.layer(false); return GC.dilap._test.sealCheck(GC.dilap._test.lots(l).find(x => x.lp === '1RP111'), l, 'pre'); });
+  ok(!scPre.bad[W3.time] && Object.keys(scPre.bad).length === 1, 'the pre-con seal does not count the asset first recorded at close-out as added after (' + Object.keys(scPre.bad).length + ')');
+  ok(/Close-out complete/.test(await A.textContent('#modal .dl-head')) && /Close-out: ✓ Sealed: the lot close-out form and 3 asset records match/.test(await A.textContent('#modal .dl-seal[data-sg=post]')) && !(await A.$('#modal [data-a=late]')), 'the lot reads Close-out complete; its seal checks out; no more assets');
+  await A.evaluate(t => GC.dilap.assetScreen(GC.dilap._test.assets().find(x => x.time === t)), fenceT);
+  ok(/Close-out complete/.test(await A.textContent('#modal .dl-chip')) && /Damaged at close-out: Top wire cut/.test(await A.textContent('#modal .dl-badline')), 'the fence reads Close-out complete, damaged');
+  await A.click('#modal [data-a=post]'); await A.waitForSelector('#modal .in-fill');
+  ok(!(await A.$('#modal [data-a=done]')), 'its close-out form is locked');
+  await A.click('#modal [data-a=no]');
+  await A.click('#modal [data-a=add]'); await A.selectOption('#ad-q', 'cond');
+  ok(/Close-out addendum/.test(await A.textContent('#modal h2')) && /Recorded: 2 Poor/.test(await A.textContent('#ad-was')), 'a correction after close-out is a close-out addendum');
+  await A.selectOption('#ad-v', '1 Very poor'); await A.fill('#ad-why', 'Two more posts snapped, found the next day'); await A.click('#modal [data-a=ok]'); await A.waitForSelector('#modal .dl-add');
+  F = await rec(A, fenceT);
+  ok(F.adds.some(e => e.stage === 'post' && e.q === 'cond' && e.now === '1 Very poor') && F.post.a.cond === '2 Poor', 'the close-out addendum is kept beside the record');
+  // the map, the database
+  ok(await A.evaluate(t => { const l = GC.dilap.layer(false), v = GC.views[l.id]; let html = ''; v.group.eachLayer(x => { if (x._gcWp && x._gcWp.time === t && x instanceof L.Marker) html = x.options.icon.options.html; }); return /class="bad"/.test(html); }, fenceT), 'on the map: the damaged fence has a red ring');
+  ok(await A.evaluate(() => GC.dilap.lib.LOT_ST[GC.dilap._test.lotStage(GC.dilap._test.lots().find(x => x.lp === '1RP111'))].c) === '#2e9e44', 'the lot is green: close-out complete');
+  await A.evaluate(() => { GC.closeModal(); GC.dilap.open('assets'); });
+  await A.selectOption('#modal [data-f=view]', 'damaged');
+  ok((await A.$$('#modal .dl-table tbody tr[data-i]')).length === 1 && /1RP111-A01/.test(await A.textContent('#modal .dl-table tbody')) && await A.$('#modal .dl-table tbody tr.bad'), 'Assets › Damaged at close-out: the fence, in red');
+  ok(/2 Poor.*2 Poor.*Damaged/.test(await A.textContent('#modal .dl-table tbody tr')), 'with its pre-con condition, its current condition and the change');
+  await A.selectOption('#modal [data-f=view]', 'notfound');
+  ok((await A.$$('#modal .dl-table tbody tr[data-i]')).length === 0, 'Not found at close-out: none');
+  await A.selectOption('#modal [data-f=view]', 'late');
+  ok((await A.$$('#modal .dl-table tbody tr[data-i]')).length === 1 && /Water/.test(await A.textContent('#modal .dl-table tbody')), 'Not recorded pre-con: the trough');
+  await A.selectOption('#modal [data-f=view]', '');
+  // the comparison report
+  await lotOpen(A, '1RP111');
+  const cmp = await A.evaluate(() => new Promise(res => { const keep = GC.saveBlob; GC.saveBlob = (b, name) => { GC.saveBlob = keep; b.arrayBuffer().then(buf => { const u = new Uint8Array(buf); let bin = ''; for (let i = 0; i < u.length; i += 8192) bin += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); res({ name, size: buf.byteLength, text: bin }); }); }; document.querySelector('#modal [data-a=cmp]').click(); }));
+  if (process.env.SAVEPDF2) fs.writeFileSync(process.env.SAVEPDF2, Buffer.from(cmp.text, 'latin1'));
+  const hc = s => cmp.text.indexOf('(' + s) >= 0;
+  ok(/^Dilapidation 1RP111 close-out comparison .*\.pdf$/.test(cmp.name) && !/DRAFT/.test(cmp.name) && cmp.size > 30000, 'Comparison PDF: one lot (' + cmp.name + ', ' + Math.round(cmp.size / 1024) + ' KB)');
+  ok(hc('CLOSE-OUT COMPARISON REPORT') && hc('CLOSE-OUT COMPLETE') && hc('Marked complete by PC') && hc('DAMAGED') && hc('NOT PRE-CON'), 'its cover: the close-out status and the count of each change');
+  ok(hc('Top wire cut by the excavator') && hc('Damaged') && hc('No change') && hc('Not recorded') && hc('Hidden under long grass'), 'each asset with the change recorded, and the one not recorded at pre-con');
+  ok(hc('PRE-CON') && hc('CLOSE-OUT') && hc('Pre-con 1 ') && hc('Close-out 1 ') && hc('SHA-256 ' + pp.sha.slice(0, 32)) && hc('SHA-256 ' + F.pre.p['ph-end'][0].sha.slice(0, 32)), 'pre-con and close-out photos side by side, each with its fingerprint');
+  ok(hc('CLOSE-OUT ADDENDUM') && hc('Why: Two more posts snapped'), 'and the close-out addenda');
+  // Excel
+  const xl3 = await A.evaluate(() => new Promise(res => {
+    const keep = GC.saveBlob; GC.saveBlob = (b, name) => { GC.saveBlob = keep; JSZip.loadAsync(b).then(z => Promise.all([z.file('xl/workbook.xml').async('string'), Promise.all(Object.keys(z.files).filter(f => /worksheets\/sheet\d+\.xml$/.test(f)).sort((a, b) => +a.match(/(\d+)\.xml/)[1] - +b.match(/(\d+)\.xml/)[1]).map(f => z.file(f).async('string')))]))
+      .then(r => res({ name, wb: r[0], sh: r[1] })); };
+    GC.closeModal(); GC.dilap.open('reports'); document.querySelector('#modal [data-a=all]').click();
+  }));
+  const names3 = [...xl3.wb.matchAll(/<sheet [^>]*name="([^"]+)"/g)].map(m => m[1].replace(/&amp;/g, '&')), sheet = n => xl3.sh[names3.indexOf(n)] || '';
+  ok(['Summary', 'Assets', 'Comparison', 'Lot – close-out', 'Fence – close-out', 'Gate – close-out', 'Not recorded pre-con', 'Failed items', 'Addenda'].every(n => names3.some(x => x.indexOf(n) === 0)), 'Excel: Comparison, the close-out form sheets, Not recorded pre-con, Failed items (' + names3.join(' | ') + ')');
+  ok(/Close-out complete/.test(sheet('Summary')) && /Damaged/.test(sheet('Assets')), 'Summary has the close-out status; Assets the change');
+  const cs = sheet('Comparison');
+  ok(/1RP111-A01/.test(cs) && /Damaged/.test(cs) && /Top wire cut/.test(cs) && /No change/.test(cs) && /Not recorded pre-con/.test(cs) && /OR\(\$J\d+=&quot;Damaged&quot;,\$J\d+=&quot;Not found&quot;\)/.test(cs), 'Comparison: pre-con against close-out, damaged and not found in red');
+  ok(/Hidden under long grass/.test(sheet('Not recorded pre-con')) && /Topsoil and grass re-established/.test(sheet('Failed items')) && /Change since pre-con/.test(sheet('Failed items')), 'Not recorded pre-con has why; Failed items has the topsoil and the damage');
+  ok(/Close-out/.test(sheet('Addenda')) && /Two more posts snapped/.test(sheet('Addenda')), 'Addenda: the close-out addendum, by stage');
+  await both(A, B);
+  ok(await layerHash(A) === await layerHash(B) && (await B.evaluate(() => GC.cloud.uploaded(GC.project))).all, 'both devices: the same close-out record, all uploaded');
 
   ok(!errs.length, 'no page errors' + (errs.length ? ': ' + errs.slice(0, 3).join(' / ') : ''));
   await b.close();

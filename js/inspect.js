@@ -533,7 +533,7 @@
           [].forEach.call(phs.querySelectorAll('.in-ph'), function (b) { var r = refs[+b.getAttribute('data-i')]; GC.photos.thumb(r.id, 200).then(function (u) { if (u) b.firstChild.src = u; }); b.onclick = function () { GC.photos.view(refs, +b.getAttribute('data-i'), ro ? null : function (left) { if (left.length) x.p[it.id] = left; else delete x.p[it.id]; paintPh(); prog(); }, { name: it.q }); }; });
         };
         paintPh();
-        var pb = d.querySelector('[data-ph]'); if (pb) { pb.hidden = ro; pb.onclick = function () { GC.photos.pick(o.camera ? { camera: true } : null).then(function (more) { if (more.length) { x.p[it.id] = (x.p[it.id] || []).concat(more); paintPh(); prog(); } }); }; }
+        var pb = d.querySelector('[data-ph]'); if (pb) { pb.hidden = ro; pb.onclick = function () { ((o.pickFor && o.pickFor(it, x)) || GC.photos.pick(o.camera ? { camera: true } : null)).then(function (more) { if (more.length) { x.p[it.id] = (x.p[it.id] || []).concat(more); paintPh(); prog(); } }); }; }
         if (it.t === 'sig' && !ro) {
           var sb = d.querySelector('.in-sig'), mk = function () { sb.innerHTML = '<span class="pm-sighint">Sign here with a finger or the Pencil</span>'; sb.classList.remove('has', 'inked'); pads[it.id] = GC.permits.sigPad(sb); };
           if (!x.a[it.id]) mk(); else sb.querySelector('[data-resign]').onclick = function () { delete x.a[it.id]; mk(); prog(); };
@@ -558,6 +558,7 @@
         paintMap();
       }
       prog();
+      if (o.after) o.after(el, x);
       var collect = function () { Object.keys(pads).forEach(function (k) { if (!pads[k].empty()) x.a[k] = pads[k].data(); }); };
       var save = function (done) {
         collect();
@@ -572,6 +573,7 @@
             var first = el.querySelector('.in-q[data-id="' + (miss[0] || noPh[0]).id + '"]'); if (first) first.scrollIntoView({ block: 'center' });
             return false;
           }
+          var ce = o.check ? o.check(x) : ''; if (ce) { q('#if-err').textContent = ce; return false; } // the caller's own rule (e.g. a dilapidation change needs a comment)
         }
         var t = tally(x), l = o.l, w = o.w;
         if (done) { if (x.st !== 'done') { x.t1 = Date.now(); x.by = me(); } else x.ed = { t: Date.now(), by: me() }; x.st = 'done'; }
