@@ -387,6 +387,40 @@ const sq = (lon, lat, d) => ({ type: 'Polygon', coordinates: [[[lon, lat], [lon 
   await both(A, B);
   ok(await layerHash(A) === await layerHash(B) && (await B.evaluate(() => GC.cloud.uploaded(GC.project))).all, 'both devices: the same close-out record, all uploaded');
 
+  // ===== phase 4: progress, the zip per lot, the registers as CSV =====
+  const grab = (p, sel, how) => p.evaluate(([sel, how]) => new Promise(res => { const keep = GC.saveBlob; GC.saveBlob = (b, name) => { GC.saveBlob = keep;
+    if (how === 'text') b.text().then(t => res({ name, text: t }));
+    else if (how === 'zip') JSZip.loadAsync(b).then(async z => { const files = Object.keys(z.files).filter(f => !z.files[f].dir), get = f => z.file(f).async('string');
+      const root = files[0].split('/')[0] + '/', csv = await get(root + 'Photos.csv'), readme = await get(root + 'README.txt'), assetsCsv = await get(root + 'Assets.csv');
+      const pick = root + 'Photos/1RP111-A01 Fence/Close-out - Each end.jpg', f = z.file(pick), sha = f ? await GC.photos.sha256(new Uint8Array(await f.async('arraybuffer'))) : null;
+      res({ name, files: files.map(x => x.slice(root.length)), csv, readme, assetsCsv, sha, size: b.size }); });
+    else b.arrayBuffer().then(buf => { const u = new Uint8Array(buf); let bin = ''; for (let i = 0; i < u.length; i += 8192) bin += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); res({ name, text: bin }); }); };
+    document.querySelector(sel).click(); }), [sel, how]);
+  await A.evaluate(() => { GC.closeModal(); GC.dilap.open('progress'); });
+  await A.waitForSelector('#modal .dl-prog');
+  const ptxt = (await A.innerText('#modal .dl-prog')).replace(/\s+/g, ' ');
+  ok(/3 Lots/.test(ptxt) && /2 Not started 67%/.test(ptxt) && /1 Close-out complete 33%/.test(ptxt) && /0 Pre-con complete 0%/.test(ptxt), 'Progress: the lots at each status, with percentages (' + ptxt.slice(0, 160) + ')');
+  const strip = await A.$$eval('#modal .dl-strip [data-lp]', b => b.map(x => x.getAttribute('data-lp') + ' ' + x.style.getPropertyValue('--c')));
+  ok(strip.join() === '1RP111 #2e9e44,2RP222 #8a8f98,5RP555 #8a8f98', 'along the alignment: each lot in chainage order, coloured by status (' + strip + ')');
+  ok(/1 Damaged/.test(ptxt) && /1 Not recorded pre-con/.test(ptxt) && /1 lot pre-con complete: 1RP111/.test(ptxt) && /1 lot close-out complete: 1RP111/.test(ptxt), 'the assets, and the last 7 days');
+  const ppdf = await grab(A, '#modal [data-a=ppdf]', 'pdf');
+  const hp = t => ppdf.text.indexOf('(' + t) >= 0;
+  ok(/^Dilapidation progress \d{4}-\d\d-\d\d\.pdf$/.test(ppdf.name) && hp('DILAPIDATION PROGRESS') && hp('67%') && hp('33%') && hp('NOT STARTED') && hp('1 lot close-out complete: 1RP111') && hp('J & M Brown') && hp('Close-out complete'), 'Progress report (PDF) for the weekly report (' + ppdf.name + ', ' + Math.round(ppdf.text.length / 1024) + ' KB)');
+  if (process.env.SAVEPDF3) fs.writeFileSync(process.env.SAVEPDF3, Buffer.from(ppdf.text, 'latin1'));
+  const lcsv = await grab(A, '#modal [data-a=lcsv]', 'text'), lrows = lcsv.text.replace(/^\ufeff/, '').trim().split('\r\n');
+  ok(/^Dilapidation lots \d{4}-\d\d-\d\d\.csv$/.test(lcsv.name) && lrows.length === 4 && /^Lot on plan,Name,Landholder/.test(lrows[0]) && /^1RP111,.*J & M Brown.*Close-out complete,3,2,/.test(lrows[1]), 'Lot register (CSV): a row per lot in chainage order (' + lrows[1].slice(0, 90) + ')');
+  const acsv = await grab(A, '#modal [data-a=acsv]', 'text');
+  ok(/Top wire cut by the excavator/.test(acsv.text) && /Hidden under long grass/.test(acsv.text) && /1RP111-A01,Fence,/.test(acsv.text) && acsv.text.trim().split('\r\n').length === 7, 'Asset register (CSV): every asset, with its pre-con and close-out condition and the change');
+  await A.click('#modal .dl-strip [data-lp="1RP111"]'); await A.waitForSelector('#modal [data-a=zip]');
+  const zp = await grab(A, '#modal [data-a=zip]', 'zip');
+  const prow = zp.csv.replace(/^\ufeff/, '').trim().split('\r\n'), jpgs = zp.files.filter(f => /\.jpg$/.test(f));
+  ok(/^Dilapidation 1RP111 \d{4}-\d\d-\d\d\.zip$/.test(zp.name) && zp.files.some(f => /^Dilapidation 1RP111 pre-construction .*\.pdf$/.test(f)) && zp.files.some(f => /^Dilapidation 1RP111 close-out comparison .*\.pdf$/.test(f)) && zp.files.some(f => /^1RP111 — Dilapidation .*\.xlsx$/.test(f)) && ['Photos.csv', 'Assets.csv', 'README.txt'].every(f => zp.files.indexOf(f) >= 0),
+    'Zip for the landholder: both reports, the Excel, Photos.csv, Assets.csv, a README (' + zp.files.filter(f => !/\.jpg$/.test(f)).join(' | ') + ')');
+  ok(jpgs.length >= 10 && jpgs.length === prow.length - 1 && prow.slice(1).every(r => /,Yes$/.test(r)) && jpgs.some(f => f === 'Photos/1RP111-A01 Fence/Pre-con - Each end.jpg') && jpgs.some(f => /^Photos\/1RP111 \(the lot\)\/Close-out - Panorama from the corridor at each end \(2\)\.jpg$/.test(f)) && jpgs.some(f => /^Photos\/1RP111-A02b? Gate\/Pre-con addendum /.test(f)),
+    'every original photo, a folder per asset, named by stage and question (' + jpgs.length + ': ' + jpgs.slice(0, 4).join(' | ') + ' …)');
+  ok(zp.sha === F.post.p['ph-end'][0].sha && prow.some(r => r.indexOf('Photos/1RP111-A01 Fence/Close-out - Each end.jpg,1RP111-A01,Fence,Close-out,Each end,') === 0 && r.indexOf(zp.sha) > 0), 'a photo in the zip has the same SHA-256 as its fingerprint in the record and in Photos.csv');
+  ok(/sha256sum/.test(zp.readme) && /certutil/.test(zp.readme) && /Close-out complete/.test(zp.readme) && /Top wire cut/.test(zp.assetsCsv) && !/1RP111-A02 · Track/.test(zp.assetsCsv), 'the README says how to check a fingerprint; Assets.csv has the lot’s assets');
+
   ok(!errs.length, 'no page errors' + (errs.length ? ': ' + errs.slice(0, 3).join(' / ') : ''));
   await b.close();
   console.log(fails ? fails + ' FAILED' : 'ALL PASS');

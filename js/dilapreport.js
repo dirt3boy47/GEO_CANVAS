@@ -21,8 +21,13 @@
   }
   /** A map of a lot: imagery, the project's layers (the lot outline and its assets among them) and the assets numbered. */
   function lotMap(lot, pins) {
-    var crs = L.CRS.EPSG3857, W = 1046, H = 650, b = bounds(lot.geom);
+    var b = bounds(lot.geom);
     pins.forEach(function (p) { b = b ? b.extend([p.lat, p.lon]) : L.latLngBounds([p.lat, p.lon], [p.lat, p.lon]); });
+    return mapOf(b, pins);
+  }
+  /** A map of an area (Leaflet bounds), with numbered pins. */
+  function mapOf(b, pins, W, H) {
+    var crs = L.CRS.EPSG3857; W = W || 1046; H = H || 650;
     if (!b) return Promise.resolve(null);
     var z = 19; for (; z > 3; z--) { var a = crs.latLngToPoint(b.getNorthWest(), z), c = crs.latLngToPoint(b.getSouthEast(), z); if (c.x - a.x <= W - 140 && c.y - a.y <= H - 140) break; }
     var mid = b.getCenter();
@@ -38,10 +43,11 @@
 
   // ---------- the report ----------
   /** Makes and saves the pre-construction report of the lot lp. Resolves when saved. */
-  function pdf(lp) { return make(lp, false); }
+  function pdf(lp, keep) { return make(lp, false, keep); }
   /** Makes and saves the close-out comparison report of the lot lp. Resolves when saved. */
-  function compare(lp) { return make(lp, true); }
-  function make(lp, cmp) {
+  function compare(lp, keep) { return make(lp, true, keep); }
+  /** keep: resolve { blob, name } instead of saving it (the zip export); errors then reject. */
+  function make(lp, cmp, keep) {
     var D = GC.dilap.lib, l = GC.dilap.layer(false), lot = l && D.lots(l).filter(function (x) { return x.lp === lp; })[0];
     var P = GC.pdf, K = GC.inspReport && GC.inspReport._;
     if (!lot || !P || !K) { GC.toast('Nothing to report for that lot yet.', 'warn'); return Promise.resolve(); }
@@ -349,9 +355,154 @@
         doc.text(W - M - rw, H - 20, right, 7.2, false, C.muted);
       });
       GC.busy(null);
-      GC.saveBlob(doc.blob((cmp ? 'Close-out comparison · ' : 'Pre-construction dilapidation · ') + lot.lp), ('Dilapidation ' + lot.lp + (cmp ? ' close-out comparison ' : ' pre-construction ') + ilib.day(done ? dn.t : made) + (done ? '' : ' DRAFT')).replace(/[\\/:*?"<>|]+/g, ' ') + '.pdf');
-    }).catch(function (e) { GC.busy(null); GC.toast('Could not make the report: ' + e.message, 'err'); });
+      var out = { blob: doc.blob((cmp ? 'Close-out comparison · ' : 'Pre-construction dilapidation · ') + lot.lp), name: ('Dilapidation ' + lot.lp + (cmp ? ' close-out comparison ' : ' pre-construction ') + ilib.day(done ? dn.t : made) + (done ? '' : ' DRAFT')).replace(/[\\/:*?"<>|]+/g, ' ') + '.pdf' };
+      if (keep) return out;
+      GC.saveBlob(out.blob, out.name);
+    }).catch(function (e) { GC.busy(null); if (keep) throw e; GC.toast('Could not make the report: ' + e.message, 'err'); });
   }
 
-  GC.dilapReport = { pdf: pdf, compare: compare };
+  // ---------- everything for one lot, as a zip ----------
+  /** The lot's reports, its Excel, every original photo (a folder per asset, the file exactly as stored, so its SHA-256 matches
+      the fingerprint in the reports), Photos.csv, Assets.csv and a README. keep: resolve { blob, name, missing } instead of saving. */
+  function zip(lp, keep) {
+    var D = GC.dilap.lib, l = GC.dilap.layer(false), lot = l && D.lots(l).filter(function (x) { return x.lp === lp; })[0];
+    if (!lot || !global.JSZip) { GC.toast('Nothing to export for that lot yet.', 'warn'); return Promise.resolve(); }
+    var made = Date.now(), day = GC.insp.lib.day(made), root = ('Dilapidation ' + lp + ' ' + day).replace(/[\\/:*?"<>|]+/g, ' ') + '/', z = new global.JSZip(), parts = [];
+    var all = D.assetsOf(lot, l).sort(function (a, b) { return (a.no || 0) - (b.no || 0) || a.time - b.time; }), as = all.filter(function (a) { return !a.void; });
+    var add = function (o, what) { if (o && o.blob) { z.file(root + o.name, o.blob); parts.push([o.name, what]); } };
+    var clean = function (t) { return String(t || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 80); };
+    // every photo of the lot and its assets: [record, folder, stage, question, ref]
+    var list = [], seen = {};
+    [lot].concat(as).forEach(function (w) {
+      var isLot = w.k === 'lot', dir = 'Photos/' + clean(isLot ? lp + ' (the lot)' : D.code(w, l) + ' ' + D.typeOf(w.ty).n + (w.name ? ' ' + w.name : '')) + '/', rec = isLot ? lp : D.code(w, l);
+      ['pre', 'post'].forEach(function (sg) {
+        var x = w[sg]; if (!x) return;
+        x.items.forEach(function (it) { var refs = x.p[it.id] || []; refs.forEach(function (r, i) { list.push({ rec: rec, type: isLot ? 'Lot' : D.typeOf(w.ty).n, dir: dir, stage: D.STAGE_N[sg], q: it.q, r: r, i: i, n: refs.length }); }); });
+      });
+      D.addsFor(w).forEach(function (e) { (e.ph || []).forEach(function (r, i) { list.push({ rec: rec, type: isLot ? 'Lot' : D.typeOf(w.ty).n, dir: dir, stage: D.STAGE_N[e.stage || 'pre'] + ' addendum ' + GC.insp.lib.day(e.t), q: e.qn, r: r, i: i, n: e.ph.length }); }); });
+    });
+    var missing = 0;
+    GC.busy('Making the zip for ' + lp + '…');
+    return pdf(lp, true).then(function (o) { add(o, 'The pre-construction report: the lot, each asset with its answers, addenda and photos with their time, position, bearing and fingerprint.'); })
+      .then(function () { return lot.coStart ? compare(lp, true).then(function (o) { add(o, 'The close-out comparison report: each asset at pre-con and at close-out, side by side, and the change recorded.'); }) : null; })
+      .then(function () { return GC.dilap.xlsx(D.assetsOf(lot, l), [lot], lp, true).then(function (o) { add(o, 'The Excel workbook of the lot: a sheet per form, the comparison, failed items and addenda.'); }); })
+      .then(function () {
+        GC.busy('Packing ' + list.length + ' photo' + (list.length === 1 ? '' : 's') + '…');
+        return list.reduce(function (ch, p) {
+          return ch.then(function () {
+            var nm = p.dir + GC.photos.fileName(clean(p.stage + ' - ' + p.q), p.i, p.n), k = 2; while (seen[nm]) nm = nm.replace(/( \(\d+\))?\.jpg$/, ' (' + (k++) + ').jpg'); seen[nm] = 1; p.file = nm;
+            return GC.photos.blob(p.r.id).then(function (b) { if (b) { z.file(root + nm, b, { compression: 'STORE' }); p.ok = true; } else missing++; }, function () { missing++; });
+          });
+        }, Promise.resolve());
+      })
+      .then(function () {
+        var csv = D.csvText([['File', 'Record', 'Type', 'Stage', 'Question', 'Taken', 'Latitude', 'Longitude', 'GPS accuracy (m)', 'Facing (degrees)', 'Taken with', 'Taken by', 'SHA-256', 'In this zip']].concat(list.map(function (p) {
+          var r = p.r, at = r.at || {};
+          return [p.file, p.rec, p.type, p.stage, p.q, D.when(r.t), at.lat, at.lon, at.acc != null ? Math.round(at.acc * 10) / 10 : '', r.brg, r.src === 'lib' ? 'Photo library (imported)' : r.src === 'cam' ? 'Camera' : '', r.by, r.sha || '', p.ok ? 'Yes' : 'No: not on the device that made this zip'];
+        })));
+        z.file(root + 'Photos.csv', csv); z.file(root + 'Assets.csv', D.assetsCsv(all, l));
+        var nl = '\r\n', txt = 'Dilapidation record of lot ' + lp + (lot.name && lot.name !== 'Lot on ' + lp ? ' (' + lot.name + ')' : '') + (GC.project && GC.project.name ? ' — ' + GC.project.name : '') + nl +
+          'Made ' + D.when(made) + ' by ' + D.me() + ' with GeoCanvas. Status: ' + D.LOT_ST[D.lotStage(lot, l)].n + '.' + nl + nl +
+          parts.map(function (p) { return p[0] + nl + '    ' + p[1]; }).join(nl) + nl +
+          'Photos/' + nl + '    Every original photo, a folder per asset (and one for the lot), named by stage and question.' + nl +
+          'Photos.csv' + nl + '    Every photo: what it shows, when and where it was taken, which way the camera faced, who took it, and its SHA-256 fingerprint.' + nl +
+          'Assets.csv' + nl + '    Every asset of the lot: its condition at pre-con and at close-out, and the change.' + nl + nl +
+          'Checking that a photo has not been altered since it was taken: compute its SHA-256 and compare it with Photos.csv and the reports.' + nl +
+          '    Windows:  certutil -hashfile "photo.jpg" SHA256' + nl + '    macOS:    shasum -a 256 "photo.jpg"' + nl + '    Linux:    sha256sum "photo.jpg"' + nl +
+          (missing ? nl + missing + ' photo' + (missing === 1 ? ' was' : 's were') + ' not on the device that made this zip (not synced to it yet); Photos.csv lists ' + (missing === 1 ? 'it' : 'them') + '.' + nl : '');
+        z.file(root + 'README.txt', txt);
+        return z.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+      })
+      .then(function (b) {
+        GC.busy(null);
+        var out = { blob: b, name: root.slice(0, -1) + '.zip', missing: missing, photos: list.length };
+        if (keep) return out;
+        GC.saveBlob(b, out.name);
+        if (missing) GC.toast(missing + ' photo' + (missing === 1 ? ' is' : 's are') + ' not on this device yet, so not in the zip (listed in Photos.csv). Sync, then make it again.', 'warn', 9000);
+      }, function (e) { GC.busy(null); if (keep) throw e; GC.toast('Could not make the zip: ' + e.message, 'err'); });
+  }
+
+  // ---------- the weekly progress report ----------
+  /** Lots at each status, along the alignment, on a map; assets; the last 7 days; and a row per lot. */
+  function progress(keep) {
+    var D = GC.dilap.lib, l = GC.dilap.layer(false), P = GC.pdf, K = GC.inspReport && GC.inspReport._;
+    if (!l || !P || !K) { GC.toast('No dilapidation record yet.', 'warn'); return Promise.resolve(); }
+    var C = K.C, rr = K.rr, fit = K.fit, stamp = K.stamp, S = D.progressOf(l), made = S.from, who = D.me(), keys = Object.keys(D.LOT_ST), RED = '#d93025';
+    var A = { logo: null, map: null };
+    GC.busy('Making the progress report…');
+    var b = null; S.lots.forEach(function (x) { var bb = bounds(x.geom); if (bb) b = b ? b.extend(bb) : bb; });
+    return Promise.resolve(P.logo ? P.logo().then(function (lg) { A.logo = lg; }, noop) : null)
+      .then(function () { return mapOf(b, [], 1046, 440).then(function (m) { A.map = m; }); }).then(function () {
+        var doc = new P.Doc(), W = doc.W0, H = doc.H0, M = 36, cw = W - 2 * M, BOT = H - 46, y = 0, pages = [];
+        var nm = function (a) { if (!a._n) a._n = doc.jpeg(a.bytes, a.w, a.h); return a._n; };
+        var page = function () { doc.page(); pages.push(doc.p); y = M; };
+        var need = function (h) { if (y + h > BOT) { page(); return true; } return false; };
+        var heading = function (t) { need(44); y += 6; doc.text(M, y + 12, t, 12.5, true, C.ink); doc.rect(M, y + 18, 28, 2.2, C.stripe); y += 30; };
+        var tiles = function (list) {
+          var tw = (cw - (list.length - 1) * 8) / list.length;
+          list.forEach(function (t, k) {
+            var x = M + k * (tw + 8), s2 = String(t[0]), sz = 16; rr(doc, x, y, tw, 60, 6, '#ffffff', C.line, 0.6);
+            if (t[3]) doc.rect(x, y, tw, 3, t[3]);
+            doc.text(x + (tw - P.textWidth(s2, sz, true)) / 2, y + 24, s2, sz, true, t[3] && t[0] ? t[3] : C.ink);
+            P.wrap(t[1], 6.4, true, tw - 8).slice(0, 2).forEach(function (lab, n) { lab = fit(lab, 6.4, true, tw - 6); doc.text(x + (tw - P.textWidth(lab, 6.4, true)) / 2, y + 35 + n * 8, lab, 6.4, true, C.muted); });
+            if (t[2] != null) doc.text(x + (tw - P.textWidth(t[2], 7.5, false)) / 2, y + 54, t[2], 7.5, false, C.faint);
+          });
+          y += 70;
+        };
+        page();
+        doc.rect(0, 0, W, 92, C.band); doc.rect(0, 92, W, 3, C.stripe);
+        var lw = 0, lh = 0;
+        if (A.logo) { lh = 36; lw = lh * A.logo.w / A.logo.h; if (lw > 120) { lw = 120; lh = lw * A.logo.h / A.logo.w; } rr(doc, W - M - lw - 14, 46 - lh / 2 - 7, lw + 14, lh + 14, 6, '#ffffff'); doc.image(nm(A.logo), W - M - lw - 7, 46 - lh / 2, lw, lh); }
+        var tw0 = cw - (lw ? lw + 30 : 0);
+        doc.text(M, 30, 'DILAPIDATION PROGRESS', 8, true, '#9fd6c2'); doc.text(M, 56, fit(GC.project && GC.project.name ? GC.project.name : 'Dilapidation', 20, true, tw0), 20, true, '#ffffff');
+        doc.text(M, 76, fit('As at ' + stamp(made) + ' · ' + S.n + ' lot' + (S.n === 1 ? '' : 's') + ', ' + S.assets + ' asset' + (S.assets === 1 ? '' : 's'), 9, false, tw0), 9, false, '#cfe9df');
+        y = 115;
+        heading('Lots by status');
+        tiles([[S.n, 'LOTS']].concat(keys.map(function (k) { return [S.by[k], D.LOT_ST[k].n.toUpperCase(), S.pct(k) + '%', D.LOT_ST[k].c]; })));
+        if (S.n) { var bx = M; keys.forEach(function (k) { if (!S.by[k]) return; var w2 = cw * S.by[k] / S.n; doc.rect(bx, y, w2, 12, D.LOT_ST[k].c); bx += w2; }); y += 22; }
+        // along the alignment: a cell per lot in chainage order
+        heading('Along the alignment');
+        var cell = Math.max(8, Math.min(36, cw / Math.max(1, S.lots.length))), per = Math.floor(cw / cell);
+        S.lots.forEach(function (x, i) { if (i && i % per === 0) y += 22; need(20); var cx = M + (i % per) * cell; doc.rect(cx, y, cell - 1.5, 16, D.LOT_ST[S.stage[x.lp]].c); });
+        y += 22;
+        var wc = S.lots.filter(function (x) { return D.chNum(x.ch) != null; });
+        doc.text(M, y + 2, fit('Each lot in chainage order' + (wc.length ? ' (' + wc[0].ch + ' to ' + wc[wc.length - 1].ch + ')' : '') + ', coloured by its status as above.', 7, false, cw), 7, false, C.muted); y += 14;
+        if (A.map) { var mh = cw * A.map.h / A.map.w; need(mh + 20); doc.image(nm(A.map), M, y, cw, mh); doc.rect(M, y, cw, mh, null, C.line, 0.8); doc.text(M, y + mh + 10, 'The lots on the map.', 7, false, C.muted); y += mh + 20; }
+        heading('Assets');
+        tiles([[S.assets, 'ASSETS'], [S.captured, 'CAPTURED PRE-CON'], [S.closed, 'CLOSED OUT'], [S.damaged, 'DAMAGED', null, RED], [S.notFound, 'NOT FOUND', null, RED], [S.late, 'NOT PRE-CON']]);
+        need(44 + 4 * 16); heading('In the last 7 days');
+        var wk = S.week, names = function (ls) { return ls.map(function (x) { return x.lp; }).join(', '); };
+        [[wk.pre.length + ' lot' + (wk.pre.length === 1 ? '' : 's') + ' pre-con complete', names(wk.pre)], [wk.started.length + ' close-out' + (wk.started.length === 1 ? '' : 's') + ' started', names(wk.started)],
+          [wk.post.length + ' lot' + (wk.post.length === 1 ? '' : 's') + ' close-out complete', names(wk.post)], [wk.captured + ' asset' + (wk.captured === 1 ? '' : 's') + ' captured, ' + wk.closed + ' closed out', '']].forEach(function (r) {
+          var lines = P.wrap(r[0] + (r[1] ? ': ' + r[1] : ''), 9.5, false, cw - 14); need(lines.length * 12 + 4);
+          doc.rect(M, y + 3, 4, 4, C.stripe); lines.forEach(function (t, n) { doc.text(M + 12, y + 9 + n * 12, t, 9.5, false, C.ink); }); y += lines.length * 12 + 4;
+        });
+        // every lot
+        heading('Lots');
+        var cols = [['LOT', 62], ['LANDHOLDER', 74], ['CHAINAGE', 54], ['STATUS', 84], ['ASSETS', 32], ['CAPTURED', 48], ['CLOSED', 36], ['DMG / NF', 36], ['PRE-CON', 48], ['CLOSE-OUT', cw - 474]];
+        var th = function () { rr(doc, M, y, cw, 18, 4, C.band); var cx = M; cols.forEach(function (c) { doc.text(cx + 4, y + 12, fit(c[0], 6.4, true, c[1] - 6), 6.4, true, '#ffffff'); cx += c[1]; }); y += 20; };
+        var dd = function (t) { if (!t) return ''; var d = new Date(t), p2 = function (n) { return (n < 10 ? '0' : '') + n; }; return p2(d.getDate()) + '/' + p2(d.getMonth() + 1) + '/' + String(d.getFullYear()).slice(2); };
+        need(40); th();
+        S.lots.forEach(function (x, i) {
+          var as = D.assetsOf(x, l).filter(function (a) { return !a.void; }), dm = as.filter(D.isBad).length, s2 = S.stage[x.lp];
+          var cells = [x.lp, x.lh || '', x.ch || '', D.LOT_ST[s2].n, String(as.length), String(as.filter(function (a) { return a.pre && a.pre.st === 'done'; }).length), x.coStart ? String(as.filter(function (a) { return a.post && a.post.st === 'done'; }).length) : '', x.coStart ? String(dm) : '', dd(x.preDone && x.preDone.t), dd(x.postDone && x.postDone.t)];
+          if (need(17)) th();
+          if (i % 2) doc.rect(M, y, cw, 16, C.zebra);
+          var cx = M; cells.forEach(function (t, j) { doc.text(cx + 4, y + 11, fit(t, 7.6, j === 0, cols[j][1] - 6), 7.6, j === 0, j === 3 ? D.LOT_ST[s2].c : j === 7 && dm ? RED : C.ink); cx += cols[j][1]; });
+          y += 16;
+        });
+        pages.forEach(function (pg, k) {
+          doc.p = pg; doc.line(M, H - 32, W - M, H - 32, C.line, 0.6);
+          var right = 'Made ' + stamp(made) + ' by ' + who + '  ·  Page ' + (k + 1) + ' of ' + pages.length, rw = P.textWidth(right, 7.2);
+          doc.text(M, H - 20, fit((GC.project && GC.project.name ? GC.project.name + ' · ' : '') + 'Dilapidation progress', 7.2, false, cw - rw - 16), 7.2, false, C.muted);
+          doc.text(W - M - rw, H - 20, right, 7.2, false, C.muted);
+        });
+        GC.busy(null);
+        var out = { blob: doc.blob('Dilapidation progress'), name: ('Dilapidation progress ' + GC.insp.lib.day(made)) + '.pdf' };
+        if (keep) return out;
+        GC.saveBlob(out.blob, out.name);
+      }).catch(function (e) { GC.busy(null); if (keep) throw e; GC.toast('Could not make the report: ' + e.message, 'err'); });
+  }
+
+  GC.dilapReport = { pdf: pdf, compare: compare, zip: zip, progress: progress };
 })(window);
