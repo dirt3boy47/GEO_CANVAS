@@ -203,7 +203,7 @@
         add(el.title || el.text || (el.type === 'marker' ? 'Marker' : 'Drawn line'), el.type === 'marker' ? 'pt' : el.type === 'shape' && CLOSED[el.kind] ? 'poly' : 'line', Ink.mercPoints(el));
       });
     } else if (l.kind === 'track') (l.tracks || []).forEach(function (t) { add(t.name || 'GPS track', 'line', mc(t.points)); });
-    else if (l.kind === 'waypoints') (l.waypoints || []).forEach(function (w) {
+    else if (l.kind === 'waypoints' && !l.lotreg) (l.waypoints || []).forEach(function (w) {
       var g = GC.camera ? GC.camera.shapeOf(w) : w.geom;
       if (g) parts(g, []).forEach(function (x) { add(w.name || 'Waypoint', x.kind, mc(x.c)); });
       else add(w.name || 'Waypoint', 'pt', [Geo.merc(w.lon, w.lat)]);

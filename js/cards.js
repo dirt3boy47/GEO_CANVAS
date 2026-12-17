@@ -67,7 +67,7 @@
 
   /** Drops a waypoint (for things that can't hold a photo or note themselves, e.g. a lot or a geology unit). */
   function pin(name, p, extra) {
-    var ls = GC.project.layers, l = ls.filter(function (x) { return x.kind === 'waypoints' && !x.dilap; }).pop();
+    var ls = GC.project.layers, l = ls.filter(function (x) { return x.kind === 'waypoints' && !x.dilap && !x.lotreg; }).pop();
     if (!l) { l = { id: global.Ink.uid(), name: 'Waypoints', kind: 'waypoints', visible: true, opacity: 1, locked: false, color: '#e8590c', waypoints: [], created: Date.now() }; GC.insertLayer(l, true); }
     var w = Object.assign({ lat: p[1], lon: p[0], time: Date.now(), name: name }, extra || {});
     l.waypoints.push(w); GC.renderLayer(l); GC.applyLayerState(); GC.markDirty(l.id, true); GC.refreshLayers();
@@ -322,6 +322,10 @@
         if (el.type !== 'marker' && el.type !== 'text' && el.type !== 'callout') return;
         var name = el.type === 'marker' ? (el.title || 'Marker') : el.text.split('\n')[0], s = score(el.type === 'callout' ? el.text : name, el.note || ''); if (!s) return;
         res.push({ name: name, sub: l.name + ' · ' + (el.type === 'marker' ? 'marker' : el.type), score: s, target: { type: 'Point', coordinates: el.at }, open: function () { map.setView([el.at[1], el.at[0]], Math.max(map.getZoom(), 18)); GC.inspectItem(l, el, L.latLng(el.at[1], el.at[0])); } });
+      });
+      else if (l.kind === 'waypoints' && l.lotreg) (l.waypoints || []).forEach(function (w) { // the lot register: by Lot ID and description
+        if (w.k !== 'clot') return; var s = score(w.lot, (w.desc || '') + ' ' + (w.crew || '') + ' lot'); if (!s) return;
+        res.push({ name: w.lot, sub: 'Lot · ' + (w.desc || w.crew || ''), score: s + 1, target: w.geom || { type: 'Point', coordinates: [w.lon, w.lat] }, open: function () { if (GC.lots) { GC.lots.zoomTo(w); GC.lots.inspect(l, w); } } });
       });
       else if (l.kind === 'waypoints') (l.waypoints || []).forEach(function (w) {
         var s = score(w.name, (w.note || '') + (GC.camera && GC.camera.isPhotoPt(l, w) ? ' ' + GC.camera.label(l, w) + (w.chk ? ' checked' : ' to-check unchecked') : '')); if (!s) return; // no "photo": its "to" would match "to check"

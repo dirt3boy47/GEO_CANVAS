@@ -260,6 +260,7 @@
         if (hit.feature) GC.inspectFeature(l, hit.feature, e.latlng);
         else if (hit._gcTrack) GC.inspectTrack(l, hit._gcTrack, e.latlng);
         else if (hit._gcWp && l.dilap && GC.dilap) GC.dilap.inspect(l, hit._gcWp);
+        else if (hit._gcWp && l.lotreg && GC.lots) GC.lots.inspect(l, hit._gcWp);
         else if (hit._gcWp) GC.inspectWaypoint(l, hit._gcWp);
         else if (hit._gcPermit && GC.permits) GC.permits.inspect(l, hit._gcPermit, e.latlng);
         else continue;

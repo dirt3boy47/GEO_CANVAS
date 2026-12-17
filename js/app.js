@@ -5,7 +5,7 @@
   'use strict';
   var Geo = global.Geo, Ink = global.Ink, Store = global.Store;
   var $ = function (id) { return document.getElementById(id); };
-  var GC = global.GC = { $: $, VERSION: '2026-12-18.4' };
+  var GC = global.GC = { $: $, VERSION: '2026-12-18.5' };
   var TOOWOOMBA = [-27.5598, 151.9507];
   GC.TOOWOOMBA = TOOWOOMBA;
 
@@ -575,6 +575,8 @@
       if (GC.permits) GC.permits.render(l, v);
     } else if (l.kind === 'waypoints' && l.dilap) {
       if (GC.dilap) GC.dilap.render(l, v);
+    } else if (l.kind === 'waypoints' && l.lotreg) {
+      if (GC.lots) GC.lots.render(l, v);
     } else if (l.kind === 'waypoints') {
       var cam = GC.camera;
       (l.waypoints || []).forEach(function (w) {
@@ -629,6 +631,7 @@
     if (l.kind === 'raster') return l.dem ? 'RL ' + Math.round(l.dem.min) + '–' + Math.round(l.dem.max) + ' m' : 'Image';
     if (l.kind === 'track') { var d = 0, pts = 0; (l.tracks || []).forEach(function (t) { d += t.distance || 0; pts += t.points.length; }); return (l.tracks || []).length + ' track' + ((l.tracks || []).length === 1 ? '' : 's') + ' · ' + GC.fmtDist(d); }
     if (l.kind === 'waypoints' && l.dilap && GC.dilap) return GC.dilap.describe(l);
+    if (l.kind === 'waypoints' && l.lotreg && GC.lots) return GC.lots.describe(l);
     if (l.kind === 'waypoints' && l.photoPts && GC.camera) { var wn = (l.waypoints || []).length, ws = l.waypoints.filter(function (w) { return GC.camera.shown(l, w); }).length; return wn + (wn === 1 ? ' photo point' : ' photo points') + (ws < wn ? ' · ' + ws + ' shown' : ''); }
     if (l.kind === 'waypoints') return (l.waypoints || []).length + ' waypoints';
     if (l.kind === 'permits') { var ps = l.permits || [], po = GC.permits ? ps.filter(function (p) { return GC.permits.status(p).live; }).length : ps.length; return ps.length + (ps.length === 1 ? ' permit' : ' permits') + ' · ' + po + ' open'; }
@@ -639,7 +642,7 @@
     return '';
   };
   var KIND = { stub: 'On the team shelf', drawing: 'Annotation', vector: 'GIS', raster: 'Raster', track: 'GPS track', waypoints: 'Waypoints', cad: 'CAD', service: 'Map', geopdf: 'GeoPDF', permits: 'Permits' };
-  GC.kindLabel = function (l) { if (l.kind === 'stub') return GC.kindLabel({ kind: l.stubOf, format: l.format }); if (l.kind === 'libmap') { var s2 = GC.mymaps && GC.mymaps.get(l.ref); return s2 ? GC.kindLabel(s2) : 'Map'; } if (l.dilap) return 'Dilapidation'; if (l.kind === 'raster' && (l.dem || /^(Terrain|LandXML)/.test(l.format || ''))) return 'Terrain'; return (l.kind === 'vector' || l.format === 'Plan') && l.format ? l.format : KIND[l.kind]; };
+  GC.kindLabel = function (l) { if (l.kind === 'stub') return GC.kindLabel({ kind: l.stubOf, format: l.format }); if (l.kind === 'libmap') { var s2 = GC.mymaps && GC.mymaps.get(l.ref); return s2 ? GC.kindLabel(s2) : 'Map'; } if (l.dilap) return 'Dilapidation'; if (l.lotreg) return 'Lot register'; if (l.kind === 'raster' && (l.dem || /^(Terrain|LandXML)/.test(l.format || ''))) return 'Terrain'; return (l.kind === 'vector' || l.format === 'Plan') && l.format ? l.format : KIND[l.kind]; };
 
   /** A team shelf layer not on this device: kept out of the layer list (js/shelf.js). A layer still downloading (dl) is listed. */
   function shelved(l) { return !!l && l.kind === 'stub' && !l.dl; }
@@ -1090,6 +1093,8 @@
       }
     } else if (l.kind === 'waypoints' && l.dilap) {
       html += '<p class="hint">Open the lots and the asset database with the Dilapidation button (switch it on in Settings).</p>';
+    } else if (l.kind === 'waypoints' && l.lotreg) {
+      html += '<p class="hint">The project’s lot register: open it with Lots in the top bar (iPhone: More › Lots).</p>';
     } else if (l.kind === 'waypoints' && l.photoPts && GC.camera) {
       html += GC.camera.optionsHtml(l);
     } else if (l.kind === 'drawing' || l.kind === 'track' || l.kind === 'waypoints') {

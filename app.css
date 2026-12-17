@@ -1431,3 +1431,26 @@ body:not(.dilap) .dilap-only { display: none !important; }
 .dl-strip button { flex: 0 0 auto; width: 22px; height: 22px; border: 0; border-radius: 4px; background: var(--c); cursor: pointer; padding: 0; }
 .dl-ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: 4px; }
 .dl-week { margin: 0; padding-left: 18px; font-size: 14px; } .dl-week li { margin: 3px 0; }
+
+/* ---------- Lots: the lot register (js/lots.js) ---------- */
+#modal:has(.lt-main) { width: 1100px; }
+.lt-pin span { display: flex; align-items: center; justify-content: center; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--c); color: #fff; font: 700 11px/1 var(--font); border: 2px solid var(--s, #fff); box-shadow: 0 1px 3px rgba(0,0,0,.35); white-space: nowrap; }
+.lt-pin span.gone { opacity: .55; text-decoration: line-through; }
+.lt-dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; background: var(--c); margin-right: 6px; vertical-align: 0; }
+.lt-table td:nth-child(2) { max-width: 300px; }
+.lt-table td.lt-now { font-weight: 700; color: #1e7b3a; }
+.lt-sumt tr.lt-tot td { font-weight: 700; border-top: 2px solid var(--line); }
+.lt-sum { margin: 10px 0; padding-left: 18px; font-size: 14px; line-height: 1.5; }
+.lt-sum .warn { color: var(--signal); }
+.lt-lot .dl-head .dl-chip { margin-left: 2px; }
+.lt-lot .dl-head .ib { margin-left: auto; }
+.lt-desc { margin: 4px 0 8px; }
+.lt-reg td:first-child { color: var(--muted); white-space: nowrap; padding-right: 12px; }
+.lt-qty { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 6px; margin: 6px 0 10px; }
+.lt-qty div { border: 1px solid var(--line); border-radius: 10px; padding: 6px 8px; display: flex; flex-direction: column; color: var(--muted); }
+.lt-qty div b { font-size: 17px; color: var(--muted); }
+.lt-qty div.on b { color: var(--ink); }
+.lt-qty div span { font-size: 11.5px; line-height: 1.2; }
+.lt-info { margin: 8px 0; }
+.lt-info summary { cursor: pointer; font-weight: 650; color: var(--muted); }
+.lt-info pre { white-space: pre-wrap; font: 12.5px/1.45 var(--font); background: var(--chip); border-radius: 10px; padding: 8px 10px; max-height: 260px; overflow: auto; margin: 6px 0 0; }

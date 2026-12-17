@@ -34,7 +34,7 @@
   document.body.appendChild(photos);
   var more = document.createElement('section'); more.id = 'phone-more'; more.className = 'phone-sheet'; more.hidden = true;
   var M = [['import', 'i-import', 'Import a file'], ['mymaps', 'i-folder-open', 'My maps'], ['online', 'i-globe', 'Online maps'], ['map', 'i-layers', 'Background & offline'],
-    ['insp', 'i-clip', 'Inspections'], ['dilap', 'i-house', 'Dilapidation'], ['permits', 'i-permit', 'Permits'], ['measure', 'i-ruler', 'Measure'], ['gps', 'i-gps', 'GPS, tracks & waypoints'], ['search', 'i-search', 'Search'], ['export', 'i-export', 'Share / export'],
+    ['lots', 'i-gpoly', 'Lots'], ['insp', 'i-clip', 'Inspections'], ['dilap', 'i-house', 'Dilapidation'], ['permits', 'i-permit', 'Permits'], ['measure', 'i-ruler', 'Measure'], ['gps', 'i-gps', 'GPS, tracks & waypoints'], ['search', 'i-search', 'Search'], ['export', 'i-export', 'Share / export'],
     ['projects', 'i-folder', 'Projects'], ['cloud', 'i-cloud', 'Account & teams'], ['help', 'i-help', 'Help'], ['settings', 'i-gear', 'Settings']];
   more.innerHTML = '<div class="cs-grab"></div><h2>More</h2><div class="pm-grid">' + M.map(function (m) { return '<button data-m="' + m[0] + '"' + (m[0] === 'permits' ? ' class="adv-only"' : m[0] === 'insp' ? ' class="insp-only"' : m[0] === 'dilap' ? ' class="dilap-only"' : '') + '><svg><use xlink:href="#' + m[1] + '"/></svg><span>' + m[2] + '</span></button>'; }).join('') + '</div>';
   document.body.appendChild(more);
@@ -115,7 +115,7 @@
     else if (m === 'mymaps') click('am-mymaps');
     else if (m === 'online') click('am-online');
     else if (m === 'map') { if (GC.ui) GC.ui.openMap(); }
-    else click({ insp: 'btn-insp', dilap: 'btn-dilap', permits: 'btn-permits', measure: 'btn-measure', gps: 'btn-gps', search: 'btn-search', export: 'btn-export', projects: 'btn-projects', cloud: 'btn-cloud', help: 'btn-help', settings: 'btn-settings' }[m]);
+    else click({ lots: 'btn-lots', insp: 'btn-insp', dilap: 'btn-dilap', permits: 'btn-permits', measure: 'btn-measure', gps: 'btn-gps', search: 'btn-search', export: 'btn-export', projects: 'btn-projects', cloud: 'btn-cloud', help: 'btn-help', settings: 'btn-settings' }[m]);
   });
 
   // ---------- find me: the Follow me button (#locate) is made in js/panels.js, with the GPS ----------
@@ -126,7 +126,7 @@
     var out = [];
     if (!GC.project) return out;
     GC.project.layers.forEach(function (l) {
-      if (l.kind !== 'waypoints' || l.dilap) return; // dilapidation is in its own section
+      if (l.kind !== 'waypoints' || l.dilap || l.lotreg) return; // dilapidation and the lot register are in their own sections
       (l.waypoints || []).forEach(function (w) { out.push({ l: l, w: w }); }); // photos, pins, drawn areas and lines
     });
     return out;
