@@ -1,10 +1,11 @@
 /* GeoCanvas web — Dilapidation survey: the condition of every asset on every lot, recorded before construction.
    Its own section (Settings › Dilapidation; Dilapidation in the top bar), with its own layer in the team workspace:
-   • Lots: the lots the construction corridor crosses (from a "Parcels along …" layer, or tapped on the map), each with
-     its landholder, contact and access notes, a lot-level pre-construction form, and a status (Not started, Pre-con in
-     progress, Pre-con complete). Marking a lot's pre-con Complete locks its record: answers and photos become read-only.
+   • Lots: the project's construction lots (from the lot register, js/lots.js: e.g. PWG-OC01, its corridor and KPs),
+     chosen with + Add lots; each with its landholders, contact and access notes (typed in), a lot-level
+     pre-construction form, and a status (Not started, Pre-con in progress, Pre-con complete…). Marking a lot's pre-con
+     Complete locks its record: answers and photos become read-only.
    • Assets: captured on site at the GPS position (a line or area can be drawn for fences, tracks, dams, crops), put in the
-     lot they fall inside, with the pre-construction form for their type (condition 1–5, existing damage, required
+     lot whose corridor they are in or beside (within 50 m; further out they are flagged), with their own landholder, with the pre-construction form for their type (condition 1–5, existing damage, required
      photos taken with the camera; every photo is fingerprinted, see js/photos.js). Existing asset lists import from a
      layer as assets To capture.
    • The active asset database: every asset of every lot in one table (search, filters, sort, views), always current.
@@ -12,7 +13,7 @@
      type); starter forms for every type.
    • Excel: Summary, Lots, Assets and a sheet per form (a row per asset, a column per question).
    Data: a waypoints layer (dilap: true, id "dilapidation") so it syncs item by item like photo points: lots (k: 'lot',
-   keyed by their lot/plan, so two devices adding the same lot add one) and assets (k: 'asset'); each inspection is
+   keyed by their Lot ID in lp, so two devices adding the same lot add one) and assets (k: 'asset'); each inspection is
    merged question by question (js/camera.js combine). It records condition only: no signatures, permits or repairs. */
 (function (global) {
   'use strict';
@@ -65,7 +66,7 @@
   function live(w, l) { l = l || layer(false); return items(l).filter(function (x) { return x.time === w.time; })[0] || w; } // the item as it is now (a sync may have brought a new copy)
   function save(l, soon) { GC.renderLayer(l); GC.applyLayerState(); GC.markDirty(l.id, soon !== false); GC.refreshLayers(true); if (GC.saveNow) GC.saveNow(); }
 
-  /** A lot's key: the same number on every device for the same lot/plan. */
+  /** A lot's key: the same number on every device for the same Lot ID. */
   function lotTime(lp) { var h = 0; for (var i = 0; i < lp.length; i++) h = (Math.imul(h, 31) + lp.charCodeAt(i)) | 0; return -(Math.abs(h) + 1); }
   function newTime(l) { var t = Date.now(), used = {}; items(l).forEach(function (w) { used[w.time] = 1; }); while (used[t]) t++; return t; }
 
@@ -85,7 +86,7 @@
     if (lot.pre || assetsOf(lot, l).some(function (a) { return a.pre; })) return 'pre';
     return 'none';
   }
-  /** Asset ID: lot/plan-A07. Two devices that numbered a new asset the same offline: the later one gets b, c… */
+  /** Asset ID: Lot ID-A07 (e.g. PWG-OC01-A07). Two devices that numbered a new asset the same offline: the later one gets b, c… */
   function code(a, l) {
     var n = a.no || 0, same = assets(l).filter(function (x) { return x.lot === a.lot && x.no === n; }).sort(function (p, q) { return p.time - q.time; });
     var k = same.indexOf(a); if (k < 0) k = same.map(function (x) { return x.time; }).indexOf(a.time);
@@ -108,7 +109,18 @@
   function rings(g) { return !g ? [] : g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : []; }
   function inRing(pt, r) { var ins = false; for (var i = 0, j = r.length - 1; i < r.length; j = i++) { var a = r[i], b = r[j]; if ((a[1] > pt[1]) !== (b[1] > pt[1]) && pt[0] < (b[0] - a[0]) * (pt[1] - a[1]) / (b[1] - a[1]) + a[0]) ins = !ins; } return ins; }
   function inside(pt, g) { return rings(g).some(function (poly) { return poly.length && inRing(pt, poly[0]) && !poly.slice(1).some(function (h) { return inRing(pt, h); }); }); }
-  function lotsAt(pt, l) { return lots(l).filter(function (lot) { return inside(pt, lot.geom); }); }
+  /** An asset belongs to a lot when it is in its corridor or within NEAR metres of it (a fence beside the work area). */
+  var NEAR = 50;
+  function gapTo(pt, lot) { var LL = GC.lots && GC.lots.lib; if (!lot.geom) return null; if (inside(pt, lot.geom)) return 0; return LL ? LL.distTo(pt, lot.geom) : Infinity; }
+  function inLot(pt, lot) { var d = gapTo(pt, lot); return d == null || d <= NEAR; }
+  /** The lots a place is in or beside: inside a corridor first (the smallest: a bore over its crossing), then the nearest. */
+  function lotsAt(pt, l) {
+    var LL = GC.lots && GC.lots.lib, ar = function (g) { return LL ? LL.areaOf(g) : 0; };
+    return lots(l).map(function (lot) { return { lot: lot, d: gapTo(pt, lot) }; }).filter(function (x) { return x.d != null && x.d <= NEAR; })
+      .sort(function (a, b) { return a.d - b.d || ar(a.lot.geom) - ar(b.lot.geom); }).map(function (x) { return x.lot; });
+  }
+  /** Whose land: the asset's own landholder, else the lot's. */
+  function lhOf(a, lot) { return (a && a.lh) || (lot && lot.lh) || ''; }
   function centre(g) {
     var b = null; rings(g).forEach(function (poly) { (poly[0] || []).forEach(function (c) { b = b ? [Math.min(b[0], c[0]), Math.min(b[1], c[1]), Math.max(b[2], c[0]), Math.max(b[3], c[1])] : [c[0], c[1], c[0], c[1]]; }); });
     if (!b) return null;
@@ -224,55 +236,83 @@
   }
 
   // ---------- lots ----------
-  /** Adds lots from parcel features. Returns { added, had, skipped }. */
-  function addLots(feats, l) {
+  /** A dilapidation lot's values from the lot register (js/lots.js): the corridor, description, KPs and crew. */
+  function fromReg(w) {
+    var LL = GC.lots.lib, kp = LL.kpRange(w);
+    return { name: w.desc || '', ch: [w.pipe, kp].filter(Boolean).join(' '), crew: w.crew || '', pipe: w.pipe || '', kp0: typeof w.kp0 === 'number' ? w.kp0 : null, geom: w.geom && /Polygon/.test(w.geom.type) ? w.geom : null, lat: w.lat, lon: w.lon };
+  }
+  /** Adds the register's lots with these Lot IDs. Returns { added, had, skipped }. */
+  function addLots(ids, l) {
     l = l || layer(true);
     var have = {}; lots(l).forEach(function (x) { have[x.lp] = 1; });
     var out = { added: 0, had: 0, skipped: 0 }, add = [];
-    feats.forEach(function (f) {
-      var p = f.properties || {}, lp = String(p.lotplan || p.LOTPLAN || p.lot_plan || '').trim(), g = f.geometry;
-      if (!lp || !g || !/Polygon/.test(g.type)) { out.skipped++; return; }
-      if (have[lp]) { out.had++; return; }
-      have[lp] = 1;
-      var c = centre(g) || [0, 0];
-      add.push({ k: 'lot', time: lotTime(lp), lp: lp, name: p.name || ('Lot on ' + lp), lat: r7(c[1]), lon: r7(c[0]), geom: g, tenure: p.tenure || '', ch: p.chainage || '', area: Math.round(Math.abs(p.area_m2 || areaOf(g))), by: me(), t0: Date.now(), log: [{ id: global.Ink.uid(), t: Date.now(), by: me(), e: 'Lot added' }] });
-      out.added++;
+    ids.forEach(function (id) {
+      var w = GC.lots && GC.lots.get(id);
+      if (!w || w.lat == null || w.crew === 'Hydrotest') { out.skipped++; return; }
+      if (have[id]) { out.had++; return; }
+      have[id] = 1;
+      var r = fromReg(w), x = { k: 'lot', time: lotTime(id), lp: id, by: me(), t0: Date.now(), log: [{ id: global.Ink.uid(), t: Date.now(), by: me(), e: 'Lot added' }] };
+      Object.keys(r).forEach(function (k) { if (r[k] != null && r[k] !== '') x[k] = r[k]; });
+      add.push(x); out.added++;
     });
     if (add.length) { l.waypoints = items(l).concat(add); save(l); }
     return out;
   }
-  /** The parcels a "Parcels along …" layer lists that the corridor crosses (not easements, roads, or stretches with no parcel). */
-  function crossed(src) {
-    return (src.geojson.features || []).filter(function (f) {
-      var p = f.properties || {}; if (!f.geometry || !/Polygon/.test(f.geometry.type)) return false;
-      if (src.format === 'Parcels') return !(+p.within_m > 0) && !/easement|road|no parcel/i.test(p.class || '');
-      return true;
-    });
-  }
-  function addLotsDialog(back) {
-    var srcs = GC.project.layers.filter(function (x) { return x.kind === 'vector' && x.geojson && (x.format === 'Parcels' || x.format === 'Cadastre' || (x.geojson.features || []).some(function (f) { return f.properties && f.properties.lotplan; })); });
-    GC.modal('<div class="dl"><h2>Add lots</h2><p class="sub">Lots come from the Queensland cadastre. Road reserves and land with no lot on plan are left out.</p>' +
-      (srcs.length ? '<div class="list">' + srcs.map(function (s, i) {
-        var n = crossed(s).length;
-        return '<button class="item" data-i="' + i + '"><div class="grow"><b>' + esc(s.name) + '</b><small>' + n + ' lot' + (n === 1 ? '' : 's') + (s.format === 'Parcels' ? ' the alignment crosses' : '') + '</small></div></button>';
-      }).join('') + '</div>' : '<p class="hint">No parcel layer yet.</p>') +
-      '<p class="hint">To make one: open the design line’s ⋯ › <b>Parcels along the alignment…</b> (or a line’s card › More › Parcels along this line). One lot at a time: switch on Map › Lot boundaries, tap the lot, then <b>Add to dilapidation</b>.</p>' +
-      '<div class="actions"><button class="btn" data-a="no">Back</button></div></div>', function (el, close) {
-      el.querySelector('[data-a=no]').onclick = function () { close(); if (back) back(); };
-      [].forEach.call(el.querySelectorAll('[data-i]'), function (b) {
-        b.onclick = function () {
-          var r = addLots(crossed(srcs[+b.getAttribute('data-i')]));
-          close(); GC.toast('Added ' + r.added + ' lot' + (r.added === 1 ? '' : 's') + (r.had ? '; ' + r.had + ' already listed' : '') + '.', 'ok', 6000);
-          if (back) back();
-        };
+  /** Brings the lots up to date with the register (a newer revision moved a corridor or changed a description). */
+  function syncReg(l) {
+    if (!l || !GC.lots) return 0;
+    var n = 0, norm = function (v) { return v == null || v === '' ? null : v; };
+    lots(l).forEach(function (x) {
+      var w = GC.lots.get(x.lp); if (!w) return;
+      var r = fromReg(w), ch = [];
+      Object.keys(r).forEach(function (k) {
+        if (JSON.stringify(norm(r[k])) === JSON.stringify(norm(x[k]))) return;
+        if (norm(r[k]) == null) delete x[k]; else x[k] = r[k];
+        ch.push(k);
       });
+      if (ch.length) { touch(x, ch); n++; }
     });
+    if (n) save(l);
+    return n;
   }
-  /** From a lot's card (Map › Lot boundaries, js/cadastre.js). */
-  function addParcel(f) {
-    if (!on() || !GC.project) return;
-    var r = addLots([f]);
-    GC.toast(r.added ? 'Added ' + (f.properties && f.properties.lotplan) + ' to Dilapidation.' : r.had ? 'That lot is already in Dilapidation.' : 'That parcel has no lot/plan.', r.added ? 'ok' : 'warn');
+  /** + Add lots: the register's lots (not the hydrotests), filtered by pipeline, crew and when they start. */
+  function addLotsDialog(back) {
+    var LL = GC.lots && GC.lots.lib;
+    var reg = GC.lots ? GC.lots.lots().filter(function (w) { return !w.gone && w.crew !== 'Hydrotest' && w.lat != null; }).sort(LL.bySeq) : [];
+    var have = {}; lots(layer(false)).forEach(function (x) { have[x.lp] = 1; });
+    var f = { pipe: '', crew: '', when: '' }, uniq = function (k) { var o = {}; reg.forEach(function (w) { if (w[k]) o[w[k]] = 1; }); return Object.keys(o).sort(); };
+    var admin = GC.lots && GC.lots.canImport ? GC.lots.canImport() : true;
+    GC.modal('<div class="dl dl-addlots"><h2>Add lots</h2>' + (reg.length ? '<p class="sub">From the lot register. Tick the lots to survey; those already in Dilapidation are ticked and greyed.</p>' +
+      '<div class="in-bar"><select data-f="pipe"><option value="">Every pipeline</option>' + uniq('pipe').map(function (p) { return '<option value="' + esc(p) + '">' + esc(p + (LL.pipeName(p) ? ' · ' + LL.pipeName(p) : '')) + '</option>'; }).join('') + '</select>' +
+      '<select data-f="crew"><option value="">Every crew</option>' + uniq('crew').map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('') + '</select>' +
+      '<select data-f="when"><option value="">Any time</option>' + LL.WHEN.map(function (x) { return '<option value="' + x[0] + '">' + esc(x[1]) + '</option>'; }).join('') + '</select>' +
+      '<button class="btn" data-a="all">Tick all shown</button></div><div class="list dl-reglots"></div>'
+      : '<p class="hint">There is no lot register in this project yet, and Dilapidation lots come from it. ' + (admin ? 'Import it first: Lots › Import &amp; export.' : 'Ask an owner or admin to import it (Lots › Import &amp; export).') + '</p>') +
+      '<div class="actions"><button class="btn" data-a="no">Back</button>' + (reg.length ? '<button class="btn primary" data-a="go" disabled>Add</button>' : (admin && GC.lots ? '<button class="btn primary" data-a="imp">Import the lot register…</button>' : '')) + '</div></div>', function (el, close) {
+      el.querySelector('[data-a=no]').onclick = function () { close(); if (back) back(); };
+      var imp = el.querySelector('[data-a=imp]'); if (imp) imp.onclick = function () { close(); GC.lots.importDialog(); };
+      if (!reg.length) return;
+      var pick = {}, list = el.querySelector('.dl-reglots'), go = el.querySelector('[data-a=go]');
+      var shown = function () { return reg.filter(function (w) { return (!f.pipe || w.pipe === f.pipe) && (!f.crew || w.crew === f.crew) && (!f.when || LL.whenOf(w) === f.when); }); };
+      var count = function () { var n = Object.keys(pick).length; go.disabled = !n; go.textContent = n ? 'Add ' + n + ' lot' + (n === 1 ? '' : 's') : 'Add'; };
+      var paint = function () {
+        var rows = shown();
+        list.innerHTML = rows.length ? rows.map(function (w) {
+          var had = have[w.lot];
+          return '<label class="item dl-regl' + (had ? ' had' : '') + '"><input type="checkbox" data-id="' + esc(w.lot) + '"' + (had || pick[w.lot] ? ' checked' : '') + (had ? ' disabled' : '') + '><div class="grow"><b>' + esc(w.lot) + '</b> <span class="dl-chip" style="--c:' + LL.crewOf(w).c + '">' + esc(w.crew || '') + '</span>' +
+            '<small>' + esc([w.desc, [w.pipe, LL.kpRange(w)].filter(Boolean).join(' '), w.start ? LL.day(w.start) + ' to ' + LL.day(w.finish) : '', had ? 'already in Dilapidation' : ''].filter(Boolean).join(' · ')) + '</small></div></label>';
+        }).join('') : '<p class="hint">No lot matches.</p>';
+        [].forEach.call(list.querySelectorAll('input[data-id]'), function (c) { c.onchange = function () { var id = c.getAttribute('data-id'); if (c.checked) pick[id] = 1; else delete pick[id]; count(); }; });
+      };
+      [].forEach.call(el.querySelectorAll('[data-f]'), function (sl) { sl.onchange = function () { f[sl.getAttribute('data-f')] = sl.value; paint(); }; });
+      el.querySelector('[data-a=all]').onclick = function () { shown().forEach(function (w) { if (!have[w.lot]) pick[w.lot] = 1; }); paint(); count(); };
+      go.onclick = function () {
+        var r = addLots(Object.keys(pick));
+        close(); GC.toast('Added ' + r.added + ' lot' + (r.added === 1 ? '' : 's') + (r.had ? '; ' + r.had + ' already listed' : '') + '.', 'ok', 6000);
+        if (back) back();
+      };
+      paint();
+    });
   }
 
   // ---------- assets ----------
@@ -282,7 +322,7 @@
     var go = function (target) {
       var nos = assets(l).filter(function (a) { return a.lot === target.lp; }).map(function (a) { return a.no || 0; });
       var a = { k: 'asset', time: newTime(l), taken: Date.now(), ty: type.id, no: (nos.length ? Math.max.apply(null, nos) : 0) + 1, lot: target.lp, name: '', lat: p.lat, lon: p.lon, acc: p.acc, by: me() };
-      if (!inside(pt, target.geom)) a.out = true;
+      if (!inLot(pt, target)) a.out = true;
       if (late) a.late = { why: late, t: Date.now(), by: me() };
       logE(a, 'Captured: ' + typeOf(type.id).n + ' at ' + p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + (p.src === 'gps' ? ' (GPS ±' + Math.round(p.acc || 0) + ' m)' : ' (map centre: no GPS fix)'));
       if (late) logE(a, 'Not recorded pre-construction: ' + late);
@@ -418,15 +458,15 @@
     });
   }
   function lotsTab(body, close) {
-    var l = layer(false), all = lots(l).slice().sort(function (a, b) { return String(a.ch || '~').localeCompare(String(b.ch || '~')) || a.lp.localeCompare(b.lp); });
-    body.innerHTML = '<div class="in-bar"><button class="btn primary" data-a="add">+ Add lots</button><input type="search" class="dl-q" placeholder="Search lot, landholder" value="' + esc(st.lq) + '"></div><div class="list dl-lots"></div>';
+    var l = layer(false); syncReg(l); var all = byChainage(lots(l));
+    body.innerHTML = '<div class="in-bar"><button class="btn primary" data-a="add">+ Add lots</button><input type="search" class="dl-q" placeholder="Search lot, description, landholder" value="' + esc(st.lq) + '"></div><div class="list dl-lots"></div>';
     var paint = function () {
-      var s = st.lq.toLowerCase(), rows = all.filter(function (x) { return !s || (x.lp + ' ' + (x.name || '') + ' ' + (x.lh || '')).toLowerCase().indexOf(s) >= 0; });
+      var s = st.lq.toLowerCase(), rows = all.filter(function (x) { return !s || (x.lp + ' ' + (x.name || '') + ' ' + (x.lh || '') + ' ' + (x.ch || '')).toLowerCase().indexOf(s) >= 0; });
       body.querySelector('.dl-lots').innerHTML = rows.length ? rows.map(function (x) {
         var as = assetsOf(x, l).filter(function (a) { return !a.void; }), done = as.filter(function (a) { return a.pre && a.pre.st === 'done'; }).length;
         var cd = as.filter(function (a) { return a.post && a.post.st === 'done'; }).length, bad = as.filter(isBad).length;
-        return '<button class="item" data-lp="' + esc(x.lp) + '"><div class="grow"><b>' + esc(x.lp) + '</b> ' + chip(lotStage(x, l)) + '<small>' + esc([x.lh || 'Landholder not entered', x.ch, !as.length ? 'No assets yet' : x.coStart ? cd + ' of ' + as.length + ' assets closed out' + (bad ? ', ' + bad + ' damaged or not found' : '') : done + ' of ' + as.length + ' assets captured'].filter(Boolean).join(' · ')) + '</small></div></button>';
-      }).join('') : '<p class="hint">' + (all.length ? 'No lot matches.' : 'No lots yet: + Add lots brings in the lots the alignment crosses.') + '</p>';
+        return '<button class="item" data-lp="' + esc(x.lp) + '"><div class="grow"><b>' + esc(x.lp) + '</b> ' + chip(lotStage(x, l)) + '<small>' + esc([x.name, x.ch, x.lh, !as.length ? 'No assets yet' : x.coStart ? cd + ' of ' + as.length + ' assets closed out' + (bad ? ', ' + bad + ' damaged or not found' : '') : done + ' of ' + as.length + ' assets captured'].filter(Boolean).join(' · ')) + '</small></div></button>';
+      }).join('') : '<p class="hint">' + (all.length ? 'No lot matches.' : 'No lots yet: + Add lots picks them from the lot register.') + '</p>';
       [].forEach.call(body.querySelectorAll('[data-lp]'), function (b) { b.onclick = function () { var x = lots(l).filter(function (y) { return y.lp === b.getAttribute('data-lp'); })[0]; if (x) lotScreen(x); }; });
     };
     body.querySelector('.dl-q').oninput = function (e) { st.lq = e.target.value; paint(); };
@@ -446,9 +486,9 @@
     var lock = coDone ? '<div class="hint dl-lock">🔒 Close-out complete: marked by ' + esc(lot.postDone.by) + ' · ' + GC.fmtTime(lot.postDone.t) + '. The close-out answers and photos can no longer be changed; correct a mistake with <b>+ Addendum</b>.<div class="dl-seal" data-sg="post">Checking the record’s fingerprints…</div></div>'
       : locked ? '<div class="hint dl-lock">🔒 Pre-con complete: marked by ' + esc(lot.preDone.by) + ' · ' + GC.fmtTime(lot.preDone.t) + '. Its answers and photos can no longer be changed; correct a mistake with <b>+ Addendum</b> on the lot or the asset.<div class="dl-seal" data-sg="pre">Checking the record’s fingerprints…</div></div>' : '';
     GC.modal('<div class="dl"><div class="dl-head"><h2>' + esc(lot.lp) + '</h2>' + chip(stg) + '<span class="spacer"></span><button class="ib" data-a="x" aria-label="Close">✕</button></div>' +
-      '<p class="sub">' + esc([lot.name, lot.tenure, lot.ch, lot.area ? GC.fmtArea ? GC.fmtArea(lot.area) : lot.area + ' m²' : ''].filter(Boolean).join(' · ')) + '</p>' + upLine() + lock +
+      '<p class="sub">' + esc([lot.name, lot.ch, lot.crew].filter(Boolean).join(' · ')) + '</p>' + upLine() + lock +
       (coDone && locked ? '<div class="dl-seal small" data-sg="pre">Checking the pre-con fingerprints…</div>' : '') +
-      '<div class="dl-fields"><label>Landholder<input type="text" data-k="lh" value="' + esc(lot.lh || '') + '"></label><label>Contact<input type="text" data-k="ct" value="' + esc(lot.ct || '') + '" placeholder="Phone, email"></label>' +
+      '<div class="dl-fields"><label>Landholders<input type="text" data-k="lh" value="' + esc(lot.lh || '') + '" placeholder="Whose land the lot crosses"></label><label>Contact<input type="text" data-k="ct" value="' + esc(lot.ct || '') + '" placeholder="Phone, email"></label>' +
       '<label class="wide">Access notes<textarea data-k="notes" rows="2" placeholder="Gates, codes, dogs, where to park">' + esc(lot.notes || '') + '</textarea></label></div>' +
       '<div class="row-btns"><button class="btn' + (lot.pre || co ? '' : ' primary') + '" data-a="lotform">' + lf + '</button>' +
       (co ? '<button class="btn' + (lot.post ? '' : ' primary') + '" data-a="coform">' + cf + '</button>' : '') +
@@ -477,7 +517,7 @@
         inp.onchange = function () {
           var w = live(lot, l), k = inp.getAttribute('data-k'), v = inp.value.trim(), was = w[k] || ''; if (was === v) return;
           if (v) w[k] = v; else delete w[k]; touch(w, [k]);
-          logE(w, { lh: 'Landholder', ct: 'Contact', notes: 'Access notes' }[k] + (was ? ' changed from ' + q3(was) : ' set') + (v ? ' to ' + q3(v) : ' to nothing')); save(l); lot = w;
+          logE(w, { lh: 'Landholders', ct: 'Contact', notes: 'Access notes' }[k] + (was ? ' changed from ' + q3(was) : ' set') + (v ? ' to ' + q3(v) : ' to nothing')); save(l); lot = w;
         };
       });
       on_('[data-a=lotform]', function () { fillPre(lot, back); });
@@ -623,7 +663,7 @@
         if (sg === 'post') e.stage = 'post';
         if (p.src === 'gps') { e.lat = p.lat; e.lon = p.lon; }
         if (ph.length) e.ph = ph;
-        if (k === '_pos') { e.now = p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + ' ±' + Math.round(p.acc || 0) + ' m'; cur.lat = p.lat; cur.lon = p.lon; cur.acc = p.acc; var lt = lotOf(cur, l); if (lt && inside([p.lon, p.lat], lt.geom)) delete cur.out; else cur.out = true; touch(cur, ['lat', 'lon', 'acc', 'out']); }
+        if (k === '_pos') { e.now = p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + ' ±' + Math.round(p.acc || 0) + ' m'; cur.lat = p.lat; cur.lon = p.lon; cur.acc = p.acc; var lt = lotOf(cur, l); if (!lt || inLot([p.lon, p.lat], lt)) delete cur.out; else cur.out = true; touch(cur, ['lat', 'lon', 'acc', 'out']); }
         if (k === '_type') { e.now = typeOf(v).n; if (v === cur.ty) { qq('#ad-err').textContent = 'That is the type it has.'; return; } cur.ty = v; touch(cur, ['ty']); }
         if (k === '_note') e.was = '';
         cur.adds = (cur.adds || []).concat([e]);
@@ -675,7 +715,7 @@
   function assetScreen(a, back) {
     var l = layer(true); a = live(a, l);
     var lot = lotOf(a, l), s = aStage(a, lot), t = typeOf(a.ty), ed = canEdit(a), x = a.pre, again = function () { assetScreen(a, back); };
-    var rows = [['Type', t.n], ['Lot', (a.lot || '') + (lot && lot.lh ? ' · ' + lot.lh : '')], ['Position', a.lat.toFixed(6) + ', ' + a.lon.toFixed(6) + (a.acc != null ? ' · ±' + Math.round(a.acc) + ' m' : '')],
+    var rows = [['Type', t.n], ['Lot', (a.lot || '') + (lot && lot.name ? ' · ' + lot.name : '')], ['Landholder', lhOf(a, lot)], ['Position', a.lat.toFixed(6) + ', ' + a.lon.toFixed(6) + (a.acc != null ? ' · ±' + Math.round(a.acc) + ' m' : '')],
       ['Added', (a.by || '') + ' · ' + GC.fmtTime(a.taken || a.time)]];
     if (a.geom) rows.push([a.geom.type === 'Polygon' ? 'Area' : 'Length', a.geom.type === 'Polygon' ? (GC.fmtArea ? GC.fmtArea(areaOf(a.geom)) : Math.round(areaOf(a.geom)) + ' m²') : GC.fmtDist(Geo.pathLength(a.geom.coordinates))]);
     if (x) rows.push(['Pre-con', (x.st === 'done' ? 'Completed by ' + (x.by || '') + ' · ' + GC.fmtTime(x.t1) : 'Started ' + GC.fmtTime(x.t0) + ' (draft)') + (condOf(x) ? ' · condition ' + CONDS[condOf(x) - 1] : '') + ' · ' + photoCount(x) + ' photos']);
@@ -687,7 +727,8 @@
     if (a.void) rows.push(['Void', a.void.why + ' (' + a.void.by + ', ' + GC.fmtTime(a.void.t) + ')']);
     GC.modal('<div class="dl"><div class="dl-head"><h2>' + esc(code(a, l)) + '</h2>' + aChip(s) + '<span class="spacer"></span><button class="ib" data-a="x" aria-label="Close">✕</button></div>' +
       '<label class="field">Name<input type="text" id="dl-an" value="' + esc(a.name || '') + '" placeholder="e.g. Northern boundary fence"' + (a.void ? ' disabled' : '') + '></label>' +
-      (a.out ? '<p class="hint warn">Outside the boundary of ' + esc(a.lot) + ': check its position.</p>' : '') +
+      '<label class="field">Landholder<input type="text" id="dl-alh" value="' + esc(a.lh || '') + '" placeholder="' + esc(lot && lot.lh ? lot.lh : 'Whose land it is on') + '"' + (a.void ? ' disabled' : '') + '></label>' +
+      (a.out ? '<p class="hint warn">More than ' + NEAR + ' m outside the corridor of ' + esc(a.lot) + ': check its position.</p>' : '') +
       '<table class="gb-data">' + rows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>' +
       '<label class="field">Notes<textarea id="dl-notes" rows="2"' + (a.void ? ' disabled' : '') + '>' + esc(a.notes || '') + '</textarea></label>' +
       (isBad(a) ? '<p class="hint warn dl-badline">' + esc(chgOf(a)) + ' at close-out' + (y.c && y.c.change ? ': ' + esc(y.c.change) : '') + '</p>' : '') +
@@ -702,6 +743,7 @@
       qq('[data-a=x]').onclick = close;
       qq('[data-a=back]').onclick = function () { if (back) back(); else close(); };
       qq('#dl-an').onchange = function () { var w = live(a, l), v = qq('#dl-an').value.trim(), was = w.name || ''; if (was === v) return; w.name = v; touch(w, ['name']); logE(w, 'Name' + (was ? ' changed from ' + q3(was) : ' set') + ' to ' + (v ? q3(v) : 'nothing')); save(l); };
+      if (qq('#dl-alh')) qq('#dl-alh').onchange = function () { var w = live(a, l), v = qq('#dl-alh').value.trim(), was = w.lh || ''; if (was === v) return; if (v) w.lh = v; else delete w.lh; touch(w, ['lh']); logE(w, 'Landholder' + (was ? ' changed from ' + q3(was) : ' set') + ' to ' + (v ? q3(v) : 'nothing')); save(l); };
       qq('#dl-notes').onchange = function () { var w = live(a, l), v = qq('#dl-notes').value.trim(), was = w.notes || ''; if (was === v) return; if (v) w.notes = v; else delete w.notes; touch(w, ['notes']); logE(w, 'Notes' + (was ? ' changed from ' + q3(was) : ' set') + ' to ' + (v ? q3(v) : 'nothing')); save(l); };
       paintAdds(el, a);
       if (qq('[data-a=add]')) qq('[data-a=add]').onclick = function () { addendum(a, again, lot.postDone ? 'post' : 'pre'); };
@@ -711,7 +753,7 @@
       if (qq('[data-a=shape]')) qq('[data-a=shape]').onclick = function () { drawShape(a, back); };
       if (qq('[data-a=move]')) qq('[data-a=move]').onclick = function () {
         var p = where(); if (p.src !== 'gps') { GC.toast('No GPS fix yet: wait for one, then try again.', 'warn'); if (GC.gps) GC.gps.start(); return; }
-        var w = live(a, l), was = w.lat.toFixed(6) + ', ' + w.lon.toFixed(6); w.lat = p.lat; w.lon = p.lon; w.acc = p.acc; var lt = lotOf(w, l); if (lt && inside([p.lon, p.lat], lt.geom)) delete w.out; else w.out = true;
+        var w = live(a, l), was = w.lat.toFixed(6) + ', ' + w.lon.toFixed(6); w.lat = p.lat; w.lon = p.lon; w.acc = p.acc; var lt = lotOf(w, l); if (!lt || inLot([p.lon, p.lat], lt)) delete w.out; else w.out = true;
         touch(w, ['lat', 'lon', 'acc', 'out']); logE(w, 'Moved from ' + was + ' to ' + p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + ' (GPS ±' + Math.round(p.acc || 0) + ' m)'); save(l); GC.toast('Moved to your position (±' + Math.round(p.acc || 0) + ' m).', 'ok'); again();
       };
       if (qq('[data-a=type]')) qq('[data-a=type]').onclick = function () {
@@ -745,13 +787,13 @@
 
   // ---------- the active asset database ----------
   var VIEWS = [['', 'All assets'], ['todo', 'To capture'], ['open', 'Captured, lot not complete'], ['ptodo', 'To close out'], ['damaged', 'Damaged at close-out'], ['notfound', 'Not found at close-out'],
-    ['late', 'Not recorded pre-con'], ['out', 'Outside their lot'], ['void', 'Void']];
-  var COLS = [['code', 'Asset ID'], ['type', 'Type'], ['name', 'Name'], ['lot', 'Lot'], ['lh', 'Landholder'], ['ch', 'Chainage'], ['stage', 'Stage'], ['cond', 'Pre-con condition'],
+    ['late', 'Not recorded pre-con'], ['out', 'Outside their lot’s corridor'], ['void', 'Void']];
+  var COLS = [['code', 'Asset ID'], ['type', 'Type'], ['name', 'Name'], ['lot', 'Lot'], ['lh', 'Landholder'], ['ch', 'KP'], ['stage', 'Stage'], ['cond', 'Pre-con condition'],
     ['now', 'Current condition'], ['chg', 'Change'], ['date', 'Last inspected'], ['by', 'By'], ['ph', 'Photos']];
   function rowsOf(l) {
     return assets(l).map(function (a) {
       var lot = lotOf(a, l), x = a.pre, y = a.post, s = aStage(a, lot), last = y || x, cy = condOf(y);
-      return { a: a, code: code(a, l), type: typeOf(a.ty).n, name: a.name || '', lot: a.lot || '', lh: lot ? lot.lh || '' : '', ch: lot ? lot.ch || '' : '', stage: s, stageN: A_ST[s], cond: condOf(x),
+      return { a: a, code: code(a, l), type: typeOf(a.ty).n, name: a.name || '', lot: a.lot || '', lh: lhOf(a, lot), ch: lot ? lot.ch || '' : '', stage: s, stageN: A_ST[s], cond: condOf(x),
         now: cy || (y && gone(chgOf(a)) ? null : condOf(x)), chg: chgOf(a), date: last ? last.t1 || last.t0 : null, by: last ? last.by || '' : '', ph: photoCount(x) + photoCount(y) };
     });
   }
@@ -828,8 +870,8 @@
           if (have[key]) { had++; return; }
           var c = g.type === 'Point' ? g.coordinates : g.type === 'LineString' ? g.coordinates[Math.floor(g.coordinates.length / 2)] : g.type === 'MultiLineString' ? g.coordinates[0][0] : g.coordinates[0];
           if (!c || !isFinite(c[0])) return;
-          var lot = ls.filter(function (x) { return inside(c, x.geom); })[0];
-          if (!lot && g.type === 'LineString') lot = ls.filter(function (x) { return g.coordinates.some(function (q2) { return inside(q2, x.geom); }); })[0];
+          var lot = lotsAt(c, l)[0];
+          if (!lot && g.type === 'LineString') g.coordinates.some(function (q2) { lot = lotsAt(q2, l)[0]; return !!lot; });
           if (!lot) { outside++; return; }
           nos[lot.lp] = (nos[lot.lp] || 0) + 1;
           var ty = fixed || guess(p.type || p.TYPE || p.asset_type || p.class || nm) || 'other';
@@ -916,29 +958,29 @@
     var live_ = list.filter(function (a) { return !a.void; });
     // Summary: a row per lot
     sheets.push({ name: X.sheetName('Summary', used), first: true, freeze: 1, pre: head(title + ' — summary', lotList.length + ' lot' + (lotList.length === 1 ? '' : 's') + ', ' + list.length + ' asset' + (list.length === 1 ? '' : 's') + ' · made ' + GC.fmtTime(made) + ' by ' + me()),
-      cols: [{ h: 'Lot on plan', w: 16 }, { h: 'Name', w: 26 }, { h: 'Landholder', w: 22 }, { h: 'Contact', w: 20 }, { h: 'Chainage', w: 20 }, { h: 'Tenure', w: 16 }, { h: 'Status', w: 20 }, { h: 'Assets', w: 8 }, { h: 'Captured', w: 9 }, { h: 'Pre-con complete', w: 17 }, { h: 'By', w: 16 },
+      cols: [{ h: 'Lot', w: 13 }, { h: 'Description', w: 30 }, { h: 'Landholders', w: 22 }, { h: 'Contact', w: 20 }, { h: 'KP', w: 22 }, { h: 'Crew', w: 16 }, { h: 'Status', w: 20 }, { h: 'Assets', w: 8 }, { h: 'Captured', w: 9 }, { h: 'Pre-con complete', w: 17 }, { h: 'By', w: 16 },
         { h: 'Close-out started', w: 17 }, { h: 'Closed out', w: 9 }, { h: 'Damaged', w: 9 }, { h: 'Not found', w: 9 }, { h: 'Not recorded pre-con', w: 11 }, { h: 'Close-out complete', w: 17 }, { h: 'By', w: 16 }, { h: 'Access notes', w: 36 }],
       rows: lotList.map(function (x) {
         var as = assetsOf(x, l).filter(function (a) { return !a.void; }), ch = function (v) { return as.filter(function (a) { return chgOf(a) === v; }).length; };
-        return [t(x.lp, ST.bold), t(x.name), t(x.lh), t(x.ct), t(x.ch), t(x.tenure), t(LOT_ST[lotStage(x, l)].n), n(as.length), n(as.filter(function (a) { return a.pre && a.pre.st === 'done'; }).length), dt(x.preDone && x.preDone.t), t(x.preDone ? x.preDone.by : ''),
+        return [t(x.lp, ST.bold), t(x.name), t(x.lh), t(x.ct), t(x.ch), t(x.crew), t(LOT_ST[lotStage(x, l)].n), n(as.length), n(as.filter(function (a) { return a.pre && a.pre.st === 'done'; }).length), dt(x.preDone && x.preDone.t), t(x.preDone ? x.preDone.by : ''),
           dt(x.coStart && x.coStart.t), x.coStart ? n(as.filter(function (a) { return a.post && a.post.st === 'done'; }).length) : t(''), x.coStart ? n(ch('Damaged')) : t(''), x.coStart ? n(ch('Not found')) : t(''),
           n(as.filter(function (a) { return a.late; }).length || null), dt(x.postDone && x.postDone.t), t(x.postDone ? x.postDone.by : ''), t(x.notes)];
       }), cf: [{ col: 6, rules: [{ f: 'OR({c}="Pre-con complete",{c}="Close-out complete")', dx: DX.green }, { f: 'OR({c}="Pre-con in progress",{c}="Close-out in progress")', dx: DX.amber }, { f: '{c}="Not started"', dx: DX.grey }] },
         { col: 13, rules: [{ f: 'AND(ISNUMBER({c}),{c}>0)', dx: DX.red }] }, { col: 14, rules: [{ f: 'AND(ISNUMBER({c}),{c}>0)', dx: DX.red }] }] });
     // Assets: the database
     sheets.push({ name: X.sheetName('Assets', used), freeze: 1, pre: head('Assets', 'Every asset, as in Dilapidation › Assets. Condition: 1 Very poor … 5 Very good.'),
-      cols: [{ h: 'Asset ID', w: 20 }, { h: 'Type', w: 20 }, { h: 'Name', w: 26 }, { h: 'Lot on plan', w: 16 }, { h: 'Landholder', w: 20 }, { h: 'Stage', w: 17 }, { h: 'Condition', w: 14 }, { h: 'Existing damage', w: 36 }, { h: 'Pre-con date', w: 17 }, { h: 'By', w: 16 }, { h: 'Photos', w: 8 },
+      cols: [{ h: 'Asset ID', w: 20 }, { h: 'Type', w: 20 }, { h: 'Name', w: 26 }, { h: 'Lot', w: 13 }, { h: 'Landholder', w: 20 }, { h: 'Stage', w: 17 }, { h: 'Condition', w: 14 }, { h: 'Existing damage', w: 36 }, { h: 'Pre-con date', w: 17 }, { h: 'By', w: 16 }, { h: 'Photos', w: 8 },
         { h: 'Condition now', w: 14 }, { h: 'Change', w: 12 }, { h: 'Close-out date', w: 17 }, { h: 'Close-out by', w: 16 },
         { h: 'Latitude', w: 12 }, { h: 'Longitude', w: 12 }, { h: 'GPS ± (m)', w: 9 }, { h: 'MGA zone', w: 9 }, { h: 'Easting', w: 12 }, { h: 'Northing', w: 12 }, { h: 'Notes', w: 36 }],
       rows: list.map(function (a) {
         var lot = lotOf(a, l), x = a.pre, y = a.post, dmg = x && x.a ? x.a.damage || '' : '';
-        return [t(code(a, l), ST.bold), t(typeOf(a.ty).n), t(a.name), t(a.lot), t(lot ? lot.lh : ''), t(A_ST[aStage(a, lot)]), cnd(x), t(dmg), dt(x && (x.t1 || x.t0)), t(x ? x.by : ''), n(photoCount(x) + photoCount(y) || (x || y ? 0 : null)),
+        return [t(code(a, l), ST.bold), t(typeOf(a.ty).n), t(a.name), t(a.lot), t(lhOf(a, lot)), t(A_ST[aStage(a, lot)]), cnd(x), t(dmg), dt(x && (x.t1 || x.t0)), t(x ? x.by : ''), n(photoCount(x) + photoCount(y) || (x || y ? 0 : null)),
           cnd(y), t(chgOf(a)), dt(y && (y.t1 || y.t0)), t(y ? y.by : ''), n(a.lat), n(a.lon), n(a.acc)].concat(mga(a), [t((a.late ? 'Not recorded pre-construction: ' + a.late.why + '. ' : '') + (a.out ? 'Outside the lot boundary. ' : '') + (a.void ? 'Void: ' + a.void.why + '. ' : '') + (a.notes || ''))]);
       }), cf: [stageCf(5), condCf(6), condCf(11), chgCf(12)] });
     // Comparison: pre-con against close-out, an asset a row (lots whose close-out has started, and assets closed out)
     var cmp = live_.filter(function (a) { var lot = lotOf(a, l); return a.post || (lot && lot.coStart); });
     if (cmp.length) sheets.push({ name: X.sheetName('Comparison', used), freeze: 1, pre: head('Comparison', 'Each asset at pre-con and at close-out. Damaged and Not found are in red.'),
-      cols: [{ h: 'Asset ID', w: 20 }, { h: 'Type', w: 20 }, { h: 'Name', w: 24 }, { h: 'Lot on plan', w: 16 }, { h: 'Pre-con condition', w: 14 }, { h: 'Existing damage', w: 32 }, { h: 'Pre-con date', w: 17 }, { h: 'Pre-con photos', w: 9 },
+      cols: [{ h: 'Asset ID', w: 20 }, { h: 'Type', w: 20 }, { h: 'Name', w: 24 }, { h: 'Lot', w: 13 }, { h: 'Pre-con condition', w: 14 }, { h: 'Existing damage', w: 32 }, { h: 'Pre-con date', w: 17 }, { h: 'Pre-con photos', w: 9 },
         { h: 'Close-out condition', w: 14 }, { h: 'Change', w: 12 }, { h: 'What changed', w: 40 }, { h: 'Close-out date', w: 17 }, { h: 'By', w: 16 }, { h: 'Close-out photos', w: 9 }, { h: 'Close-out', w: 14 }],
       rows: cmp.map(function (a) {
         var x = a.pre, y = a.post;
@@ -959,7 +1001,7 @@
       var addQ = function (it) { if (it.t !== 'head' && it.t !== 'sig' && !seen[it.id]) { seen[it.id] = 1; qs.push(it); } };
       (cur ? cur.items : []).forEach(addQ); rs.forEach(function (r) { r.x.items.forEach(addQ); });
       var isLot = rs[0].w.k === 'lot', sg = rs[0].sg;
-      var base = isLot ? [{ h: 'Lot on plan', w: 16 }, { h: 'Landholder', w: 20 }] : [{ h: 'Asset ID', w: 20 }, { h: 'Name', w: 24 }, { h: 'Lot on plan', w: 16 }];
+      var base = isLot ? [{ h: 'Lot', w: 13 }, { h: 'Landholders', w: 20 }] : [{ h: 'Asset ID', w: 20 }, { h: 'Name', w: 24 }, { h: 'Lot', w: 13 }];
       base = base.concat([{ h: 'Status', w: 11 }, { h: 'Date', w: 17 }, { h: 'Inspector', w: 16 }]);
       var qcols = qs.map(function (it) { var h = it.q + (it.unit ? ' (' + it.unit + ')' : '') + (it.t === 'photo' ? ' (photos)' : ''); return { h: h, w: Math.min(34, Math.max(12, Math.round(h.length * 0.6) + 4)) }; });
       var sh = { name: X.sheetName(rs[0].x.fn, used), freeze: isLot ? 1 : 2, headHt: 48, pre: head(rs[0].x.fn, (sg === 'post' ? 'Close-out. ' : 'Pre-construction. ') + 'One row per ' + (isLot ? 'lot' : 'asset') + ', one column per question. Photos: the number taken.'),
@@ -987,19 +1029,19 @@
     // assets first recorded at close-out
     var late = list.filter(function (a) { return a.late; });
     if (late.length) sheets.push({ name: X.sheetName('Not recorded pre-con', used), freeze: 1, pre: head('Not recorded pre-construction', 'Assets first recorded at close-out, with why they were not recorded at pre-con.'),
-      cols: [{ h: 'Asset ID', w: 20 }, { h: 'Type', w: 20 }, { h: 'Name', w: 24 }, { h: 'Lot on plan', w: 16 }, { h: 'Why not recorded at pre-con', w: 44 }, { h: 'Recorded', w: 17 }, { h: 'By', w: 16 }, { h: 'Condition now', w: 14 }, { h: 'Change', w: 12 }, { h: 'Comments', w: 40 }, { h: 'Photos', w: 8 }, { h: 'Latitude', w: 12 }, { h: 'Longitude', w: 12 }],
+      cols: [{ h: 'Asset ID', w: 20 }, { h: 'Type', w: 20 }, { h: 'Name', w: 24 }, { h: 'Lot', w: 13 }, { h: 'Why not recorded at pre-con', w: 44 }, { h: 'Recorded', w: 17 }, { h: 'By', w: 16 }, { h: 'Condition now', w: 14 }, { h: 'Change', w: 12 }, { h: 'Comments', w: 40 }, { h: 'Photos', w: 8 }, { h: 'Latitude', w: 12 }, { h: 'Longitude', w: 12 }],
       rows: late.map(function (a) { var y = a.post; return [t(code(a, l), ST.bold), t(typeOf(a.ty).n), t(a.name), t(a.lot), t(a.late.why), dt(a.late.t), t(a.late.by), cnd(y), t(chgOf(a)), t(y ? [y.c.change, y.a.note].filter(Boolean).join('\n') : ''), n(photoCount(y)), n(a.lat), n(a.lon)]; }),
       cf: [chgCf(8)] });
     // every failed item, pre-con and close-out
     if (fails.length) sheets.push({ name: X.sheetName('Failed items', used), freeze: 1, pre: head('Failed items', 'Every answer that fails its question’s rule, at pre-con and at close-out.'),
-      cols: [{ h: 'Record', w: 20 }, { h: 'Lot on plan', w: 16 }, { h: 'Stage', w: 11 }, { h: 'Form', w: 28 }, { h: 'Question', w: 32 }, { h: 'Answer', w: 18 }, { h: 'Comment', w: 44 }, { h: 'Photos', w: 8 }, { h: 'Date', w: 17 }, { h: 'By', w: 16 }],
+      cols: [{ h: 'Record', w: 20 }, { h: 'Lot', w: 13 }, { h: 'Stage', w: 11 }, { h: 'Form', w: 28 }, { h: 'Question', w: 32 }, { h: 'Answer', w: 18 }, { h: 'Comment', w: 44 }, { h: 'Photos', w: 8 }, { h: 'Date', w: 17 }, { h: 'By', w: 16 }],
       rows: fails.map(function (r) { var isLot = r.w.k === 'lot', x = r.x; return [t(isLot ? r.w.lp : code(r.w, l), ST.bold), t(isLot ? r.w.lp : r.w.lot), t(STAGE_N[r.sg]), t(x.fn), t(r.it.q), t(lib.answerText(r.it, x)), t(x.c[r.it.id] || ''), n((x.p[r.it.id] || []).length), dt(x.t1 || x.t0), t(x.by)]; }),
       cf: [{ col: 5, rules: [{ f: 'LEN({c})>0', dx: DX.red }] }] });
     // every addendum
     var adds = [];
     lotList.concat(list).forEach(function (w) { addsFor(w).forEach(function (e) { adds.push({ w: w, e: e }); }); });
     if (adds.length) sheets.push({ name: X.sheetName('Addenda', used), freeze: 1, pre: head('Addenda', 'Corrections made after a lot was locked. The record keeps what was captured; each addendum is beside it.'),
-      cols: [{ h: 'Record', w: 20 }, { h: 'Lot on plan', w: 16 }, { h: 'Stage', w: 11 }, { h: 'Date', w: 17 }, { h: 'By', w: 16 }, { h: 'Corrects', w: 28 }, { h: 'Recorded', w: 28 }, { h: 'Correction', w: 28 }, { h: 'Why', w: 44 }, { h: 'Photos', w: 8 }],
+      cols: [{ h: 'Record', w: 20 }, { h: 'Lot', w: 13 }, { h: 'Stage', w: 11 }, { h: 'Date', w: 17 }, { h: 'By', w: 16 }, { h: 'Corrects', w: 28 }, { h: 'Recorded', w: 28 }, { h: 'Correction', w: 28 }, { h: 'Why', w: 44 }, { h: 'Photos', w: 8 }],
       rows: adds.map(function (r) { var e = r.e, isLot = r.w.k === 'lot'; return [t(isLot ? r.w.lp : code(r.w, l), ST.bold), t(isLot ? r.w.lp : r.w.lot), t(STAGE_N[e.stage || 'pre']), dt(e.t), t(e.by), t(e.qn), t(e.was), t(e.now), t(e.why), n((e.ph || []).length)]; }) });
     return X.book(sheets).then(function (b) { var nm = (title + ' ' + new Date(made).toISOString().slice(0, 10)).replace(/[\\/:*?"<>|]+/g, ' ') + '.xlsx'; if (keep) return { blob: b, name: nm }; GC.saveBlob(b, nm); });
   }
@@ -1010,8 +1052,26 @@
     var m = /(\d+)\s*\+\s*(\d+(?:\.\d+)?)/.exec(String(ch || '')); if (m) return +m[1] * 1000 + +m[2];
     var n = parseFloat(String(ch || '').replace(/[^\d.]/g, '')); return isFinite(n) ? n : null;
   }
-  /** Lots in chainage order (those without a chainage last). */
-  function byChainage(ls) { return ls.slice().sort(function (a, b) { var p = chNum(a.ch), q2 = chNum(b.ch); return (p == null) - (q2 == null) || (p || 0) - (q2 || 0) || a.lp.localeCompare(b.lp); }); }
+  /** Lots by pipeline (the pipelines, then the facilities), then KP. */
+  function byChainage(ls) {
+    var kpOf = function (x) { return typeof x.kp0 === 'number' ? x.kp0 * 1000 : chNum(x.ch); }, line = {};
+    ls.forEach(function (x) { if (typeof x.kp0 === 'number') line[x.pipe || ''] = 1; }); // pipelines (with KPs) before facilities
+    return ls.slice().sort(function (a, b) { var p = kpOf(a), q2 = kpOf(b); return (line[b.pipe || ''] || 0) - (line[a.pipe || ''] || 0) || String(a.pipe || '~').localeCompare(String(b.pipe || '~')) || (p == null) - (q2 == null) || (p || 0) - (q2 || 0) || a.lp.localeCompare(b.lp); });
+  }
+  /** Lots grouped by pipeline (in order): [{ pipe, name, lots, from, to }] with the KP text at each end. */
+  function byPipe(ls) {
+    var out = [], cur = null;
+    byChainage(ls).forEach(function (x) {
+      var p = x.pipe || '';
+      if (!cur || cur.pipe !== p) { cur = { pipe: p, name: p && GC.lots ? GC.lots.lib.pipeName(p) : '', lots: [] }; out.push(cur); }
+      cur.lots.push(x);
+    });
+    out.forEach(function (g) {
+      var k = g.lots.filter(function (x) { return typeof x.kp0 === 'number'; });
+      if (k.length && GC.lots) { var b = GC.lots.get(k[k.length - 1].lp); g.from = 'KP ' + k[0].kp0.toFixed(3); g.to = 'KP ' + (b && typeof b.kp1 === 'number' ? b.kp1 : k[k.length - 1].kp0).toFixed(3); }
+    });
+    return out;
+  }
   /** The counts for the progress view and the weekly report: lots at each status, assets, and the last 7 days. */
   function progressOf(l, now) {
     now = now || Date.now();
@@ -1031,13 +1091,13 @@
     return '\ufeff' + rows.map(function (r) { return r.map(q4).join(','); }).join('\r\n') + '\r\n'; // the mark tells Excel it is UTF-8
   }
   function when(t) { if (!t) return ''; var d = new Date(t); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()); }
-  /** The lot register as CSV: a row per lot, in chainage order. */
+  /** The dilapidation lots as CSV: a row per lot, by pipeline and KP. */
   function lotsCsv(ls, l) {
     l = l || layer(false);
-    return csvText([['Lot on plan', 'Name', 'Landholder', 'Contact', 'Chainage', 'Tenure', 'Area (m2)', 'Status', 'Assets', 'Captured', 'Pre-con complete', 'By', 'Close-out started', 'Closed out', 'Damaged', 'Not found', 'Not recorded pre-con', 'Close-out complete', 'By', 'Access notes']]
+    return csvText([['Lot', 'Description', 'Landholders', 'Contact', 'KP', 'Crew', 'Status', 'Assets', 'Captured', 'Pre-con complete', 'By', 'Close-out started', 'Closed out', 'Damaged', 'Not found', 'Not recorded pre-con', 'Close-out complete', 'By', 'Access notes']]
       .concat(byChainage(ls || lots(l)).map(function (x) {
         var as = assetsOf(x, l).filter(function (a) { return !a.void; }), ch = function (v) { return as.filter(function (a) { return chgOf(a) === v; }).length; };
-        return [x.lp, x.name, x.lh, x.ct, x.ch, x.tenure, x.area, LOT_ST[lotStage(x, l)].n, as.length, as.filter(function (a) { return a.pre && a.pre.st === 'done'; }).length, when(x.preDone && x.preDone.t), x.preDone ? x.preDone.by : '',
+        return [x.lp, x.name, x.lh, x.ct, x.ch, x.crew, LOT_ST[lotStage(x, l)].n, as.length, as.filter(function (a) { return a.pre && a.pre.st === 'done'; }).length, when(x.preDone && x.preDone.t), x.preDone ? x.preDone.by : '',
           when(x.coStart && x.coStart.t), x.coStart ? as.filter(function (a) { return a.post && a.post.st === 'done'; }).length : '', x.coStart ? ch('Damaged') : '', x.coStart ? ch('Not found') : '', as.filter(function (a) { return a.late; }).length || '',
           when(x.postDone && x.postDone.t), x.postDone ? x.postDone.by : '', x.notes];
       })));
@@ -1045,10 +1105,10 @@
   /** The asset register as CSV: a row per asset. */
   function assetsCsv(list, l) {
     l = l || layer(false);
-    return csvText([['Asset ID', 'Type', 'Name', 'Lot on plan', 'Landholder', 'Stage', 'Pre-con condition', 'Existing damage', 'Pre-con date', 'By', 'Condition now', 'Change', 'What changed', 'Close-out date', 'By', 'Photos', 'Latitude', 'Longitude', 'GPS accuracy (m)', 'Not recorded pre-con', 'Void', 'Notes']]
+    return csvText([['Asset ID', 'Type', 'Name', 'Lot', 'Landholder', 'Stage', 'Pre-con condition', 'Existing damage', 'Pre-con date', 'By', 'Condition now', 'Change', 'What changed', 'Close-out date', 'By', 'Photos', 'Latitude', 'Longitude', 'GPS accuracy (m)', 'Not recorded pre-con', 'Void', 'Notes']]
       .concat(list.map(function (a) {
         var lot = lotOf(a, l), x = a.pre, y = a.post, c1 = condOf(x), c2 = condOf(y);
-        return [code(a, l), typeOf(a.ty).n, a.name, a.lot, lot ? lot.lh : '', A_ST[aStage(a, lot)], c1 ? CONDS[c1 - 1] : '', x && x.a ? x.a.damage : '', when(x && (x.t1 || x.t0)), x ? x.by : '',
+        return [code(a, l), typeOf(a.ty).n, a.name, a.lot, lhOf(a, lot), A_ST[aStage(a, lot)], c1 ? CONDS[c1 - 1] : '', x && x.a ? x.a.damage : '', when(x && (x.t1 || x.t0)), x ? x.by : '',
           c2 ? CONDS[c2 - 1] : '', chgOf(a), y && y.c ? y.c.change : '', when(y && (y.t1 || y.t0)), y ? y.by : '', photoCount(x) + photoCount(y), a.lat, a.lon, a.acc, a.late ? a.late.why : '', a.void ? a.void.why : '', a.notes];
       })));
   }
@@ -1057,13 +1117,15 @@
     var l = layer(false), P = progressOf(l), keys = Object.keys(LOT_ST);
     var tile = function (num, lab, sub, col) { return '<div class="dl-tile"' + (col ? ' style="--c:' + col + '"' : '') + '><b>' + num + '</b><span>' + esc(lab) + '</span>' + (sub != null ? '<small>' + esc(sub) + '</small>' : '') + '</div>'; };
     var names = function (ls) { return ls.map(function (x) { return x.lp; }).join(', '); }, W = P.week;
-    var first = P.lots.filter(function (x) { return chNum(x.ch) != null; }), lo = first[0], hi = first[first.length - 1];
     body.innerHTML = '<div class="dl-prog">' + (P.n ? '' : '<p class="hint">No lots yet: Lots › + Add lots.</p>') +
       '<div class="dl-tiles">' + tile(P.n, 'Lots') + keys.map(function (k) { return tile(P.by[k], LOT_ST[k].n, P.pct(k) + '%', LOT_ST[k].c); }).join('') + '</div>' +
       (P.n ? '<div class="dl-bar">' + keys.filter(function (k) { return P.by[k]; }).map(function (k) { return '<span style="flex:' + P.by[k] + ';--c:' + LOT_ST[k].c + '" title="' + esc(LOT_ST[k].n + ': ' + P.by[k]) + '"></span>'; }).join('') + '</div>' : '') +
-      '<h3>Along the alignment</h3><p class="hint">Each lot in chainage order, coloured by its status. Tap one to open it.</p>' +
-      '<div class="dl-strip">' + P.lots.map(function (x) { var s = P.stage[x.lp]; return '<button data-lp="' + esc(x.lp) + '" style="--c:' + LOT_ST[s].c + '" title="' + esc(x.lp + (x.ch ? ' · ' + x.ch : '') + ' · ' + LOT_ST[s].n) + '"></button>'; }).join('') + '</div>' +
-      (lo ? '<div class="dl-ends"><span>' + esc(lo.ch) + '</span><span>' + esc(hi.ch) + '</span></div>' : '') +
+      '<h3>Along the alignment</h3><p class="hint">Each pipeline’s lots in KP order, coloured by their status. Tap one to open it.</p>' +
+      byPipe(P.lots).map(function (g) {
+        return (g.pipe ? '<div class="dl-pipe"><b>' + esc(g.pipe) + '</b>' + (g.name ? ' ' + esc(g.name) : '') + '</div>' : '') +
+          '<div class="dl-strip">' + g.lots.map(function (x) { var s = P.stage[x.lp]; return '<button data-lp="' + esc(x.lp) + '" style="--c:' + LOT_ST[s].c + '" title="' + esc(x.lp + (x.ch ? ' · ' + x.ch : '') + ' · ' + LOT_ST[s].n) + '"></button>'; }).join('') + '</div>' +
+          (g.from ? '<div class="dl-ends"><span>' + esc(g.from) + '</span><span>' + esc(g.to) + '</span></div>' : '');
+      }).join('') +
       '<h3>Assets</h3><div class="dl-tiles">' + tile(P.assets, 'Assets') + tile(P.captured, 'Captured pre-con') + tile(P.closed, 'Closed out') + tile(P.damaged, 'Damaged', null, P.damaged ? '#d93025' : null) + tile(P.notFound, 'Not found', null, P.notFound ? '#d93025' : null) + tile(P.late, 'Not recorded pre-con') + '</div>' +
       '<h3>In the last 7 days</h3><ul class="dl-week"><li><b>' + W.pre.length + '</b> lot' + (W.pre.length === 1 ? '' : 's') + ' pre-con complete' + (W.pre.length ? ': ' + esc(names(W.pre)) : '') + '</li>' +
       '<li><b>' + W.started.length + '</b> close-out' + (W.started.length === 1 ? '' : 's') + ' started' + (W.started.length ? ': ' + esc(names(W.started)) : '') + '</li>' +
@@ -1131,7 +1193,7 @@
   function inspect(l, w) {
     if (w.k === 'lot') {
       var d = document.createElement('div'), s = lotStage(w, l), as = assetsOf(w, l).filter(function (a) { return !a.void; });
-      d.innerHTML = '<p>' + chip(s) + '</p><table class="gb-data"><tr><td>Landholder</td><td>' + esc(w.lh || '—') + '</td></tr><tr><td>Assets</td><td>' + as.length + '</td></tr>' + (w.ch ? '<tr><td>Chainage</td><td>' + esc(w.ch) + '</td></tr>' : '') + '</table><div class="row-btns"><button class="btn primary">Open the lot</button></div>';
+      d.innerHTML = '<p>' + chip(s) + '</p><table class="gb-data">' + (w.name ? '<tr><td>Lot</td><td>' + esc(w.name) + '</td></tr>' : '') + '<tr><td>Landholders</td><td>' + esc(w.lh || '—') + '</td></tr><tr><td>Assets</td><td>' + as.length + '</td></tr>' + (w.ch ? '<tr><td>KP</td><td>' + esc(w.ch) + '</td></tr>' : '') + '</table><div class="row-btns"><button class="btn primary">Open the lot</button></div>';
       d.querySelector('button').onclick = function () { GC.closeInspector(); lotScreen(w); };
       GC.card.open({ ll: L.latLng(w.lat, w.lon), title: w.lp, sub: 'Dilapidation · lot', body: d, target: w.geom, at: [w.lon, w.lat], zoom: L.geoJSON(w.geom).getBounds() });
       return;
@@ -1148,8 +1210,8 @@
   // ---------- wiring ----------
   var btn = $('btn-dilap'); if (btn) btn.onclick = function () { if (GC.ui) GC.ui.close(); open(); };
   apply();
-  GC.dilap = { lib: { TYPES: TYPES, LOT_ST: LOT_ST, A_ST: A_ST, CONDS: CONDS, typeOf: typeOf, code: code, condOf: condOf, photoCount: photoCount, lotStage: lotStage, aStage: aStage, lots: lots, assets: assets, assetsOf: assetsOf, lotOf: lotOf, rings: rings, sealCheck: sealCheck, addsFor: addsFor, addLine: addLine, me: me, forms: forms, chgOf: chgOf, isBad: isBad, CHANGES: CHANGES, STAGE_N: STAGE_N, progressOf: progressOf, byChainage: byChainage, chNum: chNum, csvText: csvText, lotsCsv: lotsCsv, assetsCsv: assetsCsv, when: when },
+  GC.dilap = { lib: { TYPES: TYPES, LOT_ST: LOT_ST, A_ST: A_ST, CONDS: CONDS, typeOf: typeOf, code: code, condOf: condOf, photoCount: photoCount, lotStage: lotStage, aStage: aStage, lots: lots, assets: assets, assetsOf: assetsOf, lotOf: lotOf, rings: rings, sealCheck: sealCheck, addsFor: addsFor, addLine: addLine, me: me, forms: forms, chgOf: chgOf, isBad: isBad, CHANGES: CHANGES, STAGE_N: STAGE_N, progressOf: progressOf, byPipe: byPipe, byChainage: byChainage, byPipe: byPipe, lhOf: lhOf, inLot: inLot, chNum: chNum, csvText: csvText, lotsCsv: lotsCsv, assetsCsv: assetsCsv, when: when },
     xlsx: xlsx,
-    paint: paint, on: on, apply: apply, open: open, layer: layer, render: render, inspect: inspect, describe: describe, addParcel: addParcel, lotScreen: lotScreen, assetScreen: assetScreen,
-    _test: { fillPost: fillPost, markPostDone: markPostDone, startCloseout: startCloseout, postStarters: postStarters, chgOf: chgOf, isBad: isBad, addLots: addLots, crossed: crossed, starters: starters, addStarters: addStarters, newAsset: newAsset, markDone: markDone, code: code, condOf: condOf, lotStage: lotStage, aStage: aStage, lots: lots, assets: assets, inside: inside, xlsx: xlsx, rowsOf: rowsOf, fillPre: fillPre, addendum: addendum, seal: seal, sealCheck: sealCheck } };
+    paint: paint, on: on, apply: apply, open: open, layer: layer, render: render, inspect: inspect, describe: describe, lotScreen: lotScreen, assetScreen: assetScreen,
+    _test: { fillPost: fillPost, markPostDone: markPostDone, startCloseout: startCloseout, postStarters: postStarters, chgOf: chgOf, isBad: isBad, addLots: addLots, syncReg: syncReg, lotsAt: function (pt) { return lotsAt(pt, layer(false)); }, starters: starters, addStarters: addStarters, newAsset: newAsset, markDone: markDone, code: code, condOf: condOf, lotStage: lotStage, aStage: aStage, lots: lots, assets: assets, inside: inside, xlsx: xlsx, rowsOf: rowsOf, fillPre: fillPre, addendum: addendum, seal: seal, sealCheck: sealCheck } };
 })(window);

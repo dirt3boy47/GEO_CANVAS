@@ -597,7 +597,7 @@
 
   // ---------- wiring ----------
   var btn = $('btn-lots'); if (btn) btn.onclick = function () { if (GC.ui) GC.ui.close(); open(); };
-  GC.lots = { open: open, layer: layer, lots: lots, get: get, at: at, render: render, paint: paint, inspect: inspect, describe: describe, lotScreen: lotScreen, importDialog: importDialog, xlsx: xlsx, zoomTo: zoomTo,
-    lib: { STATUS: STATUS, CREWS: CREWS, statusOf: statusOf, crewOf: crewOf, day: day, kp: kp, kpRange: kpRange, whenOf: whenOf, summaryOf: summaryOf, bySeq: bySeq },
+  GC.lots = { open: open, layer: layer, lots: lots, get: get, at: at, render: render, paint: paint, inspect: inspect, describe: describe, lotScreen: lotScreen, importDialog: importDialog, canImport: isAdmin, xlsx: xlsx, zoomTo: zoomTo,
+    lib: { STATUS: STATUS, CREWS: CREWS, statusOf: statusOf, crewOf: crewOf, day: day, kp: kp, kpRange: kpRange, whenOf: whenOf, summaryOf: summaryOf, bySeq: bySeq, inside: inside, distTo: distTo, areaOf: areaOf, pipeName: pipeName, WHEN: WHEN },
     _test: { readXlsx: readXlsx, registerRows: registerRows, readPlan: readPlan, readFiles: readFiles, plan: plan, apply: apply, plainText: plainText } };
 })(window);

@@ -124,7 +124,7 @@
       rows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>';
     var b = L.geoJSON(f).getBounds(), at = ll || b.getCenter();
     GC.card.open({ ll: at, title: title(p), sub: 'Lot boundaries · QLD cadastre, a guide only (not a survey)', body: body, target: f.geometry, at: [at.lng, at.lat], highlight: f, zoom: b,
-      more: [{ label: 'Add this lot to the project', fn: function () { addToProject(f); GC.closeInspector(); } }].concat(GC.dilap && GC.dilap.on() ? [{ label: 'Add to Dilapidation lots', fn: function () { GC.dilap.addParcel({ type: 'Feature', geometry: f.geometry, properties: { lotplan: lotplan(p), name: title(p), tenure: prop(p, ['tenure']) || '', area_m2: +a || 0 } }); GC.closeInspector(); } }] : []) });
+      more: [{ label: 'Add this lot to the project', fn: function () { addToProject(f); GC.closeInspector(); } }] });
   }
   /** Copies a parcel into the project (a GIS layer "Lot boundaries") to keep, measure, export or use as a reference. */
   function addToProject(f) {

@@ -239,7 +239,7 @@
         doc.text(M + 28, y + 24, cs1, 15, true, ccol); doc.text(M + 28, y + 39, fit(cs2, 9, false, cw - 40), 9, false, C.ink);
         csl.forEach(function (t, n) { doc.text(M + 28, y + 52 + n * 11, t, 8.5, !A.seal.ok, A.seal.ok ? C.green : C.red); });
         y += cbh + 12;
-        grid([['Lot on plan', lot.lp], ['Tenure', lot.tenure], ['Landholder', lot.lh || 'Not entered'], ['Contact', lot.ct], ['Chainage', lot.ch],
+        grid([['Lot', lot.lp], ['Description', lot.name], ['Landholders', lot.lh || 'Not entered'], ['Contact', lot.ct], ['KP', lot.ch], ['Crew', lot.crew],
           ['Pre-con complete', lot.preDone ? stamp(lot.preDone.t) + ' by ' + lot.preDone.by : 'Not marked complete'], ['Close-out started', stamp(lot.coStart.t) + ' by ' + lot.coStart.by],
           ['Reopened', (lot.reopened || []).map(function (r) { return stamp(r.t) + ' by ' + r.by + (r.stage === 'post' ? ' (close-out)' : '') + ': ' + r.why; }).join('; ')]], M, cw);
         y += 4;
@@ -275,7 +275,7 @@
           pill(doc, M + cw - pill(doc, 0, 0, pv, chgKind(a), 9, true), y + 2, pv, chgKind(a), 9);
           y += 40;
           var mp = A.spot[a.time], mw = 196, mh2 = mp ? mw * mp.h / mp.w : 0, y0 = y, pos = ll(a), c1 = D.condOf(a.pre), c2 = D.condOf(z);
-          grid([['Position', pos[0]], ['GPS accuracy', a.acc != null ? '±' + Math.round(a.acc) + ' m' : 'Not recorded'], ['Grid', pos[1]], ['Lot', a.lot + (lot.lh ? ' · ' + lot.lh : '')],
+          grid([['Position', pos[0]], ['GPS accuracy', a.acc != null ? '±' + Math.round(a.acc) + ' m' : 'Not recorded'], ['Grid', pos[1]], ['Lot', a.lot + (lot.name ? ' · ' + lot.name : '')], ['Landholder', D.lhOf(a, lot) || 'Not entered'],
             ['Pre-con', a.pre ? stamp(a.pre.t1 || a.pre.t0) + ' · ' + (a.pre.by || '') + (c1 ? ' · ' + D.CONDS[c1 - 1] : '') : a.late ? 'Not recorded pre-construction' : 'Not captured'],
             ['Close-out', z ? stamp(z.t1 || z.t0) + ' · ' + (z.by || '') + (c2 ? ' · ' + D.CONDS[c2 - 1] : '') + (z.st === 'done' ? '' : ' (draft)') : 'Not closed out yet'],
             ['What changed', z && z.c.change ? z.c.change : ''], ['Why not recorded at pre-con', a.late ? a.late.why : ''], ['Other observations', z && z.a.note ? z.a.note : ''],
@@ -301,7 +301,7 @@
       doc.text(M + 28, y + 24, st1, 15, true, col); doc.text(M + 28, y + 39, fit(st2, 9, false, cw - 40), 9, false, C.ink);
       sealL.forEach(function (t, n) { doc.text(M + 28, y + 52 + n * 11, t, 8.5, !A.seal.ok, A.seal.ok ? C.green : C.red); });
       y += bh + 12;
-      grid([['Lot on plan', lot.lp], ['Tenure', lot.tenure], ['Landholder', lot.lh || 'Not entered'], ['Contact', lot.ct], ['Chainage', lot.ch], ['Area', lot.area ? GC.fmtArea(lot.area) : ''], ['Access notes', lot.notes],
+      grid([['Lot', lot.lp], ['Description', lot.name], ['Landholders', lot.lh || 'Not entered'], ['Contact', lot.ct], ['KP', lot.ch], ['Crew', lot.crew], ['Access notes', lot.notes],
         ['Reopened', (lot.reopened || []).map(function (r) { return stamp(r.t) + ' by ' + r.by + ': ' + r.why; }).join('; ')]], M, cw);
       y += 4;
       var tc = [[as.length, 'ASSETS'], [as.filter(function (a) { return a.pre && a.pre.st === 'done'; }).length, 'CAPTURED'], [voids.length, 'VOID'],
@@ -338,7 +338,7 @@
         var mp = A.spot[a.time], mw = 196, mh2 = mp ? mw * mp.h / mp.w : 0, y0 = y, pos = ll(a);
         var len = a.geom ? (a.geom.type === 'Polygon' ? GC.fmtArea(Math.abs(Geo.ringArea(a.geom.coordinates[0]))) : GC.fmtDist(Geo.pathLength(a.geom.coordinates))) : '';
         grid([['Position', pos[0]], ['GPS accuracy', a.acc != null ? '±' + Math.round(a.acc) + ' m' : 'Not recorded'], ['Grid', pos[1]], [a.geom ? (a.geom.type === 'Polygon' ? 'Area' : 'Length') : '', len],
-          ['Captured', (a.by || '') + ' · ' + stamp(a.taken || a.time)], ['Lot', a.lot + (lot.lh ? ' · ' + lot.lh : '')], ['Inspector', x ? x.by : ''], ['Photos', String(D.photoCount(x))],
+          ['Captured', (a.by || '') + ' · ' + stamp(a.taken || a.time)], ['Lot', a.lot + (lot.name ? ' · ' + lot.name : '')], ['Landholder', D.lhOf(a, lot) || 'Not entered'], ['Inspector', x ? x.by : ''], ['Photos', String(D.photoCount(x))],
           ['Record', sealBad ? (sealBad === 'added' ? 'Added after the lot was locked' : 'Changed after the lot was locked') : done && A.seal && !A.seal.none ? 'Matches its fingerprint from when the lot was locked' : ''],
           ['Imported from', a.src], ['Outside the lot', a.out ? 'Its position is outside the lot boundary' : ''], ['Notes', a.notes]], M, cw - (mp ? mw + 14 : 0));
         if (mp) { doc.image(nm(mp), M + cw - mw, y0, mw, mh2); doc.rect(M + cw - mw, y0, mw, mh2, null, C.line, 0.8); doc.text(M + cw - mw, y0 + mh2 + 9, 'The red dot is the asset.', 6.8, false, C.muted); }
@@ -460,13 +460,16 @@
         heading('Lots by status');
         tiles([[S.n, 'LOTS']].concat(keys.map(function (k) { return [S.by[k], D.LOT_ST[k].n.toUpperCase(), S.pct(k) + '%', D.LOT_ST[k].c]; })));
         if (S.n) { var bx = M; keys.forEach(function (k) { if (!S.by[k]) return; var w2 = cw * S.by[k] / S.n; doc.rect(bx, y, w2, 12, D.LOT_ST[k].c); bx += w2; }); y += 22; }
-        // along the alignment: a cell per lot in chainage order
+        // along the alignment: per pipeline, a cell per lot in KP order
         heading('Along the alignment');
-        var cell = Math.max(8, Math.min(36, cw / Math.max(1, S.lots.length))), per = Math.floor(cw / cell);
-        S.lots.forEach(function (x, i) { if (i && i % per === 0) y += 22; need(20); var cx = M + (i % per) * cell; doc.rect(cx, y, cell - 1.5, 16, D.LOT_ST[S.stage[x.lp]].c); });
-        y += 22;
-        var wc = S.lots.filter(function (x) { return D.chNum(x.ch) != null; });
-        doc.text(M, y + 2, fit('Each lot in chainage order' + (wc.length ? ' (' + wc[0].ch + ' to ' + wc[wc.length - 1].ch + ')' : '') + ', coloured by its status as above.', 7, false, cw), 7, false, C.muted); y += 14;
+        var groups = D.byPipe(S.lots), most = Math.max.apply(null, [1].concat(groups.map(function (g) { return g.lots.length; })));
+        var cell = Math.max(8, Math.min(36, cw / most)), per = Math.floor(cw / cell);
+        groups.forEach(function (g) {
+          if (g.pipe || g.from) { need(34); doc.text(M, y + 8, fit([g.pipe + (g.name ? ' · ' + g.name : ''), g.from ? g.from + ' to ' + g.to : ''].filter(Boolean).join('   '), 7.6, true, cw), 7.6, true, C.ink); y += 13; }
+          g.lots.forEach(function (x, i) { if (i && i % per === 0) y += 20; need(20); var cx = M + (i % per) * cell; doc.rect(cx, y, cell - 1.5, 16, D.LOT_ST[S.stage[x.lp]].c); });
+          y += 22;
+        });
+        doc.text(M, y + 2, fit('Each pipeline’s lots in KP order, coloured by their status as above.', 7, false, cw), 7, false, C.muted); y += 14;
         if (A.map) { var mh = cw * A.map.h / A.map.w; need(mh + 20); doc.image(nm(A.map), M, y, cw, mh); doc.rect(M, y, cw, mh, null, C.line, 0.8); doc.text(M, y + mh + 10, 'The lots on the map.', 7, false, C.muted); y += mh + 20; }
         heading('Assets');
         tiles([[S.assets, 'ASSETS'], [S.captured, 'CAPTURED PRE-CON'], [S.closed, 'CLOSED OUT'], [S.damaged, 'DAMAGED', null, RED], [S.notFound, 'NOT FOUND', null, RED], [S.late, 'NOT PRE-CON']]);
@@ -479,7 +482,7 @@
         });
         // every lot
         heading('Lots');
-        var cols = [['LOT', 62], ['LANDHOLDER', 74], ['CHAINAGE', 54], ['STATUS', 84], ['ASSETS', 32], ['CAPTURED', 48], ['CLOSED', 36], ['DMG / NF', 36], ['PRE-CON', 48], ['CLOSE-OUT', cw - 474]];
+        var cols = [['LOT', 54], ['LANDHOLDERS', 66], ['KP', 82], ['STATUS', 76], ['ASSETS', 30], ['CAPTURED', 46], ['CLOSED', 34], ['DMG / NF', 34], ['PRE-CON', 46], ['CLOSE-OUT', cw - 468]];
         var th = function () { rr(doc, M, y, cw, 18, 4, C.band); var cx = M; cols.forEach(function (c) { doc.text(cx + 4, y + 12, fit(c[0], 6.4, true, c[1] - 6), 6.4, true, '#ffffff'); cx += c[1]; }); y += 20; };
         var dd = function (t) { if (!t) return ''; var d = new Date(t), p2 = function (n) { return (n < 10 ? '0' : '') + n; }; return p2(d.getDate()) + '/' + p2(d.getMonth() + 1) + '/' + String(d.getFullYear()).slice(2); };
         need(40); th();
