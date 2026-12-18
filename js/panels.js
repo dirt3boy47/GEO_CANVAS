@@ -100,6 +100,7 @@
     return Promise.resolve(importFiles(files, opts)).then(function (r) {
       var ws = GC.workspace && GC.workspace.isWs(GC.project);
       var fresh = GC.project.layers.filter(function (l) { return !before[l.id] && !l.folder && GC.cloud && GC.cloud.SHELF[l.kind === 'stub' ? l.stubOf : l.kind]; });
+      if (opts && opts.folder && fresh.length) { GC.setFolder(fresh, opts.folder); GC.toast((fresh.length === 1 ? '“' + fresh[0].name + '” is' : fresh.length + ' new layers are') + ' in “' + GC.folderLabel(opts.folder) + '”.'); return r; } // (the layer library: dropped on a folder)
       if (ws && fresh.length && GC.fileLayers) GC.toast((fresh.length === 1 ? '“' + fresh[0].name + '” is' : fresh.length + ' new layers are') + ' in the team’s layers, not in a folder yet.', '', 12000, { label: 'File in a folder…', fn: function () { GC.fileLayers(fresh.filter(function (l) { return GC.layerById(l.id); })); } });
       return r;
     });
@@ -912,7 +913,7 @@
   function openOther(id) {
     if (id === GC.project.id) return;
     GC.busy('Opening…');
-    GC.saveNow().then(function () { return Store.loadProject(id); }).then(function (p) { GC.busy(null); GC.openProject(p); }, function (er) { GC.busy(null); GC.toast(er.message, 'err'); });
+    GC.saveNow().then(function () { return lightStart(id); }).then(function () { return Store.loadProject(id); }).then(function (p) { GC.busy(null); GC.openProject(p); }, function (er) { GC.busy(null); GC.toast(er.message, 'err'); });
   }
   function afterDelete(id) {
     if (id !== GC.project.id) { GC.toast('Project deleted.'); return; }
@@ -1104,6 +1105,18 @@
       GC.applyLayerState(); GC.refreshLayers();
     };
   }
+  /** On a phone, the team workspace opens with only the layers the survey manager put on at start (js/cloud.js phoneStart). */
+  function lightStart(pid) {
+    var ready = document.readyState === 'loading' ? new Promise(function (res) { document.addEventListener('DOMContentLoaded', res); }) : Promise.resolve();
+    return ready.then(function () {
+      if (!(GC.phone && GC.phone.isOn() && GC.cloud && GC.cloud.phoneStart)) return 0;
+      return GC.cloud.phoneStart(pid).then(function (n) {
+        if (n) setTimeout(function () { GC.toast('Light start: ' + n + ' layer' + (n === 1 ? ' is' : 's are') + ' off and left in the team cloud, to keep the phone fast. Switch one on to download it.', null, 7000); }, 1500);
+        return n;
+      }, function () { return 0; });
+    });
+  }
+  GC.lightStart = lightStart;
   function boot() {
     try { Geo.init(); } catch (e) { GC.toast('Coordinate systems failed to load: ' + e.message, 'err'); }
     var crashed = false; try { crashed = !!localStorage.getItem(BOOT); } catch (e) { /* ignore */ }
@@ -1117,7 +1130,7 @@
       var last = null; try { last = localStorage.getItem('gc.lastProject'); } catch (e) { /* ignore */ }
       return Store.listProjects().then(function (list) {
         var pick = list.filter(function (p) { return p.id === last; })[0] || list[0];
-        if (pick) return Store.loadProject(pick.id);
+        if (pick) return lightStart(pick.id).then(function () { return Store.loadProject(pick.id); });
         var p = GC.newProject(); return Store.saveProject(p, null).then(function () { return p; });
       });
     }).then(function (p) {

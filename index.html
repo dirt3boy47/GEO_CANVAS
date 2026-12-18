@@ -153,6 +153,11 @@
   <div id="tab-project" class="tab" hidden>
     <label class="field">Project name<input id="proj-name" type="text"></label>
     <label class="field">Notes<textarea id="proj-notes" rows="7" placeholder="Field notes, site details, contacts…"></textarea></label>
+    <div id="proj-lib">
+      <div class="pop-title small">Layer library</div>
+      <p class="hint" style="margin:0 6px 6px">The team’s layers as a file explorer: folders and sub-folders, drag layers between them, drop files from your computer into a folder, and choose which layers are on at start (★).</p>
+      <div class="row-btns"><button class="btn" id="btn-lib-explorer">Open the layer library…</button></div>
+    </div>
     <div id="proj-cloud">
       <div class="pop-title small">Team cloud</div>
       <p class="hint" id="proj-cloud-status" style="margin:0 6px 6px"></p>
@@ -291,6 +296,7 @@
 <script src="js/account.js"></script>
 <script src="js/workspace.js"></script>
 <script src="js/shelf.js"></script>
+<script src="js/explorer.js"></script>
 <script src="js/qr.js"></script>
 <script src="js/pte.js"></script>
 <script src="js/permits.js"></script>

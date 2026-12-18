@@ -269,9 +269,10 @@
       fetches.push(function () { return getBlob(p.id, rh).then(function (txt) {
         var o = JSON.parse(txt), l = o.props, lo = local[lid]; pre.names[lid] = l.name;
         delete l.stubOf; delete l.stubGeo; delete l.picked; // (never uploaded; just in case)
-        // team workspace: every device lists every reference layer. One not on this device yet starts on or off as whoever
-        // added it had it (or on, when an admin made it on for everyone), unless you switched it yourself here.
-        if (ws && SHELF[l.kind] && (!lo || lo.kind === 'stub')) l.visible = lo && lo.picked ? !!lo.visible : !!l.shelfOn || l.visible !== false;
+        // team workspace: every device lists every reference layer. One not on this device yet starts off, unless the
+        // survey manager made it come on at start for everyone (★), or you switched it yourself here. (Starting on as
+        // whoever added it had it filled phones with every layer, and they closed for lack of memory.)
+        if (ws && SHELF[l.kind] && (!lo || lo.kind === 'stub')) l.visible = lo && lo.picked ? !!lo.visible : !!l.shelfOn;
         // a big layer this device does not have yet: listed now as a placeholder, its data downloaded in the background
         // (straight away when it is on, when switched on when it is off)
         if (o.geo && BIG[l.kind] && BIG[l.kind] !== 'pieces' && geoIndex[o.geo] == null && (!lo || lo.kind === 'stub')) {
@@ -986,6 +987,35 @@
     });
   }
   function mk(id) { var o = {}; o[id] = true; return o; }
+  /**
+   * A phone opens the team workspace light. Before the project is read (which reads every layer's data into memory,
+   * shown or not), each reference layer is set the way the survey manager wants it at start: on if ★ (on at start for
+   * everyone), else off; and an off one whose data the team cloud has as it is here is freed from the phone (listed
+   * still: switching it on downloads it again). One layer at a time, so a phone that had every layer downloaded never
+   * holds them all at once. Resolves to the number freed.
+   */
+  function phoneStart(pid) {
+    return Store.getMeta(pid).then(function (meta) {
+      if (!meta || !shelfOn(meta) || !meta.layerOrder) return 0;
+      var base = (meta.cloud && meta.cloud.layers) || {}, freed = 0;
+      return meta.layerOrder.reduce(function (chain, lid) {
+        return chain.then(function () {
+          return Store.getLayer(pid, lid).then(function (l) {
+            if (!l || !SHELF[kindOf(l)]) return null;
+            var want = !!l.shelfOn, was = !!l.visible, picked = !!l.picked; delete l.picked;
+            if (l.kind === 'stub' || want) { if (was === want && !picked) return null; l.visible = want; return Store.putLayer(pid, l); }
+            var c = info(l), b = base[lid], real = l.kind;
+            if (b && b.h === c.h && c.gh && BIG[real] && BIG[real] !== 'pieces') { // the team cloud has it: free it from the phone
+              l.kind = 'stub'; l.stubOf = real; l.visible = false; l.stubGeo = c.gh; l.dl = 1; delete l[BIG[real]]; freed++;
+              return Store.deleteLayer(pid, lid).then(function () { return Store.putLayer(pid, l); });
+            }
+            if (!was && !picked) return null;
+            l.visible = false; return Store.putLayer(pid, l);
+          });
+        });
+      }, Promise.resolve()).then(function () { return freed; });
+    });
+  }
 
   // ---------- layers still downloading (stubs with dl): their data comes in the background, one layer at a time ----------
   var dlBusy = null, dlFirst = null, dlFail = {}, dlWaiters = [];
@@ -1109,7 +1139,7 @@
   }
   GC.cloud = { uploaded: uploaded, api: api, signedIn: signedIn, spaceOf: spaceOf, refresh: refresh, on: on, run: run, renderSettings: renderSettings, openTeam: openTeam, team: team, otherTeam: otherTeam, normCode: normCode, describe: describe, remoteList: remoteList, download: download, deleteEverywhere: deleteEverywhere, linked: linked, edit: edit, hash: hash,
     blob: getBlob, missing: function (pid, hashes) { return api('POST', 'projects/' + pid + '/missing', { hashes: hashes }).then(function (r) { return r.missing; }); }, touch: function (id) { pending(id, true); }, isPending: function (id) { return !!pendingSet()[id]; }, unchanged: unchanged,
-    shelfLoad: unstub, shelfUnload: stubify, SHELF: SHELF, kindOf: kindOf, isDl: isDl, dlState: dlState, fetchNow: fetchNow, kick: function () { loadNext(); }, check: syncCheck,
+    shelfLoad: unstub, shelfUnload: stubify, phoneStart: phoneStart, SHELF: SHELF, kindOf: kindOf, isDl: isDl, dlState: dlState, fetchNow: fetchNow, kick: function () { loadNext(); }, check: syncCheck,
     _test: { hash: hash, info: info, merge: merge, mergeLayer: mergeLayer, prefetch: prefetch, apply: apply, propsOf: propsOf, keepCloud: keepCloud,
       manual: function (v) { manual = !!v; }, clearFails: function () { upFail = {}; downFail = {}; }, idle: function () { return enqueue(function () {}); },
       downloads: function () { loadNext(); return dlBusy ? new Promise(function (r) { dlWaiters.push(r); }) : Promise.resolve(); } } };

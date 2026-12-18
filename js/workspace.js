@@ -15,7 +15,7 @@
   function wsId() { var t = cloudOn() && GC.cloud.team(); return t ? 'ws' + String(t.id).toLowerCase().replace(/[^0-9a-z]/g, '') : null; }
   function isWs(p) { return !!p && !!wsId() && p.id === wsId(); }
   function isJob(p) { return !!(p && p.job); }
-  function load(id) { return Store.loadProject(id).then(function (p) { return p; }, function () { return null; }); }
+  function load(id) { return (GC.lightStart ? GC.lightStart(id) : Promise.resolve()).then(function () { return Store.loadProject(id); }).then(function (p) { return p; }, function () { return null; }); } // a phone: light start (js/panels.js)
 
   // ---------- the team workspace ----------
   function create(id) {

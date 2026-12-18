@@ -53,7 +53,7 @@
     if (!admin()) return;
     if (on) l.shelfOn = true; else delete l.shelfOn;
     GC.markDirty(l.id); GC.refreshLayers(true);
-    GC.toast(on ? '“' + l.name + '” now comes on for everyone in the team (they can still switch it off).' : '“' + l.name + '” no longer comes on by itself for new people.');
+    GC.toast(on ? '★ “' + l.name + '” now comes on at start for everyone in the team (they can still switch it off).' : '“' + l.name + '” is now off at start: people switch it on when they need it.');
   }
   function remove(l) {
     if (!canRemove(l)) return Promise.resolve(false);
@@ -144,7 +144,7 @@
     if (!isShelf(l)) return '<p class="hint">Shared with everyone in the team. Hiding it, and its opacity, only change your own map.</p>';
     var canFree = /^(vector|raster|cad)$/.test(l.kind) && !fresh(l);
     return '<div class="shelf-opt"><b>Team shelf</b>' +
-      (admin() ? '<label class="opt"><input type="checkbox" id="lo-shon"' + (l.shelfOn ? ' checked' : '') + '> On for everyone (it loads on everyone’s map; they can still switch it off)</label>' : (l.shelfOn ? '<p class="hint">★ On for everyone (set by an admin).</p>' : '')) +
+      (admin() ? '<label class="opt"><input type="checkbox" id="lo-shon"' + (l.shelfOn ? ' checked' : '') + '> ★ On at start for everyone (on every device, phones included, when the app opens; they can still switch it off)</label>' : (l.shelfOn ? '<p class="hint">★ On at start for everyone (set by the survey manager).</p>' : '<p class="hint">Off at start: switch it on when you need it.</p>')) +
       '<p class="hint">Showing, hiding and opacity are your own: nobody else’s map changes.' + (canRemove(l) ? '' : ' Only team admins can remove or replace it.') + '</p>' +
       (canFree ? '<button class="btn" data-a="shfree">Remove from this device</button>' : '') + '</div>';
   }

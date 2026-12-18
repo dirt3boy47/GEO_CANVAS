@@ -72,6 +72,8 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   await A.evaluate(() => [...document.querySelectorAll('.toast .toast-act')].find(x => /File in a folder/.test(x.textContent)).click());
   await A.selectOption('#modal #fl-to', 'PUP Utilities'); await A.click('#modal [data-a=go]');
   ok(await A.evaluate(() => GC.project.layers.some(l => l.name === 'Test fibre route' && l.folder === 'PUP Utilities')), 'filed into PUP Utilities in two taps');
+  // on at start for everyone (★), so a member's new device has them on (the others start off: js/cloud.js)
+  await A.evaluate(() => GC.project.layers.forEach(l => { if (GC.cloud.SHELF[l.kind]) { l.shelfOn = true; GC.markDirty(l.id); } }));
   await sync(A); await sync(A);
 
   // ----- a member: the same library, read-only -----

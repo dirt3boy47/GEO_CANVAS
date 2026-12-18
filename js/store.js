@@ -124,6 +124,11 @@
         r.onsuccess = function () { settle(r.result, putLayer); sp.put(meta, p.id); };
       });
     },
+    /** A project's details and layer order, without its layers. */
+    getMeta: function (id) { return get('projects', id); },
+    /** One stored layer, and putting one back (js/cloud.js phoneStart: one at a time). */
+    getLayer: function (pid, lid) { return get('layers', pid + ':' + lid); },
+    putLayer: function (pid, l) { return put('layers', pid + ':' + l.id, clean(l)); },
     deleteLayer: function (pid, lid) { return Promise.all([del('layers', pid + ':' + lid), delPrefix('files', pid + ':' + lid + ':')]); },
     deleteProject: function (id) { return Promise.all([del('projects', id), delPrefix('layers', id + ':'), delPrefix('files', id + ':')]); },
     putFile: function (pid, lid, name, data) { return put('files', pid + ':' + lid + ':' + name, data); },

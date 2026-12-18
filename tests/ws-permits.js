@@ -44,6 +44,8 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
     const big = new Uint8Array(3e6); for (let i = 0; i < big.length; i++) big[i] = (i * 7919) & 255;
     return Promise.all([1, 2, 3, 4].map(i => Store.putFile(GC.project.id, '_photos', 'doc' + i + '.jpg', big.buffer)));
   });
+  // the survey manager puts the reference layers on at start for everyone (★): new devices get them on and downloaded
+  await A.evaluate(() => GC.project.layers.forEach(l => { if (GC.cloud.SHELF[l.kind]) { l.shelfOn = true; GC.markDirty(l.id); } }));
   let st; for (let i = 0; i < 6; i++) { st = await sync(A); if (st.cls === 'ok') break; }
   ok(st.cls === 'ok', 'PC: the whole workspace is saved (' + st.short + ': ' + st.long + ')');
   ok(await A.evaluate(() => !!(GC.project.cloud.layers.permits)), 'PC: the Permits layer is in the cloud');
@@ -64,7 +66,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   const la0 = await listOf(A), lb0 = await listOf(B);
   ok(la0.join('|') === lb0.join('|') && lb0.indexOf('[Habitat]') >= 0 && lb0.length === la0.length, 'iPad: the same layer list as the PC, in the same order, Habitat folder included (' + lb0.length + ' rows: ' + lb0.join(' | ') + ')');
   const full = await B.evaluate(() => GC.project.layers.every(l => l.kind !== 'stub') && GC.project.layers.find(l => l.id === 'dbyd').geojson.features.length === 16114 && GC.project.layers.find(l => l.id === 'lidar').dataURL.length > 1000);
-  ok(full, 'iPad: every layer’s data is downloaded (they were on at the PC), the big ones included');
+  ok(full, 'iPad: every layer’s data is downloaded (on at start for everyone), the big ones included');
 
   // a permit raised on the iPad reaches the PC, and one raised on the PC reaches the iPad
   await B.evaluate(() => { const l = GC.project.layers.find(l => l.kind === 'permits'); l.permits = l.permits.concat([Object.assign({}, l.permits[0], { id: 'pmB', no: 'PTE-iPad' })]); GC.markDirty(l.id); });
