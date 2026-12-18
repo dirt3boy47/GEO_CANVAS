@@ -134,7 +134,7 @@
   function btn(a, label) { return '<button class="ca-b" data-a="' + a + '"><svg viewBox="0 0 24 24">' + ICON[a] + '</svg><span>' + label + '</span></button>'; }
   /**
    * Opens a card. spec: { ll (where it points), title, sub, body (HTML string or element), target (GeoJSON geometry for Go,
-   * default the point), at ([lon, lat] for Copy, default ll), photos {refs, onChange} | null, note {text, save(text)} | null,
+   * default the point), at ([lon, lat] for Copy, default ll), photos {refs, onChange} | null, onPhoto (the Photo button, instead of pinning a photo here), note {text, save(text)} | null,
    * more [{label, fn, danger}], zoom (bounds), highlight (GeoJSON), onClose, onSize (popup re-layout hook) }.
    */
   function open(spec) {
@@ -189,7 +189,7 @@
       GC.measure.open(); GC.measure.click({ latlng: L.latLng(start[1], start[0]) });
       GC.toast('Measuring from “' + nm() + '”: tap the next points.');
     };
-    q('photo').onclick = addPhoto;
+    q('photo').onclick = spec.onPhoto ? function () { spec.onPhoto(); } : addPhoto; // a record with its own photos (a dilapidation asset) takes them itself
     q('note').onclick = function () {
       var has = spec.note && spec.note.save;
       noteEditor(has ? 'Note · ' + nm() : 'Pin a note here', has ? spec.note.text : '').then(function (t) {

@@ -68,6 +68,17 @@ const sq = (lon, lat, d) => ({ type: 'Polygon', coordinates: [[[lon, lat], [lon 
   await A.click('#modal .qf [data-a=done]'); await A.waitForSelector('#modal .qc');
   let as = await assets(A); let g = as.find(a => a.ty === 'gate');
   ok(g && g.pre && g.pre.st === 'done' && g.pre.a.cond === '4 Good' && g.pre.a.damage === 'None' && g.pre.p['ph-front'].length === 1 && g.lat === -27.5595 && g.acc === 3.2 && g.log.some(e => /quick capture/.test(e.e)), 'Complete & next: the gate captured at the GPS position, back to the sheet for the next one');
+  // its card on the map shows the photo as a thumbnail; a tap opens it full size
+  await A.evaluate(() => { GC.closeModal(); const l = GC.dilap.layer(true); GC.dilap.inspect(l, l.waypoints.find(w => w.k === 'asset' && w.ty === 'gate')); });
+  await A.waitForSelector('.gc-card .gb-photos .ph-th img', { timeout: 10000 }).catch(() => {});
+  ok(await A.$$eval('.gc-card .gb-photos .ph-th img', x => x.length) === 1, 'the asset on the map: its photo as a thumbnail on its card');
+  await shot(A, 'qc-card');
+  await A.click('.gc-card .gb-photos .ph-th'); await A.waitForSelector('#photo-view:not([hidden])');
+  ok(true, 'a tap on the thumbnail opens the photo');
+  await A.click('#pv-close');
+  await A.click('.gc-card [data-a=photo]'); await A.waitForSelector('#modal .qf');
+  ok(/TST-OC01-A01/.test(await A.textContent('#modal .qf h2')), 'Photo on its card opens the asset\'s quick form (not a separate photo pin)');
+  await A.evaluate(() => { GC.closeModal(); GC.dilap.quick(); }); await A.waitForSelector('#modal .qc');
 
   // ----- placing: on the map (cross-hair), a walked line, an area -----
   await A.click('#modal .dl-how [data-how=map]'); await A.click('#modal .qc-types [data-t=water]');

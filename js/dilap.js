@@ -1476,13 +1476,19 @@
       x.restore();
     });
   }
+  /** Every photo of a record for the map card: the close-out first (the latest), then the pre-con, each view in turn. */
+  function cardPhotos(w) {
+    var out = [];
+    [w.post, w.pre].forEach(function (x) { if (x && x.p) Object.keys(x.p).forEach(function (k) { (x.p[k] || []).forEach(function (r) { if (r && r.id) out.push(r); }); }); });
+    return out.length ? { refs: out } : null;
+  }
   /** A tap on a lot or an asset on the map. */
   function inspect(l, w) {
     if (w.k === 'lot') {
       var d = document.createElement('div'), s = lotStage(w, l), as = assetsOf(w, l).filter(function (a) { return !a.void; });
       d.innerHTML = '<p>' + chip(s) + '</p><table class="gb-data">' + (w.name ? '<tr><td>Lot</td><td>' + esc(w.name) + '</td></tr>' : '') + '<tr><td>Landholders</td><td>' + esc(w.lh || '—') + '</td></tr><tr><td>Assets</td><td>' + as.length + '</td></tr>' + (w.ch ? '<tr><td>KP</td><td>' + esc(w.ch) + '</td></tr>' : '') + '</table><div class="row-btns"><button class="btn primary">Open the lot</button></div>';
       d.querySelector('button').onclick = function () { GC.closeInspector(); lotScreen(w); };
-      GC.card.open({ ll: L.latLng(w.lat, w.lon), title: w.lp, sub: 'Dilapidation · lot', body: d, target: w.geom, at: [w.lon, w.lat], zoom: L.geoJSON(w.geom).getBounds() });
+      GC.card.open({ ll: L.latLng(w.lat, w.lon), title: w.lp, sub: 'Dilapidation · lot', body: d, photos: cardPhotos(w), target: w.geom, at: [w.lon, w.lat], zoom: L.geoJSON(w.geom).getBounds() });
       return;
     }
     var e = document.createElement('div'), lot = lotOf(w, l), st2 = aStage(w, lot);
@@ -1490,7 +1496,7 @@
       (condOf(w.pre) ? '<tr><td>' + (w.post ? 'Pre-con condition' : 'Condition') + '</td><td>' + esc(CONDS[condOf(w.pre) - 1]) + '</td></tr>' : '') +
       (chgOf(w) ? '<tr><td>Close-out</td><td' + (isBad(w) ? ' class="bad"' : '') + '>' + esc(chgOf(w)) + (condOf(w.post) ? ' · ' + esc(CONDS[condOf(w.post) - 1]) : '') + '</td></tr>' : '') + (w.late ? '<tr><td>Pre-con</td><td>Not recorded pre-construction</td></tr>' : '') + '</table><div class="row-btns"><button class="btn primary">Open the asset</button></div>';
     e.querySelector('button').onclick = function () { GC.closeInspector(); assetScreen(w, lot ? function () { lotScreen(lot); } : null); };
-    GC.card.open({ ll: L.latLng(w.lat, w.lon), title: code(w, l), sub: 'Dilapidation · ' + typeOf(w.ty).n, body: e, target: w.geom || { type: 'Point', coordinates: [w.lon, w.lat] }, at: [w.lon, w.lat] });
+    GC.card.open({ ll: L.latLng(w.lat, w.lon), title: code(w, l), sub: 'Dilapidation · ' + typeOf(w.ty).n, body: e, photos: cardPhotos(w), onPhoto: function () { GC.closeInspector(); if (canEdit(w)) quickForm(w); else assetScreen(w); }, target: w.geom || { type: 'Point', coordinates: [w.lon, w.lat] }, at: [w.lon, w.lat] });
   }
   function describe(l) { var n = lots(l).length, m = assets(l).length; return n + ' lot' + (n === 1 ? '' : 's') + ' · ' + m + ' asset' + (m === 1 ? '' : 's'); }
 
