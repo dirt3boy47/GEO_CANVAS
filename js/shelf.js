@@ -1,7 +1,7 @@
 /* GeoCanvas web — the team shelf (team workspace only).
    Drawings, actions (waypoints and photos), GPS tracks and permits are always shared and on for everyone. Reference
    layers (KML/KMZ, shapefiles and other GIS files, CAD drawings, plans, GeoTIFFs, GeoPDFs, online maps and My maps
-   references) go on the team shelf: anyone can add one, and only admins remove one (or mark a few "on for everyone").
+   references) go on the team shelf: the survey manager (owner or admin) adds them (js/app.js GC.layerAdmin) and removes them (or mark a few "on for everyone").
    Every device lists every layer of the workspace, in the same order and folders: one new to a device starts on or off
    as whoever added it had it, and its data downloads in the background when it is on (when switched on, when off).
    Showing, hiding and opacity are then each person's own, on each of their devices (js/cloud.js keeps them out of the
@@ -81,6 +81,7 @@
       bar.onclick = function () { if (wsOn) GC.workspace.openTeam(); else if (c) c.openTeam(); };
       return;
     }
+    if (!admin()) { bar.hidden = true; return; } // a member: the layer list itself is the team's library (its folders); the shelf is the manager's
     bar.hidden = false; bar.className = 'shelf-bar'; bar.onclick = function () { open(); };
     var on = all.filter(function (l) { return l.visible; }).length;
     bar.innerHTML = '<span class="sh-ic">' + GC.icon('layers') + '</span><span class="sh-t"><b>Team shelf</b><small>' +
@@ -104,12 +105,12 @@
   }
   function open() {
     if (!ws()) return;
-    var html = '<h2>Team shelf</h2><p class="sub">Reference layers anyone in the team has added: CAD, KMZ/KML, shapefiles, plans, GeoPDFs and online maps. ' +
+    var html = '<h2>Team shelf</h2><p class="sub">The team’s reference layers, added by the survey manager (the owner or an admin): CAD, KMZ/KML, shapefiles, plans, GeoPDFs and online maps. ' +
       'Every one is in everyone’s layer list; its data downloads on your device when it is switched on, and your switches only change your own map.' + (admin() ? ' As an admin you can make a layer come on for everyone (★) or remove it.' : ' Admins can make a layer come on for everyone, or remove it.') + '</p>' +
       '<input type="search" id="sh-q" placeholder="Find a layer" autocomplete="off"' + (shelf().length > 8 ? '' : ' hidden') + '>' +
       '<div class="list sh-list" id="sh-list"></div>' +
       '<p class="hint">Drawings, actions, GPS tracks and permits are always shared and on for everyone; hiding one (the eye in Layers) only changes your map.</p>' +
-      '<div class="actions"><button class="btn" data-a="add">Add a file…</button><span class="spacer"></span><button class="btn primary" data-a="done">Done</button></div>';
+      '<div class="actions">' + (GC.layerAdmin() ? '<button class="btn" data-a="add">Add a file…</button>' : '') + '<span class="spacer"></span><button class="btn primary" data-a="done">Done</button></div>';
     GC.modal(html, function (el, close) {
       var q = function (s) { return el.querySelector(s); };
       var render = function () {
@@ -132,7 +133,7 @@
         else if (a === 'free') unload(l).then(render);
         else if (a === 'rm') remove(l).then(function () { open(); }); // (the question replaced this dialog)
       };
-      q('[data-a=add]').onclick = function () { close(); $('btn-import').click(); };
+      if (q('[data-a=add]')) q('[data-a=add]').onclick = function () { close(); $('btn-import').click(); };
       q('[data-a=done]').onclick = close;
     });
   }

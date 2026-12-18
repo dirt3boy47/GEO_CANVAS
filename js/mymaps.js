@@ -292,7 +292,7 @@
   $('btn-import').addEventListener('click', function () { pendingImport = null; }); // the normal Import button imports into the project
   var origInsert = GC.insertLayer;
   GC.insertLayer = function (l, onTop) {
-    origInsert(l, onTop);
+    if (origInsert(l, onTop) === false) return false; // not added (the team workspace: only the survey manager adds layers)
     if (pendingImport && Date.now() < pendingImport.until && REF_KINDS[l.kind]) {
       saveLayer(l).then(function (m) { if (m) GC.toast('“' + m.name + '” saved in My maps' + (m.folder ? ' › ' + m.folder.replace(/\//g, ' › ') : '') + '.'); });
     }

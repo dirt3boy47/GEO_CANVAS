@@ -899,7 +899,17 @@ body.phone #sk-bar .sk-txt { flex: 1; }
 .layer.folder-head > .lrow { background: var(--chip); }
 .layer.folder-head .fold-ic { width: 22px; height: 22px; flex: none; margin: 0 6px 0 2px; color: var(--accent); }
 .layer.folder-head .lname { font-weight: 700; }
-.layer.in-folder > .lrow { margin-left: 18px; border-left: 2px solid var(--line); border-radius: 0 11px 11px 0; padding-left: 4px; }
+.layer.in-folder > .lrow { margin-left: calc(var(--fd, 1) * 16px + 2px); border-left: 2px solid var(--line); border-radius: 0 11px 11px 0; padding-left: 4px; }
+.layer.folder-head.sub-folder > .lrow { margin-left: calc(var(--fd, 1) * 16px + 2px); background: transparent; border-left: 2px solid var(--line); border-radius: 0 11px 11px 0; }
+.layer.folder-head.sub-folder .lname { font-weight: 600; }
+.layer-find { display: block; width: calc(100% - 12px); margin: 4px 6px 8px; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--chip); color: inherit; font: inherit; font-size: 15px; }
+.lfind-none { list-style: none; padding: 10px 8px; color: var(--muted); }
+/* team workspace, a member: the team's layer library, read-only (the survey manager adds and organises layers) */
+body.lay-ro #btn-add-folder, body.lay-ro #btn-add-layer, body.lay-ro #btn-mymaps, body.lay-ro #btn-import, body.lay-ro #am-mymaps, body.lay-ro #am-online,
+body.lay-ro #am-terrain, body.lay-ro #am-layer, body.lay-ro #phone-more [data-m=import], body.lay-ro #phone-more [data-m=mymaps], body.lay-ro #phone-more [data-m=online] { display: none !important; }
+body.lay-ro .layer:not(.folder-head) > .lrow .ltext { cursor: pointer; }
+.lhint-ro, body.lay-ro .lhint { display: none; }
+body.lay-ro .lhint-ro { display: block; }
 .fold-pick { max-height: 52vh; overflow: auto; }
 .fold-pick .item { display: flex; align-items: center; gap: 10px; cursor: pointer; }
 .fold-pick input { width: 20px; height: 20px; flex: none; }
@@ -1492,3 +1502,4 @@ body.phone .dl-pick { bottom: calc(72px + var(--safe-b)); }
 .qf .qc-ghost:not(:empty)::before { content: 'At pre-con'; display: block; font-size: 12px; color: var(--muted); margin-bottom: 2px; }
 .qf textarea { font-size: 16px; }
 body.phone .qc .dl-types { grid-template-columns: 1fr 1fr; }
+.lhint-ro { margin: 8px 6px 2px; }

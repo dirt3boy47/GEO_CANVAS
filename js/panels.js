@@ -6,13 +6,13 @@
 
   // ======================= import =======================
   $('btn-import').onclick = function () { $('file-input').value = ''; $('file-input').click(); };
-  $('file-input').onchange = function () { var f = Array.prototype.slice.call($('file-input').files); return f.length ? importFiles(f) : null; };
+  $('file-input').onchange = function () { var f = Array.prototype.slice.call($('file-input').files); return f.length ? importTop(f) : null; };
   document.addEventListener('dragover', function (e) { e.preventDefault(); });
   document.addEventListener('drop', function (e) {
     e.preventDefault();
     var dt = e.dataTransfer, items = dt && dt.items ? Array.prototype.slice.call(dt.items) : [], ents = items.map(function (it) { return it.webkitGetAsEntry ? it.webkitGetAsEntry() : null; });
-    if (ents.some(function (x) { return x && x.isDirectory; })) { dropped(ents.filter(Boolean)).then(function (f) { if (f.length) importFiles(f); }); return; }
-    var f = Array.prototype.slice.call((dt && dt.files) || []); if (f.length) importFiles(f);
+    if (ents.some(function (x) { return x && x.isDirectory; })) { dropped(ents.filter(Boolean)).then(function (f) { if (f.length) importTop(f); }); return; }
+    var f = Array.prototype.slice.call((dt && dt.files) || []); if (f.length) importTop(f);
   });
   /** A dropped folder (e.g. an Esri .gdb): every file in it, each knowing its path in the folder (gcPath). */
   function dropped(entries) {
@@ -90,6 +90,20 @@
     });
   };
 
+  /**
+   * Imports files as layers. In the team workspace only the survey manager does (GC.layerAdmin); there the new layers
+   * are then offered for filing into the team's folders (a toast with “File in a folder…”).
+   */
+  function importTop(files, opts) {
+    if (!GC.needLayerAdmin()) return Promise.resolve(null);
+    var before = {}; GC.project.layers.forEach(function (l) { before[l.id] = 1; });
+    return Promise.resolve(importFiles(files, opts)).then(function (r) {
+      var ws = GC.workspace && GC.workspace.isWs(GC.project);
+      var fresh = GC.project.layers.filter(function (l) { return !before[l.id] && !l.folder && GC.cloud && GC.cloud.SHELF[l.kind === 'stub' ? l.stubOf : l.kind]; });
+      if (ws && fresh.length && GC.fileLayers) GC.toast((fresh.length === 1 ? '“' + fresh[0].name + '” is' : fresh.length + ' new layers are') + ' in the team’s layers, not in a folder yet.', '', 12000, { label: 'File in a folder…', fn: function () { GC.fileLayers(fresh.filter(function (l) { return GC.layerById(l.id); })); } });
+      return r;
+    });
+  }
   function importFiles(files, opts) {
     // LandXML: surfaces become terrain layers (js/terrain.js), one file at a time; then its alignments, pipe networks,
     // feature lines and points are read like any other file (js/formats.js), in the coordinate system chosen for its surfaces.
@@ -180,7 +194,7 @@
       GC.saveNow();
     }).catch(function (e) { GC.busy(null); GC.toast('Import failed: ' + e.message, 'err'); });
   }
-  GC.importFiles = importFiles;
+  GC.importFiles = importTop;
   function showReport(added, rep, tag) {
     var h = '<h2>Import report</h2>';
     if (added.length) h += '<p class="ok">✓ Imported: ' + added.map(function (l) { return esc(l.name); }).join(', ') + '</p>';

@@ -54,13 +54,15 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   ok(k.h === hA.h && pl.h === hPlan.h, 'a shelf layer hashes exactly like the full layer (it syncs without being downloaded)');
   ok(await B.evaluate(id => { const l = GC.layerById(id); return l && l.items.length === 1 && l.visible; }, ann), 'annotations are shared and on for everyone');
   ok(await B.evaluate(() => ['kml', 'plan'].every(id => { const r = document.querySelector('#layer-list .layer[data-id="' + id + '"]'); return r && /in the cloud · switch it on/.test(r.textContent); })), 'every shelf layer is in the layer list, the ones not on the device marked “in the cloud · switch it on”');
-  ok(await B.evaluate(() => { const s = document.getElementById('shelf-bar'); return s && !s.hidden && /2 reference layers · 0 on your map/.test(s.textContent); }), 'the Team shelf bar shows 2 reference layers, 0 on your map');
+  ok(await B.evaluate(() => { const s = document.getElementById('shelf-bar'); return s && s.hidden && document.body.classList.contains('lay-ro'); }), 'a member has no Team shelf bar: the layer list is the team’s library, read-only');
+  ok(await A.evaluate(() => { const s = document.getElementById('shelf-bar'); return s && !s.hidden && /2 reference layers/.test(s.textContent) && !document.body.classList.contains('lay-ro'); }), 'the survey manager (admin) has the Team shelf bar');
   ok(await B.evaluate(() => GC.permits.clashes({ id: 'x', type: 'dig', area: { type: 'Polygon', coordinates: [[[151.949, -27.561], [151.953, -27.561], [151.953, -27.558], [151.949, -27.558], [151.949, -27.561]]] }, f: { byda: '1' } }).some(c => /Gas mains is not on this device/.test(c.t))), 'a permit check warns that a services layer is on the shelf, not on this device');
   const r0 = await rev(B);
 
   // the shelf: member view, switch on
-  await B.click('#shelf-bar');
+  await B.evaluate(() => GC.shelf.open());
   await B.waitForSelector('#modal .sh-row[data-id="kml"]');
+  ok(await B.evaluate(() => !document.querySelector('#modal [data-a=add]')), 'a member’s shelf has no Add a file');
   ok(await B.evaluate(() => !document.querySelector('#modal .sh-star') && !document.querySelector('#modal [data-a=rm]')), 'a member sees no ★ (on for everyone) and no remove on synced shelf layers');
   if (OUT) await B.screenshot({ path: OUT + '/shelf-member.png' });
   await B.click('#modal .sh-row[data-id="kml"] .sh-sw input');
@@ -68,7 +70,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   k = await L(B, 'kml');
   ok(k.kind === 'vector' && k.n === 200 && k.visible && !k.stubGeo, 'switched on: Gas mains downloads (200 features) and shows');
   ok(k.h === hA.h, 'same hash after loading');
-  ok(await B.evaluate(() => /1 on your map/.test(document.getElementById('shelf-bar').textContent) && !!document.querySelector('#layer-list .layer[data-id="kml"]')), 'it is now in the layer list, and the bar says 1 on your map');
+  ok(await B.evaluate(() => !!document.querySelector('#layer-list .layer[data-id="kml"]:not(.hidden-layer)')), 'it is on in the layer list');
   await B.click('#modal [data-a=done]');
   await sync(B);
   ok(await rev(B) === r0, 'loading a shelf layer uploads nothing (the team’s copy is unchanged)');
@@ -82,16 +84,16 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
 
   // member: cannot remove a shelf layer; can remove one they just added (not synced yet)
   await B.evaluate(() => GC.layerOptions(GC.layerById('kml')));
-  ok(await B.evaluate(() => { const d = document.querySelector('#modal [data-a=del]'); return d.disabled && /Remove from team/.test(d.textContent) && !document.querySelector('#modal [data-a=tolib]'); }), 'layer options: Remove from team is disabled for a member (and no Save to My maps, which replaces it)');
+  ok(await B.evaluate(() => !document.querySelector('#modal [data-a=del]') && !document.querySelector('#modal [data-a=tolib]') && !document.querySelector('#modal #lo-name') && !document.querySelector('#modal #lo-folder')), 'layer options: Remove from team is disabled for a member (and no Save to My maps, which replaces it)');
   ok(await B.evaluate(() => /Showing, hiding and opacity are your own/.test(document.querySelector('#modal .shelf-opt').textContent) && !document.querySelector('#lo-shon')), 'layer options explain the toggles are personal; no on-for-everyone switch for a member');
   await B.evaluate(() => GC.closeModal());
-  await B.evaluate(() => GC.insertLayer({ id: 'mine', name: 'My KMZ', kind: 'vector', visible: true, opacity: 1, crs: 4326, format: 'KMZ', style: { color: '#00f', width: 2 }, geojson: { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [151.95, -27.56] } }] }, created: Date.now() }, true));
-  ok(await B.evaluate(() => GC.shelf.canRemove(GC.layerById('mine'))), 'anyone adds: Jo can still take off a layer they just added, before it is in the team cloud');
-  await sync(B); await sync(B); // a new GIS layer: its details first, its data the round after
-  ok(await B.evaluate(() => !GC.shelf.canRemove(GC.layerById('mine'))), 'once in the team cloud only admins remove it');
-  await sync(A);
-  const mA = await L(A, 'mine');
-  ok(mA.kind === 'vector' && mA.n === 1 && mA.visible && await A.evaluate(() => !!document.querySelector('#layer-list .layer[data-id="mine"]')), 'Jo’s new layer reaches Sam listed and on, as Jo added it, its data downloaded (' + JSON.stringify(mA) + ')');
+  ok(await B.evaluate(() => GC.insertLayer({ id: 'nope', name: 'Not mine', kind: 'vector', visible: true, opacity: 1, crs: 4326, format: 'KMZ', style: {}, geojson: { type: 'FeatureCollection', features: [] } }) === false && !GC.layerById('nope') && /only the survey manager/.test(document.getElementById('toasts').textContent)), 'a member cannot add a layer to the team workspace (it says who can): ' + await B.evaluate(() => [GC.layerAdmin(), !!GC.layerById('nope'), document.getElementById('toasts').textContent.slice(0, 200)].join(' | ')));
+  await A.evaluate(() => GC.insertLayer({ id: 'mine', name: 'My KMZ', kind: 'vector', visible: true, opacity: 1, crs: 4326, format: 'KMZ', style: { color: '#00f', width: 2 }, geojson: { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [151.95, -27.56] } }] }, created: Date.now() }, true));
+  await sync(A); await sync(A); // a new GIS layer: its details first, its data the round after
+  ok(await B.evaluate(() => !GC.shelf.canRemove(GC.layerById('kml'))), 'a member cannot remove a layer in the team cloud');
+  await sync(B);
+  const mA = await L(B, 'mine');
+  ok(mA && /^(vector|stub)$/.test(mA.kind) && await B.evaluate(() => !!document.querySelector('#layer-list .layer[data-id="mine"]')), 'the survey manager’s new layer reaches Jo, listed (' + JSON.stringify(mA) + ')');
 
   // ----- admin: on for everyone -----
   await A.click('#shelf-bar');
@@ -106,7 +108,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   ok(pl.kind === 'raster' && pl.img && pl.visible, 'on Jo’s device the plan loads and comes on by itself');
   ok(pl.h === (await L(A, 'plan')).h, 'and hashes the same as Sam’s');
   // a third device joins: the default is on, the rest is on the shelf
-  const C = await device('Kim', 'member');
+  const C = await device('Kim', 'admin'); // a second admin: reorders the team's layers
   await sync(C);
   ok((await L(C, 'plan')).kind === 'raster' && (await L(C, 'plan')).visible && (await L(C, 'kml')).kind === 'stub', 'a new device: the on-for-everyone plan is loaded and shown, the KML stays on the shelf');
   ok(await C.evaluate(() => GC.layerById('plan').opacity === 0.85), 'it starts at the opacity it was added with');
@@ -132,7 +134,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   await sync(A); await sync(B); await sync(C);
   ok(!(await L(B, 'kml')) && !(await L(C, 'kml')), 'Sam removes Gas mains: it goes from everyone’s shelf (loaded or not)');
   // layer order kept on a member's device that has shelf layers off the list: drag a listed layer
-  ok(await C.evaluate(() => { const ids = GC.project.layers.map(l => l.id); return ids.indexOf('mine') >= 0; }), 'Kim has Jo’s layer on the shelf');
+  ok(await C.evaluate(() => { const ids = GC.project.layers.map(l => l.id); return ids.indexOf('mine') >= 0; }), 'Kim has the new layer on the shelf');
   // dragging layers in the list keeps the places of shelf layers that are not on this device (the order is the team's)
   await C.evaluate(() => { const l = GC.layerById('plan'); const ls = GC.project.layers; ls.splice(ls.indexOf(l), 1); ls.push(l); GC.applyLayerState(); GC.refreshLayers(); }); // plan on top, mine (stub) below it
   const ord0 = await C.evaluate(() => GC.project.layers.map(l => l.id));

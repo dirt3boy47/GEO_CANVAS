@@ -5,7 +5,7 @@
   'use strict';
   var Geo = global.Geo, Ink = global.Ink, Store = global.Store;
   var $ = function (id) { return document.getElementById(id); };
-  var GC = global.GC = { $: $, VERSION: '2026-12-18.12' };
+  var GC = global.GC = { $: $, VERSION: '2026-12-18.13' };
   var TOOWOOMBA = [-27.5598, 151.9507];
   GC.TOOWOOMBA = TOOWOOMBA;
 
@@ -648,7 +648,10 @@
   function shelved(l) { return !!l && l.kind === 'stub' && !l.dl; }
   GC.shelved = shelved;
   /** Inserts imported layers below the annotation layers by default. */
+  // the team's own records, which anyone adds to as they work: the rest (reference layers, new drawing layers) the survey manager adds
+  var WORK = { waypoints: 1, track: 1, permits: 1 };
   GC.insertLayer = function (l, onTop) {
+    if (!WORK[l.kind] && !(l.kind === 'drawing' && /^(Annotations|Measurements)$/.test(l.name)) && !GC.needLayerAdmin()) return false;
     var ls = GC.project.layers, i = ls.length;
     if (!onTop) { for (var k = 0; k < ls.length; k++) if (ls[k].kind === 'drawing') { i = k; break; } }
     ls.splice(i, 0, l);
@@ -746,6 +749,19 @@
   var ICON = function (id) { return '<svg><use xlink:href="#i-' + id + '"/></svg>'; };
   GC.icon = ICON;
   GC.drawingLayers = function () { return GC.project.layers.filter(function (l) { return l.kind === 'drawing'; }); };
+  // ---------- who manages the layers: in the team workspace, the survey manager (the team's owner or an admin) ----------
+  // Everyone else sees the team's layer library (categories, sub-folders, layers) and switches layers on and off for
+  // themselves; adding, filing, reordering, restyling and removing layers is the manager's. A private job is your own.
+  // Devices that joined with a team code before accounts have no role: all equal, as before.
+  GC.layerAdmin = function () {
+    var p = GC.project; if (!p || !GC.workspace || !GC.workspace.isWs(p)) return true;
+    var t = GC.cloud && GC.cloud.team && GC.cloud.team(); return !t || !t.role || t.role === 'owner' || t.role === 'admin';
+  };
+  GC.needLayerAdmin = function () {
+    if (GC.layerAdmin()) return true;
+    GC.toast('In the team workspace only the survey manager (the team’s owner or an admin) adds and organises layers. For layers of your own, use a private job (Projects › + New private job).', 'warn', 9000);
+    return false;
+  };
   GC.refreshLayers = function (countsOnly) {
     var p = GC.project; if (!p) return;
     if (GC.updateMemory) GC.updateMemory();
@@ -755,72 +771,115 @@
       return;
     }
     if (normFolders()) GC.applyLayerState();
-    var heads = {};
-    list.innerHTML = p.layers.slice().reverse().map(function (l) {
-      if (shelved(l)) return ''; // on the team shelf, not on this device (js/shelf.js)
-      var fo = l.folder, pre = '';
-      if (fo && !heads[fo]) { heads[fo] = 1; pre = folderHead(fo); }
-      if (fo && !GC.isOpen('fold:' + fo, true)) return pre;
-      var dls = l.kind === 'stub' && GC.cloud ? GC.cloud.dlState(l) : '';
-      var cls = 'layer' + (fo ? ' in-folder' : '') + (l.id === p.activeLayer ? ' active' : '') + (l.visible ? '' : ' hidden-layer') + (dls ? ' dl-layer' : '');
-      var sw = l.kind === 'vector' ? ((l.style && l.style.color) || '#ff9800') : (l.color || '#888');
-      var tree = l.kind === 'vector', open = tree && GC.isOpen(l.id, false);
-      var h = '<li class="' + cls + '" data-id="' + l.id + '"><div class="lrow"><span class="grip" title="Drag to reorder">' + ICON('grip') + '</span>' +
-        (tree ? '<button class="tw' + (open ? ' open' : '') + '" data-act="tw" title="' + (open ? 'Collapse' : 'Expand') + '">' + ICON('caret') + '</button>' : '<span class="tw-sp"></span>') +
-        '<span class="sw" style="background:' + sw + '"></span>' +
-        '<div class="ltext"><div class="lname">' + (dls && dls !== 'off' ? '<span class="dl-tag' + (dls === 'now' ? ' now' : /^(next|waiting)$/.test(dls) ? '' : ' err') + '">' + (dls === 'now' ? 'Downloading…' : /^(next|waiting)$/.test(dls) ? 'To download' : 'Not downloaded') + '</span>' : '') + (GC.permits ? GC.permits.tagBadge(l) : '') + GC.esc(l.name) + '</div><div class="lsub">' + GC.esc(layerSub(l)) + '</div></div>' +
-        (l.kind === 'drawing' ? '<button class="ib' + (l.locked ? ' locked' : '') + '" data-act="lock" title="' + (l.locked ? 'Unlock' : 'Lock') + '">' + ICON(l.locked ? 'lock' : 'unlock') + '</button>' : '') +
-        '<button class="ib" data-act="more" title="Layer options">' + ICON('more') + '</button>' +
-        '<button class="ib eye" data-act="vis" title="' + (l.visible ? 'Hide' : 'Show') + '">' + ICON(l.visible ? 'eye' : 'eyeoff') + '</button></div>';
-      if (open) { var rows = []; treeRows(l, GC.layerTree(l), 0, !l.visible, rows, ''); h += '<ul class="tree">' + rows.join('') + '</ul>'; }
-      return pre + h + '</li>';
-    }).join('');
+    var adm = GC.layerAdmin(), q = findQ.trim().toLowerCase(), heads = {}, rows = [];
+    document.body.classList.toggle('lay-ro', !adm);
+    p.layers.slice().reverse().forEach(function (l) {
+      if (shelved(l)) return; // on the team shelf, not on this device (js/shelf.js)
+      if (q) { if ((l.name + ' ' + (l.folder || '')).toLowerCase().indexOf(q) >= 0) rows.push(layerRow(l, 0, adm, true)); return; }
+      var segs = l.folder ? l.folder.split('/') : [], hid = false;
+      for (var i = 0; i < segs.length; i++) { // the folder and each sub-folder above the layer, once each
+        var path = segs.slice(0, i + 1).join('/');
+        if (!heads[path]) { heads[path] = 1; if (!hid) rows.push(folderHead(path, i, adm)); }
+        if (!fOpen(path)) hid = true;
+      }
+      if (!hid) rows.push(layerRow(l, segs.length, adm, false));
+    });
+    list.innerHTML = rows.join('') || (q ? '<li class="lfind-none">No layer matches “' + GC.esc(findQ.trim()) + '”.</li>' : '');
     var nl = p.layers.filter(function (l) { return !shelved(l); }).length;
     $('layer-count').textContent = nl + (nl === 1 ? ' layer' : ' layers');
+    if ($('layer-find')) $('layer-find').hidden = nl < 8 && !q;
     if (GC.shelf) GC.shelf.paint();
     var dl = GC.drawingLayers(), opts = dl.slice().reverse().map(function (l) { return '<option value="' + l.id + '">' + GC.esc(l.name) + (l.locked ? ' (locked)' : '') + '</option>'; }).join('');
-    $('active-layer').innerHTML = opts + '<option value="__new">+ New layer…</option>';
-    $('active-layer').value = p.activeLayer || '__new';
+    $('active-layer').innerHTML = opts + (adm ? '<option value="__new">+ New layer…</option>' : '');
+    $('active-layer').value = p.activeLayer || (adm ? '__new' : '');
     $('sel-layer').innerHTML = '<option value="">Move to layer…</option>' + opts;
   };
-  // ---------- layer folders: l.folder names the folder a layer is in (it syncs with the layer); open/closed is per device ----------
-  function inFolder(fo) { return GC.project.layers.filter(function (l) { return l.folder === fo; }); }
-  GC.layerFolders = function () { var seen = {}, out = []; GC.project.layers.slice().reverse().forEach(function (l) { if (l.folder && !seen[l.folder]) { seen[l.folder] = 1; out.push(l.folder); } }); return out; };
-  /** Keeps each folder's layers together in the drawing order (where its top layer is). True when the order changed. */
+  var findQ = '';
+  if ($('layer-find')) $('layer-find').oninput = function () { findQ = this.value; GC.refreshLayers(); };
+  /** One layer's row. depth: how many folders it is in; flat: a search result (its folders written under its name). */
+  function layerRow(l, depth, adm, flat) {
+    var p = GC.project, dls = l.kind === 'stub' && GC.cloud ? GC.cloud.dlState(l) : '';
+    var cls = 'layer' + (depth ? ' in-folder' : '') + (l.id === p.activeLayer ? ' active' : '') + (l.visible ? '' : ' hidden-layer') + (dls ? ' dl-layer' : '');
+    var sw = l.kind === 'vector' ? ((l.style && l.style.color) || '#ff9800') : (l.color || '#888');
+    var tree = l.kind === 'vector' && !flat, open = tree && GC.isOpen(l.id, false);
+    var h = '<li class="' + cls + '" data-id="' + l.id + '"' + (depth ? ' style="--fd:' + depth + '"' : '') + '><div class="lrow">' + (adm && !flat ? '<span class="grip" title="Drag to reorder">' + ICON('grip') + '</span>' : '') +
+      (tree ? '<button class="tw' + (open ? ' open' : '') + '" data-act="tw" title="' + (open ? 'Collapse' : 'Expand') + '">' + ICON('caret') + '</button>' : '<span class="tw-sp"></span>') +
+      '<span class="sw" style="background:' + sw + '"></span>' +
+      '<div class="ltext"><div class="lname">' + (dls && dls !== 'off' ? '<span class="dl-tag' + (dls === 'now' ? ' now' : /^(next|waiting)$/.test(dls) ? '' : ' err') + '">' + (dls === 'now' ? 'Downloading…' : /^(next|waiting)$/.test(dls) ? 'To download' : 'Not downloaded') + '</span>' : '') + (GC.permits ? GC.permits.tagBadge(l) : '') + GC.esc(l.name) + '</div><div class="lsub">' + GC.esc((flat && l.folder ? l.folder.replace(/\//g, ' › ') + ' · ' : '') + layerSub(l)) + '</div></div>' +
+      (l.kind === 'drawing' && adm ? '<button class="ib' + (l.locked ? ' locked' : '') + '" data-act="lock" title="' + (l.locked ? 'Unlock' : 'Lock') + '">' + ICON(l.locked ? 'lock' : 'unlock') + '</button>' : '') +
+      '<button class="ib" data-act="more" title="Layer options">' + ICON('more') + '</button>' +
+      '<button class="ib eye" data-act="vis" title="' + (l.visible ? 'Hide' : 'Show') + '">' + ICON(l.visible ? 'eye' : 'eyeoff') + '</button></div>';
+    if (open) { var rows = []; treeRows(l, GC.layerTree(l), 0, !l.visible, rows, ''); h += '<ul class="tree">' + rows.join('') + '</ul>'; }
+    return h + '</li>';
+  }
+  // ---------- layer folders: l.folder is the path of the folder a layer is in, sub-folders after a slash
+  // ("DESIGN CD/Alignment"); it syncs with the layer. Open/closed is per device; folders start closed. ----------
+  function cleanPath(s) { return String(s || '').split('/').map(function (x) { return x.trim(); }).filter(Boolean).join('/'); }
+  function parentOf(fo) { var i = fo.lastIndexOf('/'); return i < 0 ? '' : fo.slice(0, i); }
+  function leaf(fo) { return fo.slice(fo.lastIndexOf('/') + 1); }
+  function under(x, fo) { return !!x && (x === fo || x.indexOf(fo + '/') === 0); }
+  function fOpen(fo) { return GC.isOpen('fold:' + fo, false); }
+  GC.folderLabel = function (fo) { return fo.replace(/\//g, ' › '); };
+  /** The layers in a folder and its sub-folders. */
+  function inFolder(fo) { return GC.project.layers.filter(function (l) { return under(l.folder, fo); }); }
+  /** Every folder and sub-folder, in the order of the list. */
+  GC.layerFolders = function () {
+    var seen = {}, out = [];
+    GC.project.layers.slice().reverse().forEach(function (l) { var s = l.folder ? l.folder.split('/') : []; s.forEach(function (x, i) { var pth = s.slice(0, i + 1).join('/'); if (!seen[pth]) { seen[pth] = 1; out.push(pth); } }); });
+    return out;
+  };
+  /** Keeps each folder's layers (and its sub-folders) together in the drawing order, where its top layer is. True when the order changed. */
   function normFolders() {
-    var ls = GC.project.layers, top = ls.slice().reverse(), out = [], done = {};
-    top.forEach(function (l) { if (!l.folder) { out.push(l); return; } if (done[l.folder]) return; done[l.folder] = 1; top.forEach(function (x) { if (x.folder === l.folder) out.push(x); }); });
+    var ls = GC.project.layers, root = { kids: [], sub: {}, f: 1 }, out = [];
+    ls.slice().reverse().forEach(function (l) {
+      var nd = root; (l.folder ? l.folder.split('/') : []).forEach(function (s) { if (!nd.sub[s]) { nd.sub[s] = { kids: [], sub: {}, f: 1 }; nd.kids.push(nd.sub[s]); } nd = nd.sub[s]; });
+      nd.kids.push({ l: l });
+    });
+    (function walk(nd) { nd.kids.forEach(function (k) { if (k.f) walk(k); else out.push(k.l); }); })(root);
     out.reverse();
     if (out.every(function (l, i) { return l === ls[i]; })) return false;
     ls.splice.apply(ls, [0, ls.length].concat(out)); return true;
   }
   GC.normFolders = normFolders;
-  function folderHead(fo) {
-    var ls = inFolder(fo).filter(function (l) { return !shelved(l); }), open = GC.isOpen('fold:' + fo, true), on = ls.filter(function (l) { return l.visible; }).length;
-    return '<li class="layer folder-head' + (on ? '' : ' hidden-layer') + '" data-folder="' + GC.esc(fo) + '"><div class="lrow"><span class="grip" title="Drag to move the folder">' + ICON('grip') + '</span>' +
+  function folderHead(fo, depth, adm) {
+    var ls = inFolder(fo).filter(function (l) { return !shelved(l); }), open = fOpen(fo), on = ls.filter(function (l) { return l.visible; }).length;
+    var subs = GC.layerFolders().filter(function (x) { return parentOf(x) === fo; }).length;
+    return '<li class="layer folder-head' + (depth ? ' sub-folder' : '') + (on ? '' : ' hidden-layer') + '" data-folder="' + GC.esc(fo) + '"' + (depth ? ' style="--fd:' + depth + '"' : '') + '><div class="lrow">' + (adm ? '<span class="grip" title="Drag to move the folder">' + ICON('grip') + '</span>' : '') +
       '<button class="tw' + (open ? ' open' : '') + '" data-act="ftw" title="' + (open ? 'Collapse' : 'Expand') + '">' + ICON('caret') + '</button>' +
       '<svg class="fold-ic"><use xlink:href="#i-' + (open ? 'folder-open' : 'folder') + '"/></svg>' +
-      '<div class="ltext" data-act="ftw"><div class="lname">' + GC.esc(fo) + '</div><div class="lsub">Folder · ' + ls.length + (ls.length === 1 ? ' layer' : ' layers') + (on < ls.length ? ' · ' + (ls.length - on) + ' hidden' : '') + '</div></div>' +
-      '<button class="ib" data-act="fmore" title="Folder options">' + ICON('more') + '</button>' +
+      '<div class="ltext" data-act="ftw"><div class="lname">' + GC.esc(leaf(fo)) + '</div><div class="lsub">' + (subs ? subs + (subs === 1 ? ' folder · ' : ' folders · ') : 'Folder · ') + ls.length + (ls.length === 1 ? ' layer' : ' layers') + (on < ls.length ? ' · ' + (ls.length - on) + ' hidden' : '') + '</div></div>' +
+      (adm ? '<button class="ib" data-act="fmore" title="Folder options">' + ICON('more') + '</button>' : '') +
       '<button class="ib eye" data-act="fvis" title="' + (on ? 'Hide all' : 'Show all') + '">' + ICON(on ? 'eye' : 'eyeoff') + '</button></div></li>';
   }
-  /** Puts layers in a folder (or takes them out, folder ''), keeping the folder together. */
+  /** Puts layers in a folder (a path; '' takes them out of every folder), keeping the folder together. */
   GC.setFolder = function (layers, fo) {
+    fo = cleanPath(fo);
     layers.forEach(function (l) { if (fo) l.folder = fo; else delete l.folder; GC.markDirty(l.id); });
     normFolders(); GC.applyLayerState(); GC.markDirty(); GC.refreshLayers();
   };
-  function newFolder(preset) {
-    GC.prompt('New folder', '', 'e.g. CAD drawings', 'Next').then(function (name) {
-      name = (name || '').trim(); if (!name) return;
-      if (GC.layerFolders().indexOf(name) >= 0) { GC.toast('There is already a folder called “' + name + '”: add layers to it from their ⋯.', 'warn'); return; }
-      pickLayers(name, preset);
+  /** Moves (renames) a folder with everything in it: its sub-folders keep their places inside it. */
+  function moveFolder(from, to) {
+    to = cleanPath(to);
+    inFolder(from).forEach(function (l) { var rest = l.folder.slice(from.length); var nf = cleanPath(to + rest); if (nf) l.folder = nf; else delete l.folder; GC.markDirty(l.id); });
+    if (to) GC.setOpen('fold:' + to, fOpen(from));
+    normFolders(); GC.applyLayerState(); GC.markDirty(); GC.refreshLayers();
+  }
+  GC.moveFolder = moveFolder;
+  function openPath(fo) { var s = fo.split('/'); s.forEach(function (x, i) { GC.setOpen('fold:' + s.slice(0, i + 1).join('/'), true); }); }
+  function newFolder(preset, parent) {
+    if (!GC.needLayerAdmin()) return;
+    GC.prompt(parent ? 'New folder in “' + leaf(parent) + '”' : 'New folder', '', 'e.g. DESIGN CD', 'Next').then(function (name) {
+      name = cleanPath(String(name || '').replace(/\//g, '-')); if (!name) return;
+      var path = parent ? parent + '/' + name : name;
+      if (GC.layerFolders().indexOf(path) >= 0) { GC.toast('There is already a folder called “' + GC.folderLabel(path) + '”: add layers to it from its ⋯.', 'warn'); return; }
+      pickLayers(path, preset);
     });
   }
-  /** Tick the layers that go in a folder. */
+  /** Tick the layers that go in a folder (straight in it; its sub-folders keep theirs). Unticked ones go up a level. */
   function pickLayers(fo, preset) {
-    var ls = GC.project.layers.slice().reverse();
-    GC.modal('<h2>Layers in “' + GC.esc(fo) + '”</h2><p class="sub">Tick the layers to put in this folder.</p><div class="list fold-pick">' +
-      ls.map(function (l) { var on = l.folder === fo || (preset && preset.indexOf(l) >= 0); return '<label class="item"><input type="checkbox" data-id="' + l.id + '"' + (on ? ' checked' : '') + '><div class="grow"><b>' + GC.esc(l.name) + '</b><small>' + GC.esc(GC.kindLabel(l) + (l.folder && l.folder !== fo ? ' · now in “' + l.folder + '”' : '')) + '</small></div></label>'; }).join('') +
+    var ls = GC.project.layers.slice().reverse().filter(function (l) { return !shelved(l); });
+    GC.modal('<h2>Layers in “' + GC.esc(GC.folderLabel(fo)) + '”</h2><p class="sub">Tick the layers to put in this folder.</p><div class="list fold-pick">' +
+      ls.map(function (l) { var on = l.folder === fo || (preset && preset.indexOf(l) >= 0); return '<label class="item"><input type="checkbox" data-id="' + l.id + '"' + (on ? ' checked' : '') + '><div class="grow"><b>' + GC.esc(l.name) + '</b><small>' + GC.esc(GC.kindLabel(l) + (l.folder && l.folder !== fo ? ' · now in “' + GC.folderLabel(l.folder) + '”' : '')) + '</small></div></label>'; }).join('') +
       '</div><div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn primary" data-a="go">Save</button></div>',
     function (el, close) {
       el.querySelector('[data-a=no]').onclick = close;
@@ -828,15 +887,43 @@
         var ins = [], outs = [];
         [].forEach.call(el.querySelectorAll('input[data-id]'), function (c) { var l = GC.layerById(c.getAttribute('data-id')); if (c.checked && l.folder !== fo) ins.push(l); else if (!c.checked && l.folder === fo) outs.push(l); });
         close();
-        if (outs.length) GC.setFolder(outs, '');
-        if (ins.length) { GC.setOpen('fold:' + fo, true); GC.setFolder(ins, fo); }
-        if (ins.length || outs.length) GC.toast(inFolder(fo).length ? '“' + fo + '”: ' + inFolder(fo).length + (inFolder(fo).length === 1 ? ' layer.' : ' layers.') : 'The folder is empty, so it is gone.');
+        if (outs.length) GC.setFolder(outs, parentOf(fo));
+        if (ins.length) { openPath(fo); GC.setFolder(ins, fo); }
+        var n = inFolder(fo).length;
+        if (ins.length || outs.length) GC.toast(n ? '“' + GC.folderLabel(fo) + '”: ' + n + (n === 1 ? ' layer.' : ' layers.') : 'The folder is empty, so it is gone.');
       };
     });
   }
+  /** Files layers into a folder: one there already, or a new one (a path makes the sub-folders too). */
+  GC.fileLayers = function (layers, title) {
+    if (!layers.length || !GC.needLayerAdmin()) return;
+    var fs = GC.layerFolders(), cur = layers.length === 1 ? layers[0].folder || '' : '';
+    GC.modal('<h2>' + GC.esc(title || (layers.length === 1 ? 'Folder for “' + layers[0].name + '”' : 'File ' + layers.length + ' layers')) + '</h2>' +
+      (layers.length > 1 ? '<p class="sub">' + layers.slice(0, 6).map(function (l) { return GC.esc(l.name); }).join(', ') + (layers.length > 6 ? ' and ' + (layers.length - 6) + ' more' : '') + '</p>' : '') +
+      '<label class="field">Folder<select id="fl-to"><option value="">No folder (top of the list)</option>' + fs.map(function (f) { return '<option value="' + GC.esc(f) + '"' + (f === cur ? ' selected' : '') + '>' + GC.esc(GC.folderLabel(f)) + '</option>'; }).join('') + '<option value="__new">+ New folder…</option></select></label>' +
+      '<label class="field" id="fl-neww" hidden>New folder<input type="text" id="fl-new" placeholder="e.g. DESIGN CD, or DESIGN CD/Alignment for a sub-folder" autocomplete="off"></label>' +
+      '<p class="hint">Folders are the team’s categories: everyone sees the same folders; a slash makes a sub-folder.</p>' +
+      '<div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn primary" data-a="go">Save</button></div>',
+    function (el, close) {
+      var q = function (s) { return el.querySelector(s); };
+      q('#fl-to').onchange = function () { q('#fl-neww').hidden = q('#fl-to').value !== '__new'; if (!q('#fl-neww').hidden) q('#fl-new').focus(); };
+      if (!fs.length) { q('#fl-to').value = '__new'; q('#fl-neww').hidden = false; }
+      q('[data-a=no]').onclick = close;
+      q('[data-a=go]').onclick = function () {
+        var to = q('#fl-to').value === '__new' ? cleanPath(q('#fl-new').value) : q('#fl-to').value;
+        if (q('#fl-to').value === '__new' && !to) { q('#fl-new').focus(); return; }
+        close();
+        if (to) openPath(to);
+        GC.setFolder(layers, to);
+        GC.toast(to ? (layers.length === 1 ? '“' + layers[0].name + '” is' : layers.length + ' layers are') + ' in “' + GC.folderLabel(to) + '”.' : 'Out of their folders.');
+      };
+    });
+  };
   function folderMenu(fo) {
-    GC.modal('<h2>' + GC.esc(fo) + '</h2><p class="sub">Folder · ' + inFolder(fo).length + ' layers</p><div class="pm-grid fold-menu">' +
-      '<button data-f="pick"><svg><use xlink:href="#i-layers"/></svg><span>Choose layers</span></button><button data-f="rename"><svg><use xlink:href="#i-ballpoint"/></svg><span>Rename</span></button>' +
+    if (!GC.needLayerAdmin()) return;
+    GC.modal('<h2>' + GC.esc(leaf(fo)) + '</h2><p class="sub">' + (parentOf(fo) ? 'In “' + GC.esc(GC.folderLabel(parentOf(fo))) + '” · ' : 'Folder · ') + inFolder(fo).length + ' layers</p><div class="pm-grid fold-menu">' +
+      '<button data-f="pick"><svg><use xlink:href="#i-layers"/></svg><span>Choose layers</span></button><button data-f="sub"><svg><use xlink:href="#i-folder"/></svg><span>New sub-folder</span></button>' +
+      '<button data-f="rename"><svg><use xlink:href="#i-ballpoint"/></svg><span>Rename</span></button><button data-f="move"><svg><use xlink:href="#i-folder-open"/></svg><span>Move into…</span></button>' +
       '<button data-f="zoom"><svg><use xlink:href="#i-search"/></svg><span>Zoom to folder</span></button><button data-f="ungroup"><svg><use xlink:href="#i-folder-open"/></svg><span>Remove folder (keep layers)</span></button></div>' +
       '<div class="actions"><button class="btn primary" data-a="ok">Done</button></div>',
     function (el, close) {
@@ -844,9 +931,18 @@
       el.querySelector('.fold-menu').onclick = function (e) {
         var b = e.target.closest('[data-f]'); if (!b) return; var f = b.getAttribute('data-f'); close();
         if (f === 'pick') pickLayers(fo);
-        else if (f === 'rename') GC.prompt('Rename folder', fo, 'Name', 'Rename').then(function (n) { n = (n || '').trim(); if (!n || n === fo) return; var open = GC.isOpen('fold:' + fo, true); GC.setOpen('fold:' + n, open); GC.setFolder(inFolder(fo), n); });
+        else if (f === 'sub') newFolder(null, fo);
+        else if (f === 'rename') GC.prompt('Rename folder', leaf(fo), 'Name', 'Rename').then(function (n) { n = cleanPath(String(n || '').replace(/\//g, '-')); if (!n || n === leaf(fo)) return; moveFolder(fo, (parentOf(fo) ? parentOf(fo) + '/' : '') + n); });
+        else if (f === 'move') {
+          var to = GC.layerFolders().filter(function (x) { return !under(x, fo) && x !== parentOf(fo); });
+          GC.modal('<h2>Move “' + GC.esc(leaf(fo)) + '” into…</h2><label class="field">Folder<select id="fm-to">' + (parentOf(fo) ? '<option value="">The top level (a folder of its own)</option>' : '') + to.map(function (x) { return '<option value="' + GC.esc(x) + '">' + GC.esc(GC.folderLabel(x)) + '</option>'; }).join('') + '</select></label>' +
+            '<div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn primary" data-a="go"' + (to.length || parentOf(fo) ? '' : ' disabled') + '>Move</button></div>', function (el2, close2) {
+            el2.querySelector('[data-a=no]').onclick = close2;
+            el2.querySelector('[data-a=go]').onclick = function () { var t = el2.querySelector('#fm-to').value; close2(); if (t) openPath(t); moveFolder(fo, (t ? t + '/' : '') + leaf(fo)); };
+          });
+        }
         else if (f === 'zoom') { var b2 = null; inFolder(fo).forEach(function (l) { var x = GC.layerBounds(l); if (x) b2 = b2 ? b2.extend(x) : L.latLngBounds(x.getSouthWest(), x.getNorthEast()); }); if (b2) zoomBounds(b2); else GC.toast('Nothing to zoom to.'); }
-        else if (f === 'ungroup') { var n2 = inFolder(fo).length; GC.setFolder(inFolder(fo), ''); GC.toast('Folder removed; its ' + n2 + ' layers are still here.'); }
+        else if (f === 'ungroup') { var n2 = inFolder(fo).length; moveFolder(fo, parentOf(fo)); GC.toast('Folder removed; its ' + n2 + ' layers are still here' + (parentOf(fo) ? ', in “' + GC.folderLabel(parentOf(fo)) + '”.' : '.')); }
       };
     });
   }
@@ -914,7 +1010,7 @@
       var fo = fh.getAttribute('data-folder'), fa = e.target.closest('[data-act]'), fact = fa && fa.getAttribute('data-act');
       if (fact === 'fvis') { var ls = inFolder(fo).filter(function (l) { return !shelved(l); }), on = ls.some(function (l) { return l.visible; }); ls.forEach(function (l) { l.visible = !on; l.picked = true; GC.markDirty(l.id); }); GC.applyLayerState(); GC.refreshLayers(); if (!on && GC.cloud) GC.cloud.kick(); }
       else if (fact === 'fmore') folderMenu(fo);
-      else if (!e.target.closest('.grip')) { GC.setOpen('fold:' + fo, !GC.isOpen('fold:' + fo, true)); GC.refreshLayers(); } // tap the folder: open / close it
+      else if (!e.target.closest('.grip')) { GC.setOpen('fold:' + fo, !fOpen(fo)); GC.refreshLayers(); } // tap the folder: open / close it
       return;
     }
     var li = e.target.closest('.layer'); if (!li) return;
@@ -937,23 +1033,26 @@
       return;
     }
     if (act === 'tw') { GC.setOpen(l.id, !GC.isOpen(l.id, false)); GC.refreshLayers(); return; }
+    if (!act && l.kind !== 'drawing' && l.kind !== 'stub' && e.target.closest('.ltext')) { // tap a layer: on or off; double-tap: on, and zoom to it
+      if (doubleTap(l.id)) { if (!l.visible) { l.visible = true; l.picked = true; GC.applyLayerState(); GC.markDirty(l.id); GC.refreshLayers(); } GC.zoomToLayer(l); return; }
+      act = 'vis';
+    }
     if (act === 'vis') { l.visible = !l.visible; l.picked = true; GC.applyLayerState(); GC.markDirty(l.id); GC.refreshLayers(); if (l.kind === 'stub' && l.visible && GC.cloud) GC.cloud.kick(); return; } // still in the cloud: switching it on downloads it
-    if (act === 'lock') { l.locked = !l.locked; GC.markDirty(l.id); GC.refreshLayers(); if (l.locked && GC.clearSelection) GC.clearSelection(); return; }
+    if (act === 'lock' && GC.layerAdmin()) { l.locked = !l.locked; GC.markDirty(l.id); GC.refreshLayers(); if (l.locked && GC.clearSelection) GC.clearSelection(); return; }
     if (e.target.closest('.grip')) return;
     if (l.kind === 'stub') { GC.cloud.fetchNow(l); return; } // still downloading: tap to get it now (its options come with it)
     if (act === 'more') { GC.layerOptions(l); return; }
     if (doubleTap(l.id)) { GC.zoomToLayer(l); return; }
     if (l.kind === 'drawing') { GC.project.activeLayer = l.id; GC.markDirty(); GC.refreshLayers(); }
-    else if (l.kind === 'vector' && e.target.closest('.ltext')) { GC.setOpen(l.id, !GC.isOpen(l.id, false)); GC.refreshLayers(); }
   });
   // Drag the ⠿ handle to reorder layers (the list shows the top layer first). A folder moves with all its layers;
   // a layer dropped inside an open folder joins it, and one dragged out of its folder leaves it.
   $('layer-list').addEventListener('pointerdown', function (e) {
-    var grip = e.target.closest('.grip'); if (!grip) return;
+    var grip = e.target.closest('.grip'); if (!grip || !GC.layerAdmin()) return;
     e.preventDefault();
     var li = grip.closest('.layer'), list = $('layer-list'), rows = Array.prototype.slice.call(list.children);
     var fo = li.classList.contains('folder-head') ? li.getAttribute('data-folder') : null;
-    var unit = fo ? rows.filter(function (x) { return x === li || (x.classList.contains('in-folder') && (GC.layerById(x.getAttribute('data-id')) || {}).folder === fo); }) : [li];
+    var unit = fo ? rows.filter(function (x) { return x === li || under(x.getAttribute('data-folder'), fo) || (x.classList.contains('in-folder') && under((GC.layerById(x.getAttribute('data-id')) || {}).folder, fo)); }) : [li];
     var rest = rows.filter(function (x) { return unit.indexOf(x) < 0; });
     var mid = function (x) { var r = x.getBoundingClientRect(); return r.top + r.height / 2; };
     var tops = rest.map(mid), c0 = mid(li), y0 = e.clientY, to = rest.length, from = 0;
@@ -974,30 +1073,36 @@
       if (to === from) return;
       var lay = function (x) { return GC.layerById(x.getAttribute('data-id')); };
       var head = function (x) { return x && x.classList.contains('folder-head') ? x.getAttribute('data-folder') : null; };
-      var fOf = function (x) { if (!x) return null; if (head(x)) return head(x); var l = lay(x); return l && x.classList.contains('in-folder') ? l.folder : null; };
-      if (!fo) { // a single layer: which folder does it land in?
-        var l0 = lay(li), above = rest[to - 1], below = rest[to], hf = head(above), nf = null;
-        if (hf && GC.isOpen('fold:' + hf, true)) nf = hf;
-        else if (above && !hf && fOf(above) && fOf(above) === fOf(below)) nf = fOf(above);
-        else if (above && !hf && fOf(above) && fOf(above) === l0.folder) nf = l0.folder;
-        if ((nf || null) !== (l0.folder || null)) { if (nf) l0.folder = nf; else delete l0.folder; GC.markDirty(l0.id); }
+      var fOf = function (x) { if (!x) return null; if (head(x)) return head(x); var l = lay(x); return l && l.folder ? l.folder : null; };
+      var moved = fo, dest = null;
+      { // which folder does it land in? A layer joins the folder it is dropped in; a folder becomes a sub-folder of it.
+        var l0 = fo ? null : lay(li), above = rest[to - 1], below = rest[to], hf = head(above), fa = fOf(above), fb = fOf(below), nf = null, own = fo ? parentOf(fo) : l0.folder || null;
+        if (hf && fOpen(hf)) nf = hf; // just under an open folder: into it
+        else if (hf) nf = parentOf(hf) || null; // just under a closed folder: beside it, in the same folder
+        else if (fa && (fa === fb || under(fb, fa) || fa === own)) nf = fa;
+        else if (fa && fb && under(fa, fb)) nf = fb; // between a sub-folder's last layer and the rest of its folder
+        if (fo && nf && under(nf, fo)) nf = parentOf(fo) || null; // never into itself
+        if (!fo && (nf || null) !== (l0.folder || null)) { if (nf) l0.folder = nf; else delete l0.folder; GC.markDirty(l0.id); }
+        if (fo && (nf || '') !== parentOf(fo)) dest = (nf ? nf + '/' : '') + leaf(fo);
       }
       var order = rest.slice(0, to).concat(unit, rest.slice(to)), out = [], seen = {};
       order.forEach(function (x) {
         var hfo = head(x);
-        if (hfo) { if (!GC.isOpen('fold:' + hfo, true)) GC.project.layers.slice().reverse().forEach(function (l) { if (l.folder === hfo && !seen[l.id]) { seen[l.id] = 1; out.push(l); } }); return; }
+        if (hfo) { if (!fOpen(hfo)) GC.project.layers.slice().reverse().forEach(function (l) { if (under(l.folder, hfo) && !seen[l.id]) { seen[l.id] = 1; out.push(l); } }); return; }
         var l = lay(x); if (l && !seen[l.id]) { seen[l.id] = 1; out.push(l); }
       });
       GC.project.layers.slice().reverse().forEach(function (l) { if (!seen[l.id] && !shelved(l)) out.push(l); });
       out.reverse();
       var ls = GC.project.layers, k2 = 0; // layers on the team shelf (not listed) keep their places
       ls.splice.apply(ls, [0, ls.length].concat(ls.map(function (l) { return shelved(l) ? l : out[k2++]; })));
+      if (moved && dest) { moveFolder(moved, dest); return; }
       normFolders(); GC.applyLayerState(); GC.markDirty(); GC.refreshLayers();
     };
     grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
   });
   $('btn-add-folder').onclick = function () { newFolder(); };
   $('btn-add-layer').onclick = function () {
+    if (!GC.needLayerAdmin()) return;
     GC.prompt('New drawing layer', 'Layer ' + (GC.drawingLayers().length + 1), 'Name', 'Create').then(function (name) {
       if (!name) return;
       var l = GC.newDrawingLayer(name); GC.insertLayer(l, true); GC.project.activeLayer = l.id; GC.refreshLayers(); GC.markDirty(l.id);
@@ -1046,7 +1151,30 @@
     el.querySelector('#cl-all').onclick = function () { set(shown(), true); };
     el.querySelector('#cl-none').onclick = function () { set(shown(), false); };
   }
+  /** A member's layer options in the team workspace: what changes only their own map, and the read-only tools. */
+  function memberOptions(l) {
+    var cadSrc = l.kind === 'cad' ? l : l.kind === 'libmap' && GC.mymaps ? GC.mymaps.get(l.ref) : null;
+    var html = '<h2>' + GC.esc(l.name) + '</h2><p class="sub">' + GC.esc([GC.kindLabel(l), GC.layerCount(l)].concat(l.folder ? ['in ' + GC.folderLabel(l.folder)] : []).join(' · ')) + '</p>' +
+      '<label class="slider" style="margin:8px 6px">Opacity <output id="lo-opv">' + Math.round(l.opacity * 100) + '%</output><input type="range" id="lo-op" min="5" max="100" value="' + Math.round(l.opacity * 100) + '"></label>' +
+      (GC.shelf ? GC.shelf.optionsHtml(l) : '') +
+      '<p class="hint lo-ro">The survey manager (the team’s owner or an admin) adds, files and changes the team’s layers. Showing, hiding and opacity are your own.</p>' +
+      '<div class="row-btns">' + (GC.assets && l.kind === 'vector' && l.geojson ? '<button class="btn primary" data-a="assets">Asset table…</button>' : '') +
+      (GC.section && cadSrc && cadSrc.kind === 'cad' ? '<button class="btn adv-only" data-a="lsec">Long section of the alignment…</button>' : '') +
+      '<button class="btn" data-a="zoom">Zoom to layer</button><button class="btn" data-a="export">Export…</button></div>' +
+      '<div class="actions"><span class="spacer"></span><button class="btn primary" data-a="done">Done</button></div>';
+    GC.modal(html, function (el, close) {
+      var q = function (s2) { return el.querySelector(s2); };
+      q('#lo-op').oninput = function () { l.opacity = q('#lo-op').value / 100; q('#lo-opv').textContent = q('#lo-op').value + '%'; GC.applyLayerState(); GC.markDirty(l.id); GC.refreshLayers(true); };
+      if (q('[data-a=assets]')) q('[data-a=assets]').onclick = function () { close(); GC.assets.open(l); };
+      if (q('[data-a=lsec]')) q('[data-a=lsec]').onclick = function () { close(); GC.section.forCad(l); };
+      q('[data-a=zoom]').onclick = function () { close(); GC.zoomToLayer(l); };
+      q('[data-a=export]').onclick = function () { close(); GC.openExport([l.id]); };
+      if (GC.shelf) GC.shelf.bindOptions(l, el, close);
+      q('[data-a=done]').onclick = close;
+    });
+  }
   GC.layerOptions = function (l) {
+    if (!GC.layerAdmin()) { memberOptions(l); return; }
     var p = GC.project, idx = p.layers.indexOf(l), isVec = l.kind === 'vector';
     var fields = [];
     if (isVec && l.geojson.features.length) { var seen = {}; l.geojson.features.slice(0, 200).forEach(function (f) { Object.keys(f.properties || {}).forEach(function (k) { seen[k] = true; }); }); fields = Object.keys(seen); }
@@ -1055,7 +1183,7 @@
     if (l.crs) info.push('Source CRS: ' + Geo.crsLabel(l.crs) + (l.assumed ? ' (assumed)' : ''));
     var html = '<h2>Layer options</h2><p class="sub">' + GC.esc(info.join(' · ')) + '</p>' +
       '<label class="field">Name<input type="text" id="lo-name" value="' + GC.esc(l.name) + '"></label>' +
-      '<label class="field">Folder<select id="lo-folder"><option value="">No folder</option>' + GC.layerFolders().map(function (f) { return '<option' + (f === l.folder ? ' selected' : '') + '>' + GC.esc(f) + '</option>'; }).join('') + '<option value="__new">+ New folder…</option></select></label>' +
+      '<label class="field">Folder<select id="lo-folder"><option value="">No folder</option>' + GC.layerFolders().map(function (f) { return '<option value="' + GC.esc(f) + '"' + (f === l.folder ? ' selected' : '') + '>' + GC.esc(GC.folderLabel(f)) + '</option>'; }).join('') + '<option value="__new">+ New folder…</option></select></label>' +
       '<label class="slider" style="margin:8px 6px">Opacity <output id="lo-opv">' + Math.round(l.opacity * 100) + '%</output><input type="range" id="lo-op" min="5" max="100" value="' + Math.round(l.opacity * 100) + '"></label>' +
       (GC.shapeEdit && GC.shapeEdit.editable(l) ? '<label class="opt lo-edit"><input type="checkbox" id="lo-edit"' + (GC.shapeEdit.isOn(l.id) ? ' checked' : '') + '> <span><b>Edit lines and areas</b> on the map: drag their points, add or delete points</span></label>' : '');
     if (isVec) {
@@ -1125,10 +1253,10 @@
       q('#lo-name').onchange = function () { var v = q('#lo-name').value.trim(); if (v) { l.name = v; GC.markDirty(l.id); GC.refreshLayers(); } };
       q('#lo-folder').onchange = function () {
         var v = q('#lo-folder').value;
-        if (v === '__new') { close(); newFolder([l]); return; }
-        if (v) GC.setOpen('fold:' + v, true);
+        if (v === '__new') { close(); GC.fileLayers([l]); return; }
+        if (v) openPath(v);
         GC.setFolder([l], v);
-        GC.toast(v ? '“' + l.name + '” is in “' + v + '”.' : '“' + l.name + '” is out of its folder.');
+        GC.toast(v ? '“' + l.name + '” is in “' + GC.folderLabel(v) + '”.' : '“' + l.name + '” is out of its folder.');
       };
       if (q('#lo-edit')) q('#lo-edit').onchange = function () {
         if (q('#lo-edit').checked) { q('#lo-name').onchange(); close(); GC.shapeEdit.start(l); } else GC.shapeEdit.stop();

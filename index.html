@@ -144,9 +144,11 @@
   <div id="tab-layers" class="tab">
     <div class="tab-head"><span id="layer-count"></span><span class="spacer"></span><button class="link" id="btn-add-folder" title="Group layers in a folder"><svg><use xlink:href="#i-folder"/></svg>Folder</button><button class="link" id="btn-add-layer"><svg><use xlink:href="#i-plus"/></svg>New drawing layer</button></div>
     <button class="btn lib-open" id="btn-mymaps"><svg><use xlink:href="#i-folder"/></svg><span>My maps <small>topo sheets, plans, online maps</small></span></button>
+    <input type="search" id="layer-find" class="layer-find" placeholder="Find a layer…" autocomplete="off" hidden>
     <ul id="layer-list"></ul>
     <div id="mem-meter" class="mem-meter"></div>
-    <p class="hint lhint">⋯ layer options · ⠿ drag to reorder · Folder groups layers · double-tap to zoom · <a href="#" id="layers-help">More tips</a></p>
+    <p class="hint lhint">Tap a layer to switch it on or off · ⋯ layer options · ⠿ drag to reorder · Folder groups layers · double-tap to zoom · <a href="#" id="layers-help">More tips</a></p>
+    <p class="hint lhint-ro">Tap a folder to open it, a layer to switch it on or off (only on your map) · double-tap to zoom to it. The survey manager adds and files the team’s layers.</p>
   </div>
   <div id="tab-project" class="tab" hidden>
     <label class="field">Project name<input id="proj-name" type="text"></label>
