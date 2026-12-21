@@ -346,30 +346,40 @@
   }
   /** late: why it was not recorded at pre-con (an asset first recorded at close-out). how: gps (default), map, line, area. */
   function newAsset(lot, type, back, late, how, then) {
-    var l = layer(true);
     place(how || 'gps', 'New ' + type.n.toLowerCase() + ' on ' + lot.lp, function (p, geom) {
-      var pt = [p.lon, p.lat], here = lotsAt(pt, l);
-      var go = function (target) {
-        var nos = assets(l).filter(function (a) { return a.lot === target.lp; }).map(function (a) { return a.no || 0; });
-        var a = { k: 'asset', time: newTime(l), taken: Date.now(), ty: type.id, no: (nos.length ? Math.max.apply(null, nos) : 0) + 1, lot: target.lp, name: '', lat: p.lat, lon: p.lon, acc: p.acc, by: me() };
-        if (geom) a.geom = geom;
-        if (!inLot(pt, target)) a.out = true;
-        if (late) a.late = { why: late, t: Date.now(), by: me() };
-        logE(a, 'Captured: ' + typeOf(type.id).n + (geom ? ' as ' + shapeText(geom) : ' at ' + p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + (p.src === 'gps' ? ' (GPS ±' + Math.round(p.acc || 0) + ' m)' : p.src === 'map' ? ' (placed on the map)' : ' (map centre: no GPS fix)')));
-        if (late) logE(a, 'Not recorded pre-construction: ' + late);
-        l.waypoints = items(l).concat([a]); save(l);
-        if (p.src === 'centre') GC.toast('No GPS fix yet, so the asset is at the map centre. Open it › Position or shape › At my GPS once you have a fix.', 'warn', 8000);
+      settle(lot, type, p, geom, late, function (a) {
         if (then) { then(a); return; }
         (late ? fillPost : fillPre)(a, function () { assetScreen(a, back); });
-      };
-      if (!here.length || here.some(function (x) { return x.lp === lot.lp; })) { go(lot); return; }
-      // it is in another lot: which one does it belong to?
-      var other = here[0];
-      GC.modal('<div class="dl"><h2>Which lot?</h2><p class="sub">' + (p.src === 'gps' ? 'You are standing in ' : 'It is in ') + esc(other.lp) + ', not ' + esc(lot.lp) + '.</p><div class="actions"><button class="btn" data-a="a">' + esc(lot.lp) + '</button><button class="btn primary" data-a="b">' + esc(other.lp) + (p.src === 'gps' ? ' (where I am)' : '') + '</button></div></div>', function (el, close) {
-        el.querySelector('[data-a=a]').onclick = function () { close(); go(lot); };
-        el.querySelector('[data-a=b]').onclick = function () { close(); go(other); };
       });
     }, function () { if (back) back(); });
+  }
+  /** A lot whose record is locked at this stage: no new asset can go in it. */
+  function closed(lot) { return !!(lot.postDone || (lot.preDone && !lot.coStart)); }
+  /** Records an asset placed at p (with geom for a line or area) in its lot, asking which when it is in another one; then
+      done(asset). keep: lots already answered "no, stay on this lot" while adding several. */
+  function settle(lot, type, p, geom, late, done, keep) {
+    var l = layer(true), pt = [p.lon, p.lat];
+    var here = lotsAt(pt, l).filter(function (x) { return x.lp === lot.lp || (!closed(x) && stageOf(x) === stageOf(lot)); }); // never into a locked lot
+    var go = function (target) {
+      if (target.v) addLots([target.lp], l); // a register lot gets its record when work starts on it
+      var nos = assets(l).filter(function (a) { return a.lot === target.lp; }).map(function (a) { return a.no || 0; });
+      var a = { k: 'asset', time: newTime(l), taken: Date.now(), ty: type.id, no: (nos.length ? Math.max.apply(null, nos) : 0) + 1, lot: target.lp, name: '', lat: p.lat, lon: p.lon, acc: p.acc, by: me() };
+      if (geom) a.geom = geom;
+      if (!inLot(pt, target)) a.out = true;
+      if (late) a.late = { why: late, t: Date.now(), by: me() };
+      logE(a, 'Captured: ' + typeOf(type.id).n + (geom ? ' as ' + shapeText(geom) : ' at ' + p.lat.toFixed(6) + ', ' + p.lon.toFixed(6) + (p.src === 'gps' ? ' (GPS ±' + Math.round(p.acc || 0) + ' m)' : p.src === 'map' ? ' (placed on the map)' : ' (map centre: no GPS fix)')));
+      if (late) logE(a, 'Not recorded pre-construction: ' + late);
+      l.waypoints = items(l).concat([a]); save(l);
+      if (p.src === 'centre') GC.toast('No GPS fix yet, so the asset is at the map centre. Open it › Position or shape › At my GPS once you have a fix.', 'warn', 8000);
+      done(a);
+    };
+    if (!here.length || (keep && keep[here[0].lp]) || here.some(function (x) { return x.lp === lot.lp; })) { go(lot); return; }
+    // it is in another lot: which one does it belong to?
+    var other = here[0];
+    GC.modal('<div class="dl"><h2>Which lot?</h2><p class="sub">' + (p.src === 'gps' ? 'You are standing in ' : 'It is in ') + esc(other.lp) + ', not ' + esc(lot.lp) + '.</p><div class="actions"><button class="btn" data-a="a">' + esc(lot.lp) + '</button><button class="btn primary" data-a="b">' + esc(other.lp) + (p.src === 'gps' ? ' (where I am)' : '') + '</button></div></div>', function (el, close) {
+      el.querySelector('[data-a=a]').onclick = function () { close(); if (keep) keep[other.lp] = 1; go(lot); };
+      el.querySelector('[data-a=b]').onclick = function () { close(); go(other); };
+    });
   }
   function pickType(lot, back, late) {
     if (late === true) {
@@ -498,9 +508,11 @@
       '<label class="field">Lot<select id="qc-lot">' + (lot ? '' : '<option value="">Choose the lot…</option>') + order.map(function (x) { var d = near(x); return '<option value="' + esc(x.lp) + '"' + (lot && x.lp === lot.lp ? ' selected' : '') + '>' + esc(x.lp) + (x.name && x.name !== 'Lot on ' + x.lp ? ' · ' + esc(x.name) : '') + (d != null ? ' · ' + esc(GC.fmtDist(d)) : '') + '</option>'; }).join('') + '</select></label>' +
       (!lot ? '' : locked ? '<p class="hint warn">' + esc(lot.lp) + (lot.postDone ? ' is closed out and locked: corrections are addenda (open the asset).' : ' has its pre-con complete. Start its close-out on the lot screen to record changes.') + '</p><div class="row-btns"><button class="btn" data-a="lot">Open ' + esc(lot.lp) + '</button></div>' :
         '<p class="sub">' + (sg === 'post' ? 'Close-out' : 'Pre-construction') + ' · ' + todo.length + ' asset' + (todo.length === 1 ? '' : 's') + ' to ' + (sg === 'post' ? 'close out' : 'capture') + '</p>' +
-        (todo.length ? '<div class="list qc-near">' + todo.slice(0, 8).map(function (r, i) { var a = r.a, s2 = aStage(a, lot); return '<button class="item" data-i="' + i + '"><i class="dl-sym">' + esc(typeOf(a.ty).s) + '</i><div class="grow"><b>' + esc(code(a, l).replace(/^.*-A/, 'A')) + (a.name ? ' · ' + esc(a.name) : '') + '</b><small>' + esc(typeOf(a.ty).n) + (r.d != null ? ' · ' + esc(GC.fmtDist(r.d)) + ' away' : '') + '</small></div>' + aChip(s2) + '</button>'; }).join('') + '</div>' + (todo.length > 8 ? '<p class="hint">' + (todo.length - 8) + ' more on the lot screen.</p>' : '') : '') +
+        (todo.length ? '<div class="list qc-near">' + todo.slice(0, 8).map(function (r, i) { var a = r.a, s2 = aStage(a, lot); return '<button class="item" data-i="' + i + '"><i class="dl-sym">' + esc(typeOf(a.ty).s) + '</i><div class="grow"><b>' + esc(code(a, l).replace(/^.*-A/, 'A')) + (a.name ? ' · ' + esc(a.name) : '') + '</b><small>' + esc(typeOf(a.ty).n) + (r.d != null ? ' · ' + esc(GC.fmtDist(r.d)) + ' away' : '') + '</small></div>' + aChip(s2) + '</button>'; }).join('') + '</div>' + (todo.length > 8 ? '<p class="hint">' + (todo.length - 8) + ' more on the lot screen.</p>' : '') +
+          (todo.length > 1 ? '<div class="row-btns"><button class="btn" data-a="run">' + (sg === 'post' ? 'Close out one by one' : 'Fill in forms') + ' (' + todo.length + ')</button></div>' : '') : '') +
         '<h3 class="qc-h">New asset' + (sg === 'post' ? ' (not recorded at pre-con)' : '') + '</h3>' + howSeg(how0) +
         '<div class="dl-types qc-types">' + TYPES.map(function (t) { return '<button class="btn" data-t="' + t.id + '"><i class="dl-sym">' + esc(t.s) + '</i>' + esc(t.n) + '</button>'; }).join('') + '</div>' +
+        '<div class="row-btns"><button class="btn primary" data-a="several">Add several of one type…</button></div>' +
         '<div class="row-btns"><button class="btn" data-a="lotform">The lot’s own ' + (sg === 'post' ? 'close-out' : 'pre-con') + ' form' + (lotRec ? (lotRec.st === 'done' ? ' ✓' : ' (continue)') : '') + '</button><button class="btn" data-a="lot">Lot screen</button></div>') +
       '<div class="actions"><button class="btn" data-a="photo">Ordinary photo</button><span class="spacer"></span><button class="btn" data-a="all">Dilapidation</button></div></div>', function (el, close) {
       var q = function (s2) { return el.querySelector(s2); }, again = function () { quick(lot && lot.lp); };
@@ -513,6 +525,8 @@
       if (q('[data-a=lotform]')) q('[data-a=lotform]').onclick = function () { (sg === 'post' ? fillPost : fillPre)(real(), again); };
       [].forEach.call(el.querySelectorAll('.qc-near [data-i]'), function (b) { b.onclick = function () { quickForm(todo[+b.getAttribute('data-i')].a, again); }; });
       if (!lot || locked) return;
+      if (q('[data-a=run]')) q('[data-a=run]').onclick = function () { fillRun(function (l2) { return assetsOf(lot, l2); }, again); };
+      q('[data-a=several]').onclick = function () { several(real(), again, sg === 'post'); };
       var v = bindHow(el, how0);
       [].forEach.call(el.querySelectorAll('.qc-types [data-t]'), function (b) {
         b.onclick = function () {
@@ -523,8 +537,143 @@
       });
     });
   }
-  /** One asset on one screen: photos (each view of the form), condition, damage or change, then Complete & next. */
-  function quickForm(a0, back) {
+  // ---------- Add several: a run of one type of asset, with its form each time or the points first ----------
+  var run = null, lastDone = null; // the run under way; the last asset completed on the quick form (Same condition as last)
+  var SAME_M = 2, ACC_M = 15, OLD_MS = 15000; // a point this close to another of its type, a fix this poor or this old: asked first
+  function several(lot, back, late) {
+    if (late === true) {
+      GC.prompt('Why were they not recorded at pre-con?', '', 'e.g. hidden by long grass; new since the pre-con; missed', 'Next').then(function (why) { if (why) several(lot, back, why); else if (back) back(); });
+      return;
+    }
+    var how0 = lastHow(), mode = 'form';
+    GC.modal('<div class="dl qc"><h2>Add several on ' + esc(lot.lp) + '</h2><p class="sub">' + (late ? 'Not recorded pre-construction: ' + esc(late) + '. ' : '') + 'All one type. You can change any of this as you go.</p>' +
+      '<div class="list dl-modes">' + [['form', 'Form each time', 'Add one, fill in its form, then on to the next. Best when you are walking the lot.'], ['points', 'Points first', 'Add them all quickly, then fill in the forms one by one, nearest first.']].map(function (m) {
+        return '<button type="button" class="item' + (m[0] === mode ? ' on' : '') + '" data-mode="' + m[0] + '"><div class="grow"><b>' + m[1] + '</b><small>' + m[2] + '</small></div></button>'; }).join('') + '</div>' +
+      howSeg(how0) + '<h3 class="qc-h">Tap the type to start</h3><div class="dl-types qc-types">' + TYPES.map(function (t) { return '<button class="btn" data-t="' + t.id + '"><i class="dl-sym">' + esc(t.s) + '</i>' + esc(t.n) + '</button>'; }).join('') + '</div>' +
+      '<div class="actions"><button class="btn" data-a="no">Cancel</button></div></div>', function (el, close) {
+      if (GC.gps) GC.gps.start();
+      var v = bindHow(el, how0), ms = el.querySelectorAll('[data-mode]');
+      [].forEach.call(ms, function (b) { b.onclick = function () { mode = b.getAttribute('data-mode'); [].forEach.call(ms, function (x) { x.classList.toggle('on', x === b); }); }; });
+      el.querySelector('[data-a=no]').onclick = function () { close(); if (back) back(); };
+      [].forEach.call(el.querySelectorAll('[data-t]'), function (b) { b.onclick = function () { close(); startRun({ lot: lot, ty: b.getAttribute('data-t'), mode: mode, how: v.how, late: late || null, back: back }); }; });
+    });
+  }
+  function endRun() {
+    if (!run) return;
+    clearInterval(run.tick); [run.box, run.cross].forEach(function (x) { if (x.parentNode) x.parentNode.removeChild(x); });
+    document.body.classList.remove('dl-picking'); run = null;
+  }
+  /** The bar over the map while adding several: it stays until Done, with the forms opening over it. */
+  function startRun(r) {
+    endRun(); GC.closeModal(); if (GC.gps) GC.gps.start();
+    r.ids = []; r.keep = {}; r.msg = ''; r.pid = GC.project.id; run = r;
+    r.cross = document.createElement('div'); r.cross.className = 'dl-cross'; r.cross.setAttribute('aria-hidden', 'true'); map.getContainer().appendChild(r.cross);
+    var box = r.box = document.createElement('div'); box.className = 'dl-pick dl-run';
+    box.innerHTML = '<div class="dl-pickbar"><div class="dl-runh"><b></b><span class="dl-runn"></span></div><small class="dl-runs" role="status"></small>' +
+      '<div class="dl-runo"><select data-k="ty" aria-label="Type of asset">' + TYPES.map(function (t) { return '<option value="' + t.id + '">' + esc(t.n) + '</option>'; }).join('') + '</select>' +
+      '<select data-k="how" aria-label="How to place it">' + [['gps', 'GPS'], ['map', 'Map'], ['line', 'Line'], ['area', 'Area']].map(function (h) { return '<option value="' + h[0] + '">' + h[1] + '</option>'; }).join('') + '</select>' +
+      '<select data-k="mode" aria-label="When to fill in the form"><option value="form">Form each</option><option value="points">Points first</option></select></div>' +
+      '<button class="btn primary dl-runadd" data-a="add"></button>' +
+      '<div class="row-btns"><button class="btn" data-a="undo">Undo last</button><button class="btn" data-a="fill"></button><button class="btn" data-a="done">Done</button></div></div>';
+    document.body.appendChild(box); document.body.classList.add('dl-picking');
+    var q = function (s) { return box.querySelector(s); };
+    ['ty', 'how', 'mode'].forEach(function (k) { var s = q('[data-k=' + k + ']'); s.value = r[k]; s.onchange = function () { r[k] = s.value; r.armed = 0; r.msg = ''; if (k === 'how') setHow(r.how); paintRun(); }; });
+    q('[data-a=add]').onclick = addNext;
+    q('[data-a=undo]').onclick = function () {
+      var w = undoable(); if (!w) return;
+      var l = layer(true), c = code(w, l); l.waypoints = items(l).filter(function (x) { return x.time !== w.time; });
+      r.ids.pop(); r.armed = 0; r.msg = c + ' removed.'; save(l); paintRun();
+    };
+    q('[data-a=fill]').onclick = function () { fillRun(function (l2) { return assets(l2).filter(function (a) { return r.ids.indexOf(a.time) >= 0; }); }, function () { GC.closeModal(); if (run) { run.msg = ''; paintRun(); } }); };
+    q('[data-a=done]').onclick = function () {
+      var n = toFill().length, b2 = r.back; endRun();
+      if (n) GC.toast(n + (n === 1 ? ' asset still needs its form' : ' assets still need their forms') + ': the Dilap button lists them, nearest first.', 'warn', 7000);
+      if (b2) b2();
+    };
+    r.tick = setInterval(paintRun, 1000); paintRun();
+  }
+  function runLot() { return lots(layer(true)).filter(function (x) { return x.lp === run.lot.lp; })[0] || null; }
+  /** The run's assets whose form is still to do. */
+  function toFill() { var l = layer(true); return assets(l).filter(function (a) { return run.ids.indexOf(a.time) >= 0 && canFill(a, l); }); }
+  function canFill(a, l) { var lt = lotOf(a, l), sg = stageOf(lt); return !(lt && closed(lt)) && needsWork(a, sg) && !!(a[sg] || formFor(a.ty, sg)); }
+  /** The last one added, while nothing is recorded on it: after that it can only be voided, with a reason. */
+  function undoable() {
+    var id = run.ids[run.ids.length - 1], w = id && assets(layer(true)).filter(function (a) { return a.time === id; })[0];
+    return w && !w.pre && !w.post && !w.void && !(w.adds || []).length && !w.notes && !w.name ? w : null;
+  }
+  /** Where the cross is, in the map: its middle, or higher up where the bar would cover the middle (a phone). */
+  function aim() {
+    var s = map.getSize(), bar = run.box.getBoundingClientRect(), top = bar.height ? bar.top - map.getContainer().getBoundingClientRect().top : s.y;
+    return L.point(s.x / 2, Math.round(Math.min(s.y / 2, Math.max(60, top - 60))));
+  }
+  function paintRun() {
+    var r = run; if (!r) return;
+    if (!GC.project || GC.project.id !== r.pid) { endRun(); return; } // another project was opened
+    if (r.drawing && $('measure-panel').hidden) r.drawing = false;
+    var q = function (s) { return r.box.querySelector(s); }, set = function (e, t) { if (e.textContent !== t) e.textContent = t; };
+    r.box.hidden = !!r.drawing; r.cross.hidden = !!r.drawing || r.how !== 'map';
+    if (!r.drawing) r.cross.style.top = aim().y + 'px';
+    if (r.armed && Date.now() - r.armed > 8000) { r.armed = 0; r.msg = ''; }
+    var f = GC.gps && GC.gps.fix(), fresh = f && Date.now() - f.t < 60000, n = r.ids.length, left = toFill().length;
+    set(q('.dl-runh b'), typeOf(r.ty).n + ' · ' + r.lot.lp); set(q('.dl-runn'), n + ' added');
+    set(q('.dl-runs'), r.msg || (r.how === 'gps' ? (fresh ? 'GPS ±' + Math.round(f.acc || 0) + ' m. Stand at the asset and tap Add here.' : 'Waiting for GPS…') : r.how === 'map' ? 'Move the map so the cross is on the asset, then tap Add here.' : 'Draw each one on the map, or walk it.'));
+    q('.dl-runs').classList.toggle('warn', !!r.armed);
+    set(q('[data-a=add]'), r.armed ? 'Add anyway' : r.how === 'line' ? 'Draw the next line' : r.how === 'area' ? 'Draw the next area' : 'Add here');
+    q('[data-a=undo]').disabled = !undoable();
+    set(q('[data-a=fill]'), 'Fill in forms (' + left + ')'); q('[data-a=fill]').disabled = !left;
+  }
+  function addNext() {
+    var r = run, lot = runLot(), now = Date.now();
+    if (!r) return;
+    if (!lot || closed(lot)) { GC.toast(r.lot.lp + ' is locked now, so nothing more can be added to it.', 'warn', 7000); var b0 = r.back; endRun(); if (b0) b0(); return; }
+    if (r.armed && now - r.armed < 400) return; // a double tap is not an answer
+    var type = typeOf(r.ty), add = function (p, geom) {
+      settle(lot, type, p, geom, r.late, function (a) {
+        if (run !== r) return;
+        var l = layer(true); r.ids.push(a.time); r.armed = 0; r.lot = lotOf(a, l) || r.lot;
+        r.msg = code(a, l) + ' added' + (a.out ? ', more than ' + NEAR + ' m outside the lot: check its position.' : '.');
+        if (p.src === 'gps') map.panBy(map.latLngToContainerPoint([a.lat, a.lon]).subtract(aim())); // in sight above the bar
+        if (r.mode === 'form') quickForm(a, function () { GC.closeModal(); paintRun(); }, { done: 'Save & add next', same: true });
+        paintRun();
+      }, r.keep);
+    };
+    if (r.how === 'line' || r.how === 'area') {
+      place(r.how, type.n + ' on ' + lot.lp, function (p, g) { r.drawing = false; paintRun(); add(p, g); }, function () { r.drawing = false; paintRun(); });
+      r.drawing = true; paintRun(); return; // the bar makes way for the drawing panel
+    }
+    var p, why = '', kind = ''; // kind: what is asked about; Add anyway answers only that
+    if (r.how === 'map') { var c = map.containerPointToLatLng(aim()); p = { lat: r7(c.lat), lon: r7(c.lng), acc: null, src: 'map' }; }
+    else {
+      p = where(); if (p.src !== 'gps') { r.msg = 'No GPS fix yet: wait for one, or change GPS to Map.'; if (GC.gps) GC.gps.start(); paintRun(); r.msg = ''; return; }
+      var age = now - GC.gps.fix().t;
+      if (p.acc == null || p.acc > ACC_M) { kind = 'poor'; why = 'The GPS is poor' + (p.acc == null ? '' : ' (±' + Math.round(p.acc) + ' m)') + '. Wait for it to settle, or add it anyway.'; }
+      else if (age > OLD_MS) { kind = 'old'; why = 'The GPS position is ' + Math.round(age / 1000) + ' s old. Wait for a new one, or add it anyway.'; }
+    }
+    var l0 = layer(true), dup = assets(l0).filter(function (a) { return !a.void && a.ty === r.ty && !a.geom; }).map(function (a) { return { a: a, d: distTo(p, a) }; }).sort(function (x, y) { return x.d - y.d; })[0];
+    if (dup && dup.d < SAME_M) { kind = 'dup' + dup.a.time; why = 'You are on top of ' + code(dup.a, l0) + '. Move on to the next one, or add it anyway.'; }
+    if (why && !(r.armed && r.asked === kind && now - r.armed < 8000)) { r.armed = now; r.asked = kind; r.msg = why; paintRun(); return; }
+    add(p, null);
+  }
+  /** Opens the forms still to do one after another, nearest first (from my GPS, else from the last one filled in). */
+  function fillRun(list, back) {
+    var seen = {}, here = null, n = 0;
+    (function next() {
+      var l = layer(true), p = where(); if (p.src === 'gps') here = p;
+      var rest = list(l).filter(function (a) { return !seen[a.time] && canFill(a, l); }).map(function (a) { return { a: a, d: here ? distTo(here, a) : null }; })
+        .sort(function (x, y) { return x.d != null ? x.d - y.d : (x.a.no || 0) - (y.a.no || 0); });
+      if (!rest.length) {
+        var left = list(l).filter(function (a) { return !a.void && needsWork(a, stageOf(lotOf(a, l))); }).length;
+        GC.toast(!n ? 'There are no forms to fill in.' : left ? left + ' still to do.' : 'Every form is done.', n && !left ? 'ok' : 'warn');
+        back(); return;
+      }
+      var r = rest[0]; seen[r.a.time] = 1; n++;
+      quickForm(r.a, function () { here = r.a; next(); }, { done: rest.length > 1 ? 'Complete & next' : 'Complete', same: true, skip: rest.length > 1, info: (r.d != null ? GC.fmtDist(r.d) + ' away · ' : '') + rest.length + ' to do' });
+    })();
+  }
+  /** One asset on one screen: photos (each view of the form), condition, damage or change, then Complete & next.
+      o (a run of assets): done (the button), info (beside its type), skip (offer Skip), same (offer Same condition as last). */
+  function quickForm(a0, back, o) {
+    o = o || {};
     var l = layer(true), a = live(a0, l), lot = lotOf(a, l), sg = a.late || stageOf(lot) === 'post' ? 'post' : 'pre', ilib = GC.insp.lib;
     if (lot && (sg === 'pre' ? lot.preDone : lot.postDone)) { assetScreen(a, back); return; }
     var f = a[sg] ? null : formFor(a.ty, sg);
@@ -538,17 +687,19 @@
     var tgt = nextPh();
     var c0 = condOf(pre), was = sg === 'post' ? (pre ? 'At pre-con: ' + (c0 ? CONDS[c0 - 1] : 'not rated') + (pre.a && pre.a.damage ? ' · ' + pre.a.damage : '') : a.late ? 'Not recorded pre-con: ' + a.late.why : '') : '';
     var other = x.items.filter(function (it) { return it.t !== 'head' && it.t !== 'photo' && it !== condQ && it !== chgQ && it !== noteQ && it.t !== 'sig' && it.t !== 'map'; });
+    var like = o.same && x.st !== 'done' && lastDone && lastDone.pid === GC.project.id && lastDone.ty === a.ty && lastDone.sg === sg && lastDone.time !== a.time && (lastDone.cond || lastDone.note) ? lastDone : null, copied = null;
     GC.modal('<div class="dl qc qf"><div class="dl-head"><h2>' + esc(code(a, l)) + '</h2>' + aChip(aStage(a, lot)) + '<span class="spacer"></span><button class="ib" data-a="x" aria-label="Close">✕</button></div>' +
-      '<p class="sub">' + esc(typeOf(a.ty).n) + (a.name ? ' · ' + esc(a.name) : '') + ' · ' + (sg === 'post' ? 'close-out' : 'pre-con') + (a.geom ? ' · ' + esc(shapeText(a.geom)) : '') + '</p>' +
+      '<p class="sub">' + esc(typeOf(a.ty).n) + (a.name ? ' · ' + esc(a.name) : '') + ' · ' + (sg === 'post' ? 'close-out' : 'pre-con') + (a.geom ? ' · ' + esc(shapeText(a.geom)) : '') + (o.info ? ' · ' + esc(o.info) : '') + '</p>' +
       (was ? '<p class="dl-was">' + esc(was) + '</p>' : '') +
       (chgQ ? '<div class="qc-f"><b>Change since pre-con</b><div class="in-chips qc-chg">' + CHANGES.map(function (o2) { var t = ilib.optLabel(o2); return '<button type="button" data-v="' + esc(t) + '" class="' + (x.a.change === t ? 'on' : '') + (/^!/.test(o2) ? ' bad' : '') + '">' + esc(t) + '</button>'; }).join('') + '</div></div>' : '') +
       (phQs.length ? '<div class="qc-f"><b>Photos</b><div class="in-chips qc-views">' + phQs.map(function (it) { return '<button type="button" data-q="' + esc(it.id) + '">' + esc(it.q) + (it.req ? ' *' : '') + ' <i class="qc-n"></i></button>'; }).join('') + '</div>' +
         '<div class="qc-ghost"></div><button type="button" class="btn primary qc-snap" data-a="snap"><svg><use xlink:href="#i-camera"/></svg><span>Take photo</span></button><div class="in-phs qc-phs"></div></div>' : '') +
+      (like ? '<div class="row-btns"><button type="button" class="btn" data-a="same">Same condition as last: ' + esc([like.cond, like.note].filter(Boolean).join(' · ').slice(0, 60)) + '</button></div>' : '') +
       (condQ ? '<div class="qc-f"><b>' + esc(condQ.q) + (condQ.req ? ' *' : '') + '</b><div class="in-chips qc-cond">' + (condQ.opts || CONDS).map(function (o2) { var t = ilib.optLabel(o2); return '<button type="button" data-v="' + esc(t) + '" class="' + (x.a.cond === t ? 'on' : '') + '">' + esc(t) + '</button>'; }).join('') + '</div></div>' : '') +
       (noteQ ? '<div class="qc-f"><b>' + esc(noteQ.q) + (noteQ.req ? ' *' : '') + '</b><textarea id="qc-note" rows="2" placeholder="' + (sg === 'post' ? 'Anything else you saw' : 'What, where, how big') + '">' + esc(x.a[noteQ.id] || '') + '</textarea>' + (sg === 'pre' ? '<button type="button" class="link" data-a="none">None</button>' : '') + '</div>' : '') +
       (chgQ ? '<div class="qc-f qc-why" hidden><b>What changed *</b><textarea id="qc-why" rows="2">' + esc(x.c.change || '') + '</textarea></div>' : '') +
       (other.length ? '<p class="hint">' + other.length + ' more question' + (other.length === 1 ? '' : 's') + ' in the full form' + (other.some(function (it) { return it.req && !ilib.answered(it, x); }) ? ' (some required)' : '') + '.</p>' : '') +
-      '<p class="hint" id="qc-err"></p><div class="actions"><button class="btn" data-a="full">Full form</button><span class="spacer"></span><button class="btn" data-a="draft">Save draft</button><button class="btn primary" data-a="done">Complete &amp; next</button></div></div>', function (el, close) {
+      '<p class="hint" id="qc-err"></p><div class="actions"><button class="btn" data-a="full">Full form</button><span class="spacer"></span>' + (o.skip ? '<button class="btn" data-a="skip">Skip</button>' : '') + '<button class="btn" data-a="draft">Save draft</button><button class="btn primary" data-a="done">' + esc(o.done || 'Complete & next') + '</button></div></div>', function (el, close) {
       var q = function (s2) { return el.querySelector(s2); };
       var paintPh = function () {
         [].forEach.call(el.querySelectorAll('.qc-views [data-q]'), function (b) { var id = b.getAttribute('data-q'), n = (x.p[id] || []).length; b.classList.toggle('on', id === tgt); b.classList.toggle('has', n > 0); b.querySelector('.qc-n').textContent = n ? '(' + n + ')' : ''; });
@@ -572,6 +723,12 @@
         var it = byId(tgt), g = sg === 'post' ? prePh(tgt) : [];
         var take = g.length && GC.photos.matched ? GC.photos.matched({ ghosts: g, title: code(a, l) + ' · ' + (it ? it.q : '') }) : GC.photos.pick({ camera: true });
         take.then(function (more) { if (!more || !more.length) return; x.p[tgt] = (x.p[tgt] || []).concat(more); var nx = phQs.filter(function (y) { return y.req && !(x.p[y.id] || []).length; })[0]; if (it && it.req && nx) tgt = nx.id; paintPh(); }); // on to the next required view still without a photo
+      };
+      if (like) q('[data-a=same]').onclick = function () { // its answers, never its photos
+        var b = [].filter.call(el.querySelectorAll('.qc-cond [data-v]'), function (y) { return y.getAttribute('data-v') === like.cond; })[0];
+        if (b && x.a.cond !== like.cond) b.click();
+        if (noteQ && like.note) q('#qc-note').value = like.note;
+        copied = like; q('#qc-err').textContent = '';
       };
       if (q('[data-a=none]')) q('[data-a=none]').onclick = function () { q('#qc-note').value = 'None'; };
       var read = function () {
@@ -599,7 +756,8 @@
         if (!Object.keys(x.at).length) delete x.at;
         var w = live(a, l), rec = w[sg] ? GC.insp.combine(w[sg], x) : x;
         w[sg] = rec; delete w.todo;
-        logE(w, (sg === 'post' ? 'Close-out form' : 'Pre-con form') + (done ? ' completed' : ' saved as a draft') + (sg === 'post' && rec.a.change ? ': ' + rec.a.change : '') + ' (quick capture)');
+        logE(w, (sg === 'post' ? 'Close-out form' : 'Pre-con form') + (done ? ' completed' : ' saved as a draft') + (sg === 'post' && rec.a.change ? ': ' + rec.a.change : '') + ' (quick capture' + (copied && copied.cond === x.a.cond && (!copied.note || copied.note === x.a[noteQ.id]) ? ', same condition as ' + copied.code : '') + ')');
+        if (done) lastDone = { pid: GC.project.id, time: w.time, ty: w.ty, sg: sg, code: code(w, l), cond: x.a.cond || '', note: sg === 'pre' && noteQ ? x.a[noteQ.id] || '' : '' };
         save(l); orig = clone(x); a = w;
         GC.toast(done ? code(w, l) + (sg === 'post' ? ' closed out' : ' captured') + ' (' + photoCount(rec) + ' photo' + (photoCount(rec) === 1 ? '' : 's') + ').' : 'Draft saved: ' + code(w, l) + '.', 'ok');
         return true;
@@ -608,7 +766,8 @@
       q('[data-a=x]').onclick = function () { if (dirty() && !global.confirm('Leave without saving?')) return; close(); };
       q('[data-a=draft]').onclick = function () { if (commit(false)) { if (back) back(); else close(); } };
       q('[data-a=done]').onclick = function () { if (commit(true)) { if (back) back(); else close(); } };
-      q('[data-a=full]').onclick = function () { if (dirty()) commit(false); (sg === 'post' ? fillPost : fillPre)(live(a, l), function () { quickForm(a, back); }); };
+      if (o.skip) q('[data-a=skip]').onclick = function () { if (dirty() && !global.confirm('Skip it without saving?')) return; back(); };
+      q('[data-a=full]').onclick = function () { if (dirty()) commit(false); (sg === 'post' ? fillPost : fillPre)(live(a, l), function () { quickForm(a, back, o); }); };
     });
   }
 
@@ -674,7 +833,7 @@
     var cf = lot.post ? (lot.post.st === 'done' ? 'Close-out form ✓' : 'Close-out form (continue)') : 'Lot close-out form';
     // close-out: what is left to close out, nearest first, each with Go
     var p = where(), todo = co && !coDone ? as.filter(function (a) { return !a.void && !(a.post && a.post.st === 'done'); }).map(function (a) { return { a: a, d: distTo(p, a) }; }).sort(function (x, y) { return x.d - y.d; }) : [];
-    var nBad = as.filter(function (a) { return !a.void && isBad(a); }).length;
+    var nBad = as.filter(function (a) { return !a.void && isBad(a); }).length, nFill = as.filter(function (a) { return canFill(a, l); }).length;
     var lock = coDone ? '<div class="hint dl-lock">🔒 Close-out complete: marked by ' + esc(lot.postDone.by) + ' · ' + GC.fmtTime(lot.postDone.t) + '. The close-out answers and photos can no longer be changed; correct a mistake with <b>+ Addendum</b>.<div class="dl-seal" data-sg="post">Checking the record’s fingerprints…</div></div>'
       : locked ? '<div class="hint dl-lock">🔒 Pre-con complete: marked by ' + esc(lot.preDone.by) + ' · ' + GC.fmtTime(lot.preDone.t) + '. Its answers and photos can no longer be changed; correct a mistake with <b>+ Addendum</b> on the lot or the asset.<div class="dl-seal" data-sg="pre">Checking the record’s fingerprints…</div></div>' : '';
     GC.modal('<div class="dl"><div class="dl-head"><h2>' + esc(lot.lp) + '</h2>' + chip(stg) + '<span class="spacer"></span><button class="ib" data-a="x" aria-label="Close">✕</button></div>' +
@@ -685,7 +844,8 @@
       '<div class="row-btns"><button class="btn' + (lot.pre || co ? '' : ' primary') + '" data-a="lotform">' + lf + '</button>' +
       (co ? '<button class="btn' + (lot.post ? '' : ' primary') + '" data-a="coform">' + cf + '</button>' : '') +
       (locked && !co ? '<button class="btn primary" data-a="costart">Start close-out</button>' : '') +
-      (!locked ? '<button class="btn primary" data-a="asset">+ Asset</button>' : co && !coDone ? '<button class="btn" data-a="late">+ Asset not recorded pre-con</button>' : '') +
+      (!locked ? '<button class="btn primary" data-a="asset">+ Asset</button><button class="btn" data-a="several">Add several…</button>' + (nFill ? '<button class="btn" data-a="run">Fill in forms (' + nFill + ')</button>' : '')
+        : co && !coDone ? '<button class="btn" data-a="late">+ Asset not recorded pre-con</button><button class="btn" data-a="several">Add several not recorded…</button>' + (nFill ? '<button class="btn" data-a="run">Close out one by one (' + nFill + ')</button>' : '') : '') +
       (locked ? '<button class="btn" data-a="add">+ Addendum</button>' : '') +
       '<button class="btn" data-a="map">Show on map</button><button class="btn" data-a="pdf">Pre-con PDF</button>' + (co ? '<button class="btn" data-a="cmp">Comparison PDF</button>' : '') + '<button class="btn" data-a="zip">Zip for the landholder</button></div>' +
       (co && !coDone ? '<div class="pop-title small">To close out (' + todo.length + ')' + (todo.length ? ' · nearest first' : '') + '</div><div class="list dl-todo">' + (todo.length ? todo.map(function (r, i) {
@@ -717,6 +877,8 @@
       on_('[data-a=costart]', function () { startCloseout(lot); });
       on_('[data-a=asset]', function () { pickType(lot, back); });
       on_('[data-a=late]', function () { pickType(lot, back, true); });
+      on_('[data-a=several]', function () { several(lot, back, co); });
+      on_('[data-a=run]', function () { fillRun(function (l2) { return assetsOf(lot, l2); }, back); });
       on_('[data-a=map]', function () { close(); showOnMap(lot.geom); });
       on_('[data-a=pdf]', function () { if (GC.dilapReport) GC.dilapReport.pdf(lot.lp); });
       on_('[data-a=cmp]', function () { if (GC.dilapReport) GC.dilapReport.compare(lot.lp); });
